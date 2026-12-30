@@ -18,7 +18,7 @@
 .rnotify-meter :is(input[type=range],.rnotify-options),.rnotify-time{grid-column:1/-1}
 .rnotify input[type=range]{accent-color:var(--hot);width:100%;margin-block:4px}
 .dark .rnotify input[type=range]{color-scheme:dark}
-.rnotify .rnotify-options{gap:4px;flex-wrap:wrap}
+.rnotify .rnotify-options,.rnotify-dialog .rnotify-options{display:flex;gap:4px;flex-wrap:wrap}
 .rnotify-options button{background:hsl(var(--muted));color:var(--dim);font-size:12px;padding:5px 9px;border-radius:7px;flex:auto}
 .rnotify-options button:is(:hover,[aria-pressed=true]){color:var(--hot);background:hsl(var(--primary)/.12)}
 .rnotify-time,.rnotify-status,.rnotify-rule,.rnotify-mrow{border-top:var(--line);padding-top:14px}
@@ -60,7 +60,7 @@ html:not(.dark) .rnotify-status [data-on=true]{color:#087355}
 @media(max-width:767px){
   .rnotify :is(.rnotify-options button,.rnotify-number,.rnotify-rule button:not([role]),.rnotify-mrow label,input[type=range]){min-height:44px}
   .rnotify-rule button:not([role]){min-width:44px;display:grid;place-items:center}
-  .rnotify-options button{min-width:44px;padding-inline:6px}
+  .rnotify-options button{min-height:44px;min-width:44px;padding-inline:6px}
   .rnotify input[type=range]{margin-block:-6px}
 }
 @media(max-width:480px){.rnotify-dialog .rnotify-pair{grid-template-columns:1fr}}

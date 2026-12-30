@@ -34,7 +34,7 @@ dialog{width:min(450px,94%);border:1px solid var(--line);border-radius:16px;back
 <footer>Сводка по файлам проекта. Изменения реестров сохраняются в браузере. Экспорт центра и отметки двух карт ведутся отдельно. <a href="relay/CENTER.md">Как обновлять центр ↗</a></footer>
 </main></div>
 <script>
-const {tasks,records,design,next,routes,components,statuses,links:extraLinks}={
+const {tasks,records,design,inProgress,next,routes,components,statuses,links:extraLinks}={
   "tasks": [
     {
       "id": "SYS-01",
@@ -1341,7 +1341,7 @@ const {tasks,records,design,next,routes,components,statuses,links:extraLinks}={
       "storage": "Хранить настройки и состояния на сервере с разграничением доступа, сроком хранения и аудитом.",
       "depends": "SET-16 SET-17",
       "risk": "Пропуск события, дубли или отправка неверному получателю.",
-      "acceptance": "Сверить итог за сутки и исключить дубли при повторе.",
+      "acceptance": "Сверить итог за сутки и исключить дубли при повторе. Из сводки перейти к ошибкам, проверить причину, сохранение фильтра в адресе и сброс всех фильтров.",
       "sources": "frontend/src/components/settings/MonitoringTab.tsx frontend/src/components/settings/AlertRulesCard.tsx backend/app/services/alert_rules.py backend/app/services/admin_notify.py",
       "implementation": "Запланировано",
       "verification": "Не проверено",
@@ -1360,7 +1360,7 @@ const {tasks,records,design,next,routes,components,statuses,links:extraLinks}={
       "storage": "Хранить настройки и состояния на сервере с разграничением доступа, сроком хранения и аудитом.",
       "depends": "SET-16 SET-17",
       "risk": "Пропуск события, дубли или отправка неверному получателю.",
-      "acceptance": "Не показывать успешную доставку при отключённом канале.",
+      "acceptance": "Не показывать успешную доставку при отключённом канале. При отключении обоих каналов показать предупреждение у выбранного уровня. Сверить предпросмотр с проверкой доставки для одного правила. Отключение последнего подписчика в панели не должно менять подписки Telegram.",
       "sources": "frontend/src/components/settings/MonitoringTab.tsx frontend/src/components/settings/AlertRulesCard.tsx backend/app/services/alert_rules.py backend/app/services/admin_notify.py",
       "implementation": "Запланировано",
       "verification": "Не проверено",
@@ -2288,7 +2288,7 @@ const {tasks,records,design,next,routes,components,statuses,links:extraLinks}={
         "SET-22"
       ],
       "title": "Уведомления · каналы и условия",
-      "body": "Пороги CPU и RAM сохраняются отдельно. Предпросмотр показывает длительность превышения, интервал и паузу. Для семи метрик доступны дополнительные правила. Узел выбирается только для длительности недоступности конкретного узла. Пять категорий колокольчика и ленты. Изменения подписок применяются сразу. Видно, если категорию никто не получает. Telegram настраивается отдельно. Вкладки «Правила», «Получатели», «Расписание» и «История» объединены сводкой за 24 часа. Девять шаблонов. Семь дополнительных показателей доступны только в демо. Проверка доставки использует сохранённое правило и показывает причины по каждому каналу.",
+      "body": "Пороги CPU и RAM сохраняются отдельно. Предпросмотр показывает длительность превышения, интервал и паузу. Для семи метрик доступны дополнительные правила. Узел выбирается только для длительности недоступности конкретного узла. Пять категорий колокольчика и ленты. Предпросмотр по правилу показывает получателей или причину пропуска для каждого канала. Изменения подписок применяются сразу. Видно, если категорию никто не получает. Telegram настраивается отдельно. Вкладки «Правила», «Получатели», «Расписание» и «История» объединены сводкой за 24 часа. Девять шаблонов. Семь дополнительных показателей доступны только в демо. Проверка доставки использует сохранённое правило и показывает причины по каждому каналу.",
       "check": "Сменить порог и вернуться на страницу. Создать, отключить, изменить и удалить правило. Проверить выбор узла, последнего получателя и счётчик. Проверить права на реплике и реальную доставку на стенде. Проверить тихие часы через полночь, сводку, отключённого получателя, работы на одном узле, ошибку и повтор, эскалацию и отмену при восстановлении.",
       "status": "В демо",
       "note": "Время демо меняется кнопками на вкладках «Расписание» и «История». События и доставка имитируются в памяти. Внешней отправки нет."
@@ -2329,6 +2329,7 @@ const {tasks,records,design,next,routes,components,statuses,links:extraLinks}={
     "/settings/monitoring",
     "/settings/panel_notify"
   ],
+  "inProgress": [],
   "next": "/settings/maintenance",
   "routes": [
     [
@@ -2563,7 +2564,7 @@ $('#load').onclick=()=>$('#file').click()
 $('#file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{if(locked)throw Error('Сначала сохраните конфликтующий экспорт');merge(JSON.parse(await f.text()));persist();render()}catch(err){alert(err.message)}e.target.value=''}
 const sections=[...new Set(tasks.map(t=>t.section))]
 area.add(new Option('Все разделы',''));sections.forEach(s=>area.add(new Option(s,s)))
-const pages=routes.map(([title,route])=>({title,route,status:design.includes(route)?'Обновлено':route===next?'Далее':'В очереди'}))
+const pages=routes.map(([title,route])=>({title,route,status:inProgress.includes(route)?'В работе':design.includes(route)?'Обновлено':route===next?'Далее':'В очереди'}))
 const related=t=>records.filter(r=>r.ids.includes(t.id))
 const pageTasks=route=>tasks.filter(t=>(t.route===route&&t.section!=='Общее')||extraLinks[route]?.includes(t.id))
 let tab,focus
@@ -2582,7 +2583,7 @@ function overview(){
  const m=el('div','','metrics')
  m.append(metric('Обновлено в демо',design.length,pages.length,'#design'),metric('Реализовано в панели',tasks.filter(t=>t.implementation==='Реализовано').length,tasks.length,'#tech'),metric('Проверено в панели',tasks.filter(t=>t.verification==='Проверено').length,tasks.length,'#tests'))
  const n=el('div','','panel next'),info=el('div')
- info.append(el('small','Следующий предложенный раздел'),el('h2',pages.find(p=>p.route===next).title),el('p',pageTasks(next)[0]?.acceptance||'Сверить экран с рабочей панелью.'))
+ info.append(el('small',inProgress.includes(next)?'Дизайн в работе':'Следующий предложенный раздел'),el('h2',pages.find(p=>p.route===next).title),el('p',pageTasks(next)[0]?.acceptance||'Сверить экран с рабочей панелью.'))
  n.append(info,link('Открыть раздел →','#design:'+next,'btn primary'))
  const box=el('div','','panel')
  box.append(el('h2','Перенос по разделам'))

@@ -29,8 +29,8 @@ function TelegramLink(){
  const {isEnabled}=useFeatureModules()
  return isEnabled('telegram')?<Link to="/telegram?tab=notify">Настроить Telegram <ArrowRight size={14}/></Link>:<Link to="/settings/modules">Включить Telegram <ArrowRight size={14}/></Link>
 }
-import {AlertHub} from './AlertHub'
-import {templates,signs,levels,severity} from './alertSimulation'
+import {AlertHub,Audience} from './AlertHub'
+import {templates,signs,levels,severity,ruleMax,ruleUnit} from './alertSimulation'
 export function Thresholds(){return <AlertHub><Rules/></AlertHub>}
 function Rules(){
  const {isEnabled}=useFeatureModules(),readonly=useHaReplicaReadonly()
@@ -65,9 +65,9 @@ function Rules(){
  const event=k=>delivery?.events?.find(e=>e.key===k)?.enabled
  const reason=!tg?'Модуль отключён':!delivery?'Статус недоступен':!delivery.bot_token_set?'Не задан токен бота':!delivery.notify_enabled?'Доставка выключена':!delivery.demoRecipients?.length?'Нет получателей':''
  const metric=id=>metrics.find(m=>m.id===id)
- const condition=r=>[(metric(r.metric)?.label||r.metric).replace(/, (с|%|ч|дней)$/,''),symbols[r.operator],r.threshold+(/_seconds$/.test(r.metric)?' с':({cpu_sustained:'%',disk_free:'%',connections_drop:'%',cert_days:' дн.',backup_age:' ч'}[r.metric]||''))].join(' ')
+ const condition=r=>[(metric(r.metric)?.label||r.metric).replace(/, (с|%|ч|дней)$/,''),symbols[r.operator],r.threshold+(ruleUnit(r)?' '+ruleUnit(r):'')].join(' ')
  const scope=r=>r.node_id?nodes.find(n=>n.id===+r.node_id)?.name||'Узел недоступен':({traffic_collector_lag_seconds:'Сборщик трафика',cert_days:'Панель',backup_age:'Панель',proxy_offline:'Все прокси'}[r.metric]||'Все узлы')
- const badRule=edit&&(!edit.name.trim()||!valid(edit.cooldown_minutes,1,1440)||String(edit.threshold).trim()===''||!(+edit.threshold>=0&&+edit.threshold<=1e9)||metric(edit.metric)?.requires_node&&!nodes.some(n=>n.id===+edit.node_id))
+ const badRule=edit&&(!edit.name.trim()||!valid(edit.cooldown_minutes,1,1440)||String(edit.threshold).trim()===''||!(+edit.threshold>=0&&+edit.threshold<=ruleMax(edit))||metric(edit.metric)?.requires_node&&!nodes.some(n=>n.id===+edit.node_id))
  async function change(r,action){
   if(readonly||busy)return
   wait(true);alert('')
@@ -98,11 +98,11 @@ function Rules(){
  <div className="rnotify-bottom"><small role="status">{invalid?invalid[1]+' · от '+invalid[2]+' до '+invalid[3]:note||(dirty?'Есть несохранённые изменения':'Пороги сохраняются отдельно от правил.')}</small>
  {dirty&&<Button variant="outline" disabled={busy} onClick={()=>{set(saved);tell('')}}>Отменить</Button>}<Button disabled={!dirty||!!invalid||busy||readonly} onClick={submit}>Сохранить</Button></div>
  </section>
- <div className="rnotify-side"><section><h2><Clock/>Когда придёт сигнал</h2>
+ <div className="rnotify-side"><section><h2><Clock/>Когда сработает правило</h2>
  {invalid?<small>Проверьте значения порогов.</small>:<div className="rnotify-flow">
  <div><b>CPU ≥ {draft.cpu_threshold}% или RAM ≥ {draft.ram_threshold}%</b><small>Интервал проверки · {dur(+draft.interval_seconds)}</small></div>
  <div><b>{+draft.sustained_seconds?'Превышение в течение '+dur(+draft.sustained_seconds):'При первой проверке'}</b><small>Повтор не раньше чем через {draft.cooldown_minutes} мин</small></div>
- <div><b>Telegram</b><small>{reason||'Получатели · '+delivery.demoRecipients.join(', ')}</small></div></div>}
+ <div><b>Доставка по подпискам</b><Link to="/settings/panel_notify">Проверить получателей <ArrowRight size={16}/></Link></div></div>}
  {dirty&&<small>Предпросмотр черновика</small>}</section>
  <section><h2><Send/>Доставка в Telegram</h2>
  {reason?<p className="rnotify-warn">{reason}</p>:[['high_cpu','Процессор'],['high_ram','Память'],...(rulesOn?[['alert_rule','Дополнительные правила']]:[])].map(([k,t])=><div key={k} className="rnotify-status">{t}<span data-on={!!event(k)}>{event(k)?'Включено':'Выключено'}</span></div>)}
@@ -113,7 +113,7 @@ function Rules(){
  start({metric,name,operator,threshold,node_id:'',cooldown_minutes:30,enabled:true})
  }}><option value="" disabled>Из шаблона</option>{templates.map(([key,name,op,value,unit],i)=><option key={key} value={i}>{name} {signs[op]} {value} {unit}</option>)}</select>
  <Button disabled={!metrics.length||readonly||busy} onClick={()=>start(null)}><Plus size={16}/>Добавить правило</Button></div>
- <small>Переключатели сохраняются сразу. В демо сообщения не отправляются.</small>
+ <small>Включено {rules.filter(r=>r.enabled).length} из {rules.length}. Переключатели сохраняются сразу.</small>
  {ruleError?<Button onClick={loadRules} variant="outline">{ruleError} Повторить</Button>:!rules.length&&<p>Правил пока нет. Добавьте условие для узла или всей сети.</p>}
  {issue&&!edit&&!remove&&<p role="alert">{issue}</p>}
  {rules.map(r=><div className="rnotify-rule" key={r.id} data-enabled={r.enabled}><div><b>{r.name}</b><span className="ah-level ah-rule-level" data-level={r.level||severity(r.metric)}><i/>{levels[r.level||severity(r.metric)]}</span><small>{scope(r)} · {condition(r)}</small>{r.last_triggered_at&&<small>Сработало {new Date(r.last_triggered_at).toLocaleString('ru-RU')}{r.active_since?' · Условие активно':r.resolved_at?' · Восстановлено '+new Date(r.resolved_at).toLocaleTimeString('ru-RU'):''}</small>}</div><small>Пауза {r.cooldown_minutes} мин</small>
@@ -121,22 +121,23 @@ function Rules(){
  <button aria-label={'Изменить · '+r.name} disabled={readonly||busy} onClick={()=>start(r)}><Pencil size={16}/></button>
  <button aria-label={'Удалить · '+r.name} disabled={readonly||busy} onClick={()=>{alert('');ask(r)}}><Trash2 size={16}/></button></div>)}</section>:<section>Дополнительные правила отключены.<Link to="/settings/modules">Функции панели <ArrowRight size={14}/></Link></section>}
  <Dialog open={!!edit||!!remove} onOpenChange={v=>{if(!v&&!busy){show(null);ask(null);alert('')}}}><DialogContent className={remove?'rnotify-dialog rnotify-confirm':'rnotify-dialog'}>
- <DialogHeader><DialogTitle>{remove?'Удалить правило?':edit?.id?'Изменить правило':'Новое правило'}</DialogTitle><DialogDescription>{remove?'«'+remove.name+'» больше не будет проверяться.':'При выполнении условия панель проверит настройки доставки Telegram.'}</DialogDescription></DialogHeader>
+ <DialogHeader><DialogTitle>{remove?'Удалить правило?':edit?.id?'Изменить правило':'Новое правило'}</DialogTitle><DialogDescription>{remove?'«'+remove.name+'» больше не будет проверяться.':'При выполнении условия панель проверит подписки и доступные каналы.'}</DialogDescription></DialogHeader>
  {edit&&<>{metric(edit.metric)?.demo&&<small>Новый показатель · доступен только в демо.</small>}<label>Название<input maxLength={128} value={edit.name} onChange={e=>show({...edit,name:e.target.value})}/></label>
  <label>Уровень события<select value={edit.level||severity(edit.metric)} onChange={e=>show({...edit,level:e.target.value})}>{Object.entries(levels).filter(([k])=>k!=='recovery').map(([k,t])=><option key={k} value={k}>{t}</option>)}</select></label>
  <label>Показатель<select value={edit.metric} onChange={e=>show({...edit,metric:e.target.value,node_id:''})}>{metrics.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select></label>
  {metric(edit.metric)?.requires_node&&<label>Узел<select value={edit.node_id||''} onChange={e=>show({...edit,node_id:e.target.value})}><option value="">Выберите узел</option>{nodes.map(n=><option key={n.id} value={n.id}>{n.name}</option>)}</select></label>}
  <div className="rnotify-pair"><label>Условие<select value={edit.operator} onChange={e=>show({...edit,operator:e.target.value})}>{Object.entries(symbols).map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></label>
- <label>Порог<input type="number" min={0} max={1e9} value={edit.threshold} onChange={e=>show({...edit,threshold:e.target.value})}/></label></div>
+ <label>Порог{ruleUnit(edit)&&', '+ruleUnit(edit)}<input type="number" min={0} max={ruleMax(edit)} value={edit.threshold} onChange={e=>show({...edit,threshold:e.target.value})}/></label></div>
  <label>Пауза между повторами, мин<input type="number" min={1} max={1440} value={edit.cooldown_minutes} onChange={e=>show({...edit,cooldown_minutes:e.target.value})}/></label>
- <small>{badRule?(!edit.name.trim()?'Введите название правила.':!valid(edit.cooldown_minutes,1,1440)?'Пауза от 1 до 1440 минут.':metric(edit.metric)?.requires_node&&!edit.node_id?'Выберите узел.':'Порог от 0 до 1 000 000 000.'):scope(edit)+' · '+condition(edit)}</small></>}
+ <div className="rnotify-options" role="group" aria-label="Пауза между повторами">{[15,30,60,120].map(minutes=><button type="button" key={minutes} aria-pressed={+edit.cooldown_minutes===minutes} onClick={()=>show({...edit,cooldown_minutes:minutes})}>{minutes} мин</button>)}</div>
+ <small>{badRule?(!edit.name.trim()?'Введите название правила.':!valid(edit.cooldown_minutes,1,1440)?'Пауза от 1 до 1440 минут.':metric(edit.metric)?.requires_node&&!edit.node_id?'Выберите узел.':ruleUnit(edit)==='%'?'Порог от 0 до 100 %.':'Порог от 0 до 1 000 000 000.'):scope(edit)+' · '+condition(edit)}</small></>}
  {issue&&<p role="alert">{issue}</p>}
  <DialogFooter><Button variant="outline" disabled={busy} onClick={()=>{ask(null);show(null);alert('')}}>Отменить</Button><Button disabled={busy||!!badRule} variant={remove?'destructive':'default'} onClick={()=>change(remove||edit,remove?'delete':'save')}>{remove?'Удалить':'Сохранить правило'}</Button></DialogFooter>
  </DialogContent></Dialog></div>
 }
 
-export function Recipients(){return <AlertHub><Subscriptions/></AlertHub>}
-function Subscriptions(){
+export function Recipients(){return <AlertHub>{ctx=><Subscriptions ctx={ctx}/>}</AlertHub>}
+function Subscriptions({ctx}){
  const [admins,set]=useState(null),[busy,wait]=useState(false),[error,fail]=useState(''),[note,tell]=useState('')
  const readonly=useHaReplicaReadonly(),{refetchAll}=useNotificationCenter()
  function load(){
@@ -157,14 +158,14 @@ function Subscriptions(){
  }
  const keys=Object.keys(categories)
  const empty=keys.filter(k=>!admins.some(x=>x.categories[k]))
- return <div className="rnotify"><section>
- <div className="rnotify-bottom"><h2><Bell/>Кто получает уведомления в панели</h2><Button variant="outline" onClick={load} disabled={busy}><RefreshCw size={15}/>Обновить</Button></div>
- <small>Подписки управляют колокольчиком и лентой. Доставка в Telegram настраивается отдельно.</small>
- {!!empty.length&&<p className="rnotify-warn">Без получателей · {empty.map(k=>categories[k]).join(', ')}</p>}
- {!admins.length?<p>Нет администраторов.</p>:<div className="rnotify-matrix">
+ return <div className="rnotify ah-people"><section>
+ <div className="rnotify-bottom"><h2><Bell/>Подписки в панели</h2><Button variant="outline" onClick={load} disabled={busy}><RefreshCw size={15}/>Обновить</Button></div>
+ <small>Выберите категории для колокольчика и ленты. У Telegram свои подписки.</small>
+ {!!empty.length&&<p role="status" className="ah-gap">Нет подписчиков в панели · {empty.map(k=>categories[k]).join(', ')}</p>}
+ {!admins.length?<p>Нет администраторов.</p>:<div className="rnotify-matrix" data-single={admins.length===1}>
  <div className="rnotify-mhead"><span>Администратор</span>{keys.map(k=><span key={k}>{categories[k]}</span>)}</div>
- {admins.map(a=><div key={a.user_id} className="rnotify-mrow"><div><b>{a.username}</b><small>{keys.filter(k=>a.categories[k]).length} из 5 категорий</small></div>
+ {admins.map(a=><div key={a.user_id} className="rnotify-mrow"><div className="ah-admin"><b>{a.username}</b><small>{keys.filter(k=>a.categories[k]).length} из {keys.length} категорий</small></div>
  {keys.map(k=><label key={k}><span>{categories[k]}</span><Switch aria-label={a.username+' · '+categories[k]} disabled={busy||readonly} checked={!!a.categories[k]} onCheckedChange={v=>toggle(a,k,v)}/></label>)}</div>)}</div>}
  <div className="rnotify-bottom"><small role="status">{error||note||(readonly?'Резервный узел · только просмотр':'Изменения сохраняются сразу.')}</small><TelegramLink/></div>
- </section></div>
+ </section><Audience ctx={{...ctx,admins}} locked={readonly}/></div>
 }

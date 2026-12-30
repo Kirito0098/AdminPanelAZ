@@ -13,6 +13,12 @@ export const templates=[
  ['traffic_collector_lag_seconds','Остановлен сбор трафика','gt',300,'с','warning'],
  ['backup_age','Нет свежей резервной копии','gt',24,'ч','warning']
 ]
+export function ruleUnit(rule){
+ if(rule.event==='high_cpu'||rule.event==='high_ram')return '%'
+ if(rule.metric?.endsWith('_seconds'))return 'с'
+ return ({cpu_sustained:'%',disk_free:'%',connections_drop:'%',cert_days:'дн.',backup_age:'ч'})[rule.metric]||''
+}
+export const ruleMax=rule=>ruleUnit(rule)==='%'?100:1e9
 export const signs={gt:'>',gte:'≥',lt:'<',lte:'≤',eq:'='}
 export const severity=k=>templates.find(x=>x[0]===k)?.[5]||'warning'
 export const sim={

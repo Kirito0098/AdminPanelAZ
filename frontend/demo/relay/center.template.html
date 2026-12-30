@@ -34,7 +34,7 @@ dialog{width:min(450px,94%);border:1px solid var(--line);border-radius:16px;back
 <footer>Сводка по файлам проекта. Изменения реестров сохраняются в браузере. Экспорт центра и отметки двух карт ведутся отдельно. <a href="relay/CENTER.md">Как обновлять центр ↗</a></footer>
 </main></div>
 <script>
-const {tasks,records,design,next,routes,components,statuses,links:extraLinks}=/*DATA*/
+const {tasks,records,design,inProgress,next,routes,components,statuses,links:extraLinks}=/*DATA*/
 const titles={overview:'Обзор проекта',design:'Карта дизайна',features:'Функциональность',tech:'Технические доработки',ui:'Компоненты',tests:'Тестирование',security:'Безопасность',perf:'Производительность',adr:'Решения',migration:'План миграции',ideas:'Бэклог идей'}
 const paths=['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','M3 5h18v14H3z M3 10h18 M9 10v9','M3 6l2 2 4-5 M12 6h9 M3 16l2 2 4-5 M12 16h9','M8 5l-6 7 6 7 M16 5l6 7-6 7 M14 3l-4 18','M12 2L2 8l10 6 10-6z M2 13l10 6 10-6 M2 17l10 6 10-6','M5 4h14v18H5z M9 12l2 2 5-6','M12 2L4 5v7q0 6 8 10 8-4 8-10V5z M8 11l3 3 5-5','M2 12h5l3-9 4 18 3-9h5','M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h3','M3 7h17l-4-4 M21 17H4l4 4','M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9z M10 21h4']
 const $=s=>document.querySelector(s),el=(tag,text='',cls='')=>{let e=document.createElement(tag);e.className=cls;e.textContent=text;return e}
@@ -67,7 +67,7 @@ $('#load').onclick=()=>$('#file').click()
 $('#file').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{if(locked)throw Error('Сначала сохраните конфликтующий экспорт');merge(JSON.parse(await f.text()));persist();render()}catch(err){alert(err.message)}e.target.value=''}
 const sections=[...new Set(tasks.map(t=>t.section))]
 area.add(new Option('Все разделы',''));sections.forEach(s=>area.add(new Option(s,s)))
-const pages=routes.map(([title,route])=>({title,route,status:design.includes(route)?'Обновлено':route===next?'Далее':'В очереди'}))
+const pages=routes.map(([title,route])=>({title,route,status:inProgress.includes(route)?'В работе':design.includes(route)?'Обновлено':route===next?'Далее':'В очереди'}))
 const related=t=>records.filter(r=>r.ids.includes(t.id))
 const pageTasks=route=>tasks.filter(t=>(t.route===route&&t.section!=='Общее')||extraLinks[route]?.includes(t.id))
 let tab,focus
@@ -86,7 +86,7 @@ function overview(){
  const m=el('div','','metrics')
  m.append(metric('Обновлено в демо',design.length,pages.length,'#design'),metric('Реализовано в панели',tasks.filter(t=>t.implementation==='Реализовано').length,tasks.length,'#tech'),metric('Проверено в панели',tasks.filter(t=>t.verification==='Проверено').length,tasks.length,'#tests'))
  const n=el('div','','panel next'),info=el('div')
- info.append(el('small','Следующий предложенный раздел'),el('h2',pages.find(p=>p.route===next).title),el('p',pageTasks(next)[0]?.acceptance||'Сверить экран с рабочей панелью.'))
+ info.append(el('small',inProgress.includes(next)?'Дизайн в работе':'Следующий предложенный раздел'),el('h2',pages.find(p=>p.route===next).title),el('p',pageTasks(next)[0]?.acceptance||'Сверить экран с рабочей панелью.'))
  n.append(info,link('Открыть раздел →','#design:'+next,'btn primary'))
  const box=el('div','','panel')
  box.append(el('h2','Перенос по разделам'))
