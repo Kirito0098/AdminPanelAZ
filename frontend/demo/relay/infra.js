@@ -50,6 +50,8 @@ function infrastructure(p,m,b,q,s,c){
  }
  if(p==='/security/portal-publish-status')return {...s,portal_domain:'vpn.example.org',portal_access_url:'https://vpn.example.org/p/',portal_ready:true,portal_mode_supported:true,active_publish_mode:'Nginx',warnings:[]}
  if(area==='nodes'&&key==='sync-groups')return demoHa(p,m,b)
+ const routingResult=routeDemo(p,m,b,local)
+ if(routingResult!==undefined)return routingResult
  const other=extra(p,m,b,q,s,c,value,local)
  if(other!==undefined)return other
  for(const [path,items] of Object.entries(resources)){

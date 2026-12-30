@@ -164,6 +164,19 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  assert.equal(result.failed.length,1)
  await api('/traffic/reset',{scope:'all'})
  assert.equal((await api('/traffic/overview')).summary.total_sent,0)
+ {
+  const before=await api('/routing/overview')
+  assert.equal(before.active.length,2)
+  await api('/routing/providers/'+before.providers[0].filename,{content:'192.0.2.0/33'},'PUT',422)
+  await api('/routing/sync',{})
+  assert.deepEqual((await api('/routing/overview')).active,before.active)
+  await api('/routing/apply',{})
+  const after=await api('/routing/overview')
+  assert.equal(after.active.length,before.active.length)
+  assert.ok(after.active.includes('198.51.100.0/24')&&!before.active.includes('198.51.100.0/24'))
+  await api('/routing/cidr-db/schedule',{hour:7},'PATCH')
+  assert.equal((await api('/routing/cidr-db/schedule')).hour,7)
+ }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})
 
