@@ -5,43 +5,65 @@ import {Dialog,DialogContent,DialogTitle,DialogDescription} from '@/components/u
 import {useNode} from '@/context/NodeContext'
 import {useAuth} from '@/context/AuthContext'
 
-const sections=[
- ['Доступ и безопасность',ShieldCheck,['personal','users','security']],
- ['VPN и резервные копии',Server,['config_delivery','maintenance','backup']],
- ['Управление панелью',SlidersHorizontal,['vpn_network','modules','updates','panel_ops']],
- ['Наблюдение и поддержка',Activity,['monitoring','panel_notify','tests','support']]
-]
-const hints={
- personal:['Тема, пароль, Telegram и второй фактор','2fa totp passkey двухфакторная авторизация аккаунт ключи'],
- users:['Учётные записи, роли и права','администраторы логин доступ'],
- security:['Фильтр IP и блокировка попыток входа','безопасность белый список бан аудит webhook'],
- config_delivery:['Ссылки на файлы маршрутов','скачать конфиг маршруты ovpn'],
- maintenance:['Службы, профили клиентов и очистка данных','перезапуск openvpn wireguard хранение'],
- backup:['Создание и восстановление архивов','бэкап бекап backup восстановить копия'],
- vpn_network:['Домен, сертификат и Cloudflare','ssl tls nginx адрес сайта https'],
- modules:['Включение функций и сценарии нагрузки','модули отключить функции'],
- updates:['Проверка версии и установка обновлений','релиз версия github'],
- panel_ops:['Служба панели и сборка интерфейса','рестарт перезагрузка frontend'],
- monitoring:['Пороги нагрузки и правила оповещений','мониторинг алерты cpu ram диск'],
- panel_notify:['События в колокольчике и получатели','лента колокольчик уведомления'],
- tests:['Диагностика сервера, служб и сайта','тесты диагностика runbook'],
- support:['Обратная связь, Telegram и GitHub','донат помощь']
+import {useLocation} from 'react-router-dom'
+import {LifeBuoy,HardDrive,Power,RefreshCw,Database,Settings2,Bell,Globe,FolderDown} from 'lucide-react'
+const targets={storage:'maintenance',services:'maintenance',reboot:'maintenance',nodeBackup:'backup',apps:'config_delivery',public:'config_delivery',routes:'config_delivery'}
+const aliases={panel_notify:'monitoring',panel_ops:'updates',config_delivery:'public'}
+export const readPart=(section,search)=>{
+ const part=new URLSearchParams(search).get('part')
+ return Object.hasOwn(targets,part)&&targets[part]===section?part:section
 }
+const url=id=>'/settings/'+(targets[id]?targets[id]+'?part='+id:id)
+const available=(groups,id)=>groups.flatMap(g=>g.items).find(x=>x.id===(targets[id]||id))
 const normalize=s=>s.toLowerCase().replaceAll('ё','е').trim()
-function organize(groups,term){
- const all=groups.flatMap(g=>g.items)
- const table=new Map(all.map(x=>[x.id,x]))
- const used=new Set(sections.flatMap(x=>x[2]))
- const extra=all.filter(x=>!used.has(x.id)).map(x=>x.id)
- return [...sections,['Другие разделы',SlidersHorizontal,extra]].map(([label,Icon,ids])=>{
-  const items=ids.map(id=>table.get(id)).filter(Boolean).filter(item=>{
-   const hay=normalize([label,item.label,item.description,...(hints[item.id]||[])].join(' '))
-   return normalize(term).split(/\s+/).every(word=>hay.includes(word))
-  })
-  return {label,Icon,items}
- }).filter(g=>g.items.length)
+const specs=[
+ ['Панель','Аккаунт и доступ',ShieldCheck,[
+ ['personal','Мой профиль','Тема, часовой пояс, вход и личные сводки','2fa totp passkey пароль telegram noc'],
+ ['users','Пользователи','Учётные записи, роли и права','администраторы логин'],
+ ['security','Безопасность','Доступ по IP, сессии и блокировки','защита входа бан аудит webhook ротация секретов'],
+ ['vpn_network','Домен и HTTPS','Сертификат, DuckDNS и Cloudflare','ssl tls nginx адрес сайта'],
+ ['modules','Функции панели','Модули и сценарии нагрузки','разделы отключить функции']]],
+ ['Панель','Управление и контроль',Activity,[
+ ['monitoring','Уведомления','Пороги, правила и получатели','нагрузка cpu ram колокольчик лента подписки',Bell],
+ ['storage','Хранение данных','Очистка журналов, метрик и база GeoIP','срок хранение страны трафик',Database],
+ ['backup','Резервные копии','Архивы панели, восстановление и расписание','бэкап бекап backup telegram',HardDrive],
+ ['updates','Обслуживание','Обновление, перезапуск и пересборка','версия релиз сборка интерфейс github',Settings2],
+ ['tests','Диагностика','Проверка работы и настройка сервера','тесты runbook nginx']]],
+ ['Узел','VPN',Server,[
+ ['maintenance','Обслуживание VPN','Полное обновление и профили клиентов','пересоздать openvpn',RefreshCw],
+ ['services','Службы','Перезапуск службы VPN','openvpn wireguard awg',Activity]]],
+ ['Узел','Данные и сервер',HardDrive,[
+ ['nodeBackup','Резервные копии','Данные узла и архив AntiZapret','бэкап бекап backup awg маршруты',HardDrive],
+ ['reboot','Управление сервером','Перезагрузка ОС и отложенные операции','отмена reboot',Power]]]
+]
+function organize(groups,term,area){
+ const rows=specs.map(([scope,label,Icon,entries])=>{
+ const items=entries.map(([key,title,description,keywords,icon])=>{
+ const ids=key==='updates'?['updates','panel_ops']:key==='monitoring'?['monitoring','panel_notify']:key==='security'?['security','public']:[key]
+ const id=ids.find(k=>available(groups,k))
+ if(!id)return null
+ const original=available(groups,id)
+ if(id==='public'){title='Публичное скачивание';description='Доступ к маршрутам без входа'}
+ if(id==='panel_notify')description='Получатели уведомлений в панели'
+ if(id==='panel_ops')description='Перезапуск и пересборка панели'
+ if(id==='updates'&&!available(groups,'panel_ops'))description='Проверка и установка обновлений'
+ if(id==='monitoring'&&!available(groups,'panel_notify'))description='Пороги нагрузки и правила'
+ return {...original,id,label:title,description,keywords,icon:icon||original.icon}
+ }).filter(Boolean)
+ return {scope,label:area==='both'?scope+' · '+label:label,Icon,items}
+ }).filter(g=>area==='both'||g.scope===(area==='node'?'Узел':'Панель'))
+ if(term.trim()||area==='both'){
+ const extras=[['routes','Файлы маршрутов','Скачать для роутера',FolderDown],['public','Публичное скачивание','Разрешение на скачивание маршрутов без входа',Globe],['apps','Приложения портала','Ссылки на приложения VPN',Layers],['support','Поддержка проекта','Обратная связь и GitHub',LifeBuoy]]
+ rows.push({label:'Связанные разделы',Icon:BookOpen,items:extras.filter(([id])=>available(groups,id)).map(([id,label,description,icon])=>({id,label,description,icon}))})
+ }
+ const words=normalize(term).split(/\s+/)
+ return rows.map(g=>({...g,items:g.items.filter(x=>words.every(w=>normalize([g.label,x.label,x.description,x.keywords].join(' ')).includes(w)))})).filter(g=>g.items.length)
 }
-const url=id=>'/settings/'+id
+function NodeLabel({node,ha}){
+ const scope=ha?(/^HA\b/i.test(ha.group_name)?ha.group_name:'HA · '+ha.group_name):node?.name
+ return <span className="sh-scope"><Layers size={14}/>{scope||'Узел не выбран'}{ha&&' · '+(ha.role==='primary'?'основной узел':'реплика')+' «'+node?.name+'»'}</span>
+}
+
 function SearchBox({term,set,root,shortcut=false}){
  const ref=useRef(null)
  useEffect(()=>{
@@ -69,7 +91,7 @@ function Documentation({href}){
 }
 function SettingsPicker({groups,close,current}){
  const [term,set]=useState(''),root=useRef(null)
- const view=organize(groups,term)
+ const view=organize(groups,term,"both")
  return <Dialog open onOpenChange={v=>{if(!v)close()}}><DialogContent className="sh-picker">
  <DialogTitle>Перейти в раздел</DialogTitle><DialogDescription className="sr-only">Доступные настройки панели</DialogDescription>
  <SearchBox term={term} set={set} root={root}/>
@@ -78,46 +100,69 @@ function SettingsPicker({groups,close,current}){
  {!view.length&&<Empty clear={()=>set('')}/>}</nav>
  </DialogContent></Dialog>
 }
-export function SettingsTitle({groups,section,meta,scoped}){
+export function SettingsTitle({groups,section,part,meta,scoped}){
  const [open,show]=useState(false)
  const {activeNode,activeNodeHa:ha}=useNode()
- const group=organize(groups,'').find(g=>g.items.some(x=>x.id===section))
- const scope=ha?( /^HA\b/i.test(ha.group_name)?ha.group_name:'HA · '+ha.group_name):activeNode?.name
+ const node=['maintenance','services','nodeBackup','reboot'].includes(part)
+ const view=organize(groups,'','both')
+ const group=view.find(g=>g.items.some(x=>x.id===part||x.id===aliases[part]))
+ const item=group?.items.find(x=>x.id===part||x.id===aliases[part])
+ const tabs=[
+ [['monitoring','Пороги и правила'],['panel_notify','Получатели в панели']],
+ [['updates','Обновление'],['panel_ops','Перезапуск и пересборка']],
+ [['security','Защита входа'],['public','Публичное скачивание']],
+ [['backup','Копии панели'],['nodeBackup','Данные узла']],
+ [['maintenance','Обслуживание VPN'],['services','Службы'],['reboot','Управление сервером']]
+ ].find(entries=>entries.some(([id])=>id===part))?.filter(([id])=>available(groups,id))||[]
+ const desc={storage:'Сроки хранения действуют на всю панель.',services:'Перезапуск затронет подключения к выбранному узлу.',reboot:'Выберите один VPN-сервер. Перезагрузка затронет только его.',maintenance:'Операции выполняются на активном VPN-узле.',nodeBackup:'Архив панели обязателен. Выберите, какие данные узла добавить.',backup:'Архивы панели, восстановление и общее расписание.',public:'Разрешение действует на всю панель. При скачивании файл берётся с активного VPN-узла.',routes:'Источник файла зависит от активного VPN-узла.',apps:'Ссылки на приложения общие для портала.'}
+ const save={storage:'Нажмите «Сохранить сроки», чтобы применить изменения.',services:'Служба перезапустится после подтверждения.',reboot:'После подтверждения перезагрузку можно отменить до запуска.',maintenance:'Операции запускаются после подтверждения.',public:'Изменение применяется сразу.',apps:'Изменения применяются по кнопке сохранения.',routes:'Скачивание не меняет настройки.',tests:'Проверка запускается сразу. Изменения сервера применяются отдельной кнопкой.'}
  return <header className="sh-title">
- <div className="sh-crumb"><Link to="/settings"><ArrowLeft size={15}/>Все настройки</Link><ChevronRight size={13}/><button aria-haspopup="dialog" title="Перейти в другой раздел" onClick={()=>show(true)}>{group?.label||'Разделы'}<ChevronDown size={14}/></button></div>
- <div className="sh-top"><h1>{meta.title}</h1>{scoped&&scope&&<span className="sh-scope"><Layers size={14}/>{scope}{ha&&' · '+(ha.role==='primary'?'основной узел':'реплика')+' «'+activeNode?.name+'»'}</span>}<Documentation href={meta.docsHref}/></div>
- <p>{meta.description}</p>
- <details key={section}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{meta.saveModeHint}</p>{meta.hint&&<p>{meta.hint}</p>}</details>
- {open&&<SettingsPicker groups={groups} current={section} close={()=>show(false)}/>}
+ <div className="sh-crumb"><Link to={node?'/settings?scope=node':'/settings'}><ArrowLeft size={15}/>Все настройки</Link><ChevronRight size={13}/><button aria-haspopup="dialog" title="Перейти в другой раздел" onClick={()=>show(true)}>{node?'Узел':'Панель'}<ChevronDown size={14}/></button></div>
+ <div className="sh-top"><h1>{part==='public'&&available(groups,'security')?'Безопасность':item?.label||meta.title}</h1>{scoped&&<NodeLabel node={activeNode} ha={ha}/>}<Documentation href={meta.docsHref}/></div>
+ <p>{desc[part]||meta.description}</p>
+ <details key={part}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{save[part]||meta.saveModeHint}</p>{!save[part]&&meta.hint&&<p>{meta.hint}</p>}</details>
+ {tabs.length>1&&<nav className="sh-sub">{tabs.map(([id,label])=><Link key={id} to={url(id)} aria-current={part===id?'page':undefined}>{label}</Link>)}</nav>}
+ {open&&<SettingsPicker groups={groups} current={part} close={()=>show(false)}/>}
  </header>
 }
+
 export function SettingsDesk({groups,docs,admin,term,set}){
  const {user}=useAuth()
  const key='relay:settings:pins:v1:'+user?.id
  const [pins,change]=useState(()=>{try{const data=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(data)?data:[]}catch{return []}})
  const [temporary,warn]=useState(false)
  const root=useRef(null)
- const view=organize(groups,term),all=groups.flatMap(g=>g.items)
- const pinned=pins.map(id=>all.find(x=>x.id===id)).filter(Boolean)
+ const query=useLocation().search
+ const hasNode=organize(groups,'','node').length>0
+ const area=hasNode&&new URLSearchParams(query).get('scope')==='node'?'node':'panel'
+ const view=organize(groups,term,term.trim()?"both":area),all=organize(groups,'',area).flatMap(g=>g.items)
+ const {activeNode,activeNodeHa}=useNode()
+ const choices=[...all,...(area==="panel"?organize(groups,"","both").find(g=>g.label==="Связанные разделы")?.items||[]:[])]
+ const pinned=[...new Set(pins.map(id=>choices.find(x=>x.id===id)||choices.find(x=>x.id===aliases[id])).filter(Boolean))]
  function toggle(id){
-  const next=pins.includes(id)?pins.filter(k=>k!==id):[...pins,id]
+  const next=pins.includes(id)||pinned.some(x=>x.id===id)?pins.filter(k=>k!==id&&aliases[k]!==id):[...pins,id]
   change(next)
   try{localStorage.setItem(key,JSON.stringify(next));warn(false)}catch{warn(true)}
  }
  return <div className="sh-hub">
  <div className="sh-top"><h1>{admin?'Настройки':'Мой профиль'}</h1>
- {all.length>1&&<SearchBox term={term} set={set} root={root} shortcut/>}
+ {(all.length>1||admin)&&<SearchBox term={term} set={set} root={root} shortcut/>}
  <Documentation href={docs}/></div>
+ {admin&&<div className="sh-area"><nav aria-label="Область настроек">
+ <Link onClick={()=>set("")} to="/settings" aria-current={area==='panel'?'page':undefined}><SlidersHorizontal size={16}/>Панель</Link>
+ {hasNode&&<Link onClick={()=>set("")} to="/settings?scope=node" aria-current={area==='node'?'page':undefined}><Server size={16}/>Узел</Link>}</nav>
+ {area==='node'&&<NodeLabel node={activeNode} ha={activeNodeHa}/>}
+ {available(groups,'support')&&<Link className="sh-help" to={url('support')}><LifeBuoy size={15}/>Поддержка проекта</Link>}</div>}
  {!!pinned.length&&!term&&<div className="sh-pins"><Star size={15}/>{pinned.map(x=><Link key={x.id} to={url(x.id)}>{x.label}</Link>)}</div>}
  {temporary&&<small>Избранное доступно до перезагрузки страницы.</small>}
  <div className="sh-grid" ref={root}>
  {view.map(({label,Icon,items})=><section key={label}>
  <h2><Icon size={18}/>{label}</h2>
  {items.map(({id,label,description,icon:Item})=>{
- const saved=pins.includes(id)
+ const saved=pins.includes(id)||pinned.some(x=>x.id===id)
  const action=(saved?'Убрать из избранного · ':'В избранное · ')+label
  return <div className="sh-row" key={id}>
- <Link data-setting={id} to={url(id)}><Item size={17}/><span><b>{label}</b><small>{hints[id]?.[0]||description}</small></span></Link>
+ <Link data-setting={id} to={url(id)}><Item size={17}/><span><b>{label}</b><small>{description}</small></span></Link>
  {all.length>1&&<button title={action} aria-label={action} aria-pressed={saved} onClick={()=>toggle(id)}><Star size={15}/></button>}</div>
  })}
  </section>)}

@@ -1,3 +1,6 @@
+import {useAuth as useRelayAuth} from '@/context/AuthContext'
+import {useFeatureModules as useRelayFeatures} from '@/context/FeatureModulesContext'
+import {Link as RelayLink} from 'react-router-dom'
 import {useState} from 'react'
 import {ArrowRight, Plus, Minus, Check, Globe2, Search, Layers, SlidersHorizontal, ChevronRight, ArrowRightLeft, BookOpen, Pause, Play, RefreshCw, MoreHorizontal} from 'lucide-react'
 import {Button} from '@/components/ui/button'
@@ -22,11 +25,13 @@ function diff(data){
  return {owners,current,next,added:next.filter(n=>!current.includes(n)),removed:current.filter(n=>!owners.has(n))}
 }
 export function DeskHead({data,node,auto,toggle,refresh,sync,apply,busy,locked}){
+ const {user:relayUser}=useRelayAuth(),{isEnabled:relayEnabled}=useRelayFeatures()
+ const canDeliver=relayUser?.role==='admin'&&relayEnabled('qr_downloads')
  const {added,removed}=diff(data)
  return <header className="rt-head"><div><h1>Маршрутизация</h1><span className="rt-node" data-on={node?.status==='online'}>{node?.name||data.node_name}</span></div>
  <div><Button variant="outline" disabled={busy} onClick={refresh} aria-label="Обновить данные" title="Обновить данные"><RefreshCw size={16}/></Button>
  <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" aria-label="Меню маршрутизации"><MoreHorizontal size={17}/></Button></DropdownMenuTrigger>
- <DropdownMenuContent align="end"><DropdownMenuItem onSelect={toggle}>{auto?<Pause/>:<Play/>}{auto?'Приостановить автообновление':'Включить автообновление'}</DropdownMenuItem>
+ <DropdownMenuContent align="end">{canDeliver&&relayEnabled('openvpn')&&<DropdownMenuItem asChild><RelayLink to="/settings/config_delivery?part=routes"><Layers/>Файлы для роутеров</RelayLink></DropdownMenuItem>}<DropdownMenuItem onSelect={toggle}>{auto?<Pause/>:<Play/>}{auto?'Приостановить автообновление':'Включить автообновление'}</DropdownMenuItem>
  <DropdownMenuItem disabled={busy||locked} onSelect={sync}><ArrowRightLeft/>Синхронизировать списки</DropdownMenuItem>
  <DropdownMenuItem asChild><a href={DOCS.routing.replace(/\/blob\/[^/]+\/docs\//,'/blob/design/relay-demo/docs/')} target="_blank" rel="noopener"><BookOpen/>Инструкция</a></DropdownMenuItem></DropdownMenuContent></DropdownMenu>
  <Button disabled={busy||locked} onClick={apply}>Применить {added.length+removed.length>0&&<b>{added.length+removed.length}</b>}</Button></div></header>

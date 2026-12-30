@@ -55,3 +55,24 @@
 @media(max-width:900px){.sh-grid{grid-template-columns:1fr}.sh-row a>svg:last-child{display:none}.sh-row button{margin-left:auto;width:40px;height:40px}.sh-row button svg{width:17px;height:17px}.sh-row a{gap:12px}}
 @media(max-width:640px){.sh-hub,.sh-detail{gap:13px}.sh-top{gap:10px}.sh-top .sh-search{order:3;width:100%}.sh-search+.sh-doc{margin-left:auto}.sh-search kbd{display:none}.sh-doc{height:34px;font-size:12px;padding:0 9px;gap:6px}.sh-grid h2{font-size:14px;padding:12px 14px}.sh-row a{padding:10px 0}.sh-row b{font-size:13px}.sh-title .sh-top h1{font-size:21px}.sh-crumb{font-size:12px;gap:6px}.sh-crumb button,.sh-crumb a{min-height:32px}.sh-picker{padding:16px}}
 @media(prefers-reduced-motion:reduce){.sh-row,.sh-row a svg{transition:none}}
+
+.sh-area,.sh-area nav,.sh-sub,.sh-area a,.sh-sub a,.sh-note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sh-area{gap:12px}
+.sh-area nav{padding:3px;background:hsl(var(--card));border:var(--sh-line);border-radius:11px;gap:3px}
+.sh-area a,.sh-sub a{padding:8px 17px;font-size:13px;font-weight:550;color:var(--sh-soft);border-radius:8px;transition:background .16s,color .16s}
+.sh-area a:hover,.sh-sub a:hover{color:hsl(var(--foreground));background:hsl(var(--muted))}
+.sh-area a[aria-current],.sh-sub a[aria-current]{color:var(--sh-hot);background:hsl(var(--primary)/.13);box-shadow:inset 0 0 0 1px hsl(var(--primary)/.24)}
+.sh-area .sh-help{margin-left:auto;padding-inline:5px}
+.sh-sub{margin-top:16px;gap:4px}
+.sh-sub a{padding:8px 12px}
+.sh-note{border:var(--sh-line);padding:12px 16px;border-radius:10px;font-size:13px;color:var(--sh-soft)}
+.sh-note a{color:var(--sh-hot);margin-left:auto}
+.sh-scope{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:640px){.sh-area{gap:8px}.sh-area nav{width:100%;flex-wrap:nowrap}.sh-area nav a{justify-content:center;flex:1}.sh-area .sh-help{font-size:12px}.sh-sub a{font-size:12px;padding:8px}.sh-area .sh-scope{max-width:100%}}
+
+
+@media(max-width:700px){
+ .ru-index:has(.rl-portal)>.ru-top{flex-wrap:wrap;gap:12px}
+ .ru-index:has(.rl-portal) .ru-tools{flex-wrap:wrap;max-width:100%}
+ .ru-index:has(.rl-portal) .ru-tools a{font-size:13px;min-height:40px;padding-inline:10px}
+}

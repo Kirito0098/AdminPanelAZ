@@ -1,9 +1,14 @@
+import {useAuth as useRelayAuth} from '@/context/AuthContext'
+import {useFeatureModules as useRelayFeatures} from '@/context/FeatureModulesContext'
+import {Link as RelayLink} from 'react-router-dom'
 import {ArrowLeft,MoreHorizontal,Plus,Users,Ticket,Layers,CalendarClock,Download,BookOpen,Activity,PauseCircle,Clock3,CheckCircle2,SlidersHorizontal} from 'lucide-react'
 import {DropdownMenu,DropdownMenuTrigger,DropdownMenuContent,DropdownMenuItem,DropdownMenuSeparator} from '@/components/ui/dropdown-menu'
 import {Button} from '@/components/ui/button'
 import {useEffect,useRef} from 'react'
 
 export function DirectoryHead({metrics,tab,count,enabled,onRequests,onPresets,onPause,onExport,onCreate,found,docs}){
+ const {user:relayUser}=useRelayAuth(),{isEnabled:relayEnabled}=useRelayFeatures()
+ const canDeliver=relayUser?.role==='admin'&&relayEnabled('qr_downloads')
  const guideUrl=docs.replace(/\/blob\/[^/]+\/docs\//,'/blob/design/relay-demo/docs/')
  const stats=[
   [Activity,metrics.active24h,'заходили за сутки','green'],
@@ -15,6 +20,7 @@ export function DirectoryHead({metrics,tab,count,enabled,onRequests,onPresets,on
  <div className="ru-heading"><h1>Абоненты</h1><span>{metrics.total}</span></div>
  <div className="ru-tools">
  {tab==='users'&&enabled&&<Button variant="outline" onClick={onRequests}><Ticket size={16}/>Заявки{count>0&&<b>{count}</b>}</Button>}
+ {tab==='portal'&&canDeliver&&<Button asChild variant="outline"><RelayLink to="/settings/config_delivery?part=apps"><Layers size={16}/>Приложения</RelayLink></Button>}
  {tab!=='users' ? <Button asChild variant="outline" className="ru-docs"><a href={guideUrl} target="_blank" rel="noopener"><BookOpen size={16}/>Инструкция</a></Button> : <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline" aria-label="Меню абонентов"><MoreHorizontal size={18}/></Button></DropdownMenuTrigger>
  <DropdownMenuContent align="end">
 
@@ -67,5 +73,3 @@ export function useDirectoryPosition(detailId){
   return ()=>main.removeEventListener('click',save,true)
  },[detailId])
 }
-
-

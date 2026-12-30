@@ -15,7 +15,19 @@ const files=Object.fromEntries(editorCatalog.map(x=>[x.key,x.content]))
 let timer
 function notice(msg){let el=document.getElementById('demoNotice')||document.createElement('div');el.id='demoNotice';el.textContent=msg;document.body.appendChild(el);clearTimeout(timer);timer=setTimeout(()=>el.remove(),3000)}
 const schema=(method,p)=>defaults[method+' '+p]??defaults[method+' '+p.replace(/\/\d+(?=\/|$)/g,'/~')]
+// Local-only examples. The permission is global and files follow the active node.
+let relayApps={}
 function api(p,m,b,q){
+if(p==='/portal/app-links'){
+ if(m==='PUT')relayApps=b.links||{}
+ return {links:relayApps,defaults:{},warnings:[]}
+}
+if(p==='/routing/results'||p.startsWith('/routing/results/')){
+ const files=['keenetic_wg','mikrotik_wg','tplink_ovpn'].map(key=>({key,filename:key+'-demo-'+node.id+'.txt',exists:true,line_count:3}))
+ if(p==='/routing/results')return {files}
+ const file=files.find(f=>p.endsWith('/'+f.key))
+ return file?{...file,content:['# Демо · '+node.name+' · '+file.key,'192.0.2.0/24','198.51.100.0/24'].join('\n')}:fault('Файл не найден',404)
+}
 const c=listFor(node),s=schema(m,p)
 const result=operate(p,m,b,q,s,c)
 if(result!==undefined)return result

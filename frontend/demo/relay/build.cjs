@@ -84,8 +84,9 @@ b.onLoad({filter:/(MonitoringPage|MonitoringCharts|MonitoringConnectionsList|Pan
 // HashRouter keeps the same pathname for every section of the standalone demo.
 b.onLoad({filter:/useUnsavedGuard\.ts$/},args=>({loader:'ts',contents:read(args.path).replace(
  'if (url.pathname === window.location.pathname && url.search === window.location.search) return',
- "if (url.pathname === window.location.pathname && url.search === window.location.search && (!window.location.hash.startsWith('#/settings/') || url.hash.split('?')[0] === window.location.hash.split('?')[0])) return"
+ "if (url.pathname === window.location.pathname && url.search === window.location.search && (!window.location.hash.startsWith('#/settings/') || url.hash === window.location.hash)) return"
 )}))
+b.onLoad({filter:/(MaintenanceTab|BackupTab|ConfigDeliveryTab|PortalAppLinksCard)\.tsx$/},args=>({loader:'tsx',contents:require('./settings-parts.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/SettingsPage\.tsx$/},args=>({loader:'tsx',contents:require('./settings-desk.cjs')(require('./node-scope.cjs')('SettingsPage',read(args.path).replaceAll('\r','')))}))
 b.onLoad({filter:/(MessagesPage|ChatThread|[\\/]Layout)\.tsx$/},args=>({
  loader:'tsx',contents:require('./node-scope.cjs')(path.parse(args.path).name,require('./messages.cjs')(read(args.path).replaceAll("\r\n","\n")))

@@ -4,12 +4,12 @@ module.exports=s=>{
  const nav=s.indexOf('<div className="flex items-center justify-between gap-3 lg:hidden">',end)
  const render=s.indexOf('{renderSection()}',nav)
  if(start<0||end<0||nav<0||render<0)throw Error('Settings layout changed')
- return "import {SettingsDesk,SettingsTitle} from '../../demo/relay/SettingsDesk';\n"+
- s.slice(0,start).replace('  const { section: sectionParam }','  const [settingsTerm,setSettingsTerm]=useState("")\n  const { section: sectionParam }')+
+ return "import {useLocation as useRelayLocation} from 'react-router-dom'; import {SettingsDesk,SettingsTitle,readPart} from '../../demo/relay/SettingsDesk';\n"+
+ s.slice(0,start).replace('  const { section: sectionParam }','  const relaySearch=useRelayLocation().search\n  const [settingsTerm,setSettingsTerm]=useState("")\n  const { section: sectionParam }')+
  `  if(!sectionParam)return <SettingsDesk key={user?.id} groups={visibleGroups} admin={isAdmin} docs={isAdmin?DOCS.settings:DOCS.profile} term={settingsTerm} set={setSettingsTerm}/>
- `+s.slice(end,nav)+
+ `+s.slice(end,nav).replace('const sectionMeta =','const part=readPart(section,relaySearch)\n  const sectionMeta =').replace('<MaintenanceTab settings=', '<MaintenanceTab key={part} part={part} settings=').replace('<BackupTab />','<BackupTab key={part} nodeMode={part==="nodeBackup"} />').replace('<ConfigDeliveryTab />','<ConfigDeliveryTab key={part} part={part} />')+
  `<div className="sh-detail">
- <SettingsTitle key={section} groups={visibleGroups} section={section} meta={sectionMeta} scoped={showNodeSelector('/settings/'+section)}/>
+ <SettingsTitle key={part} part={part} groups={visibleGroups} section={section} meta={sectionMeta} scoped={showNodeSelector('/settings/'+section,relaySearch)}/>
  <div className="min-w-0 space-y-4 orientation-compact-settings-section">
  `+s.slice(render)
 }

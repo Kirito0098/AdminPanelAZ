@@ -13,6 +13,17 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  return response.json()
 }
 ;(async()=>{
+ // Settings share one permission. Opening the panel must not reset portal settings.
+ const beforeSettings=await api('/security')
+ assert.equal((await api('/security',{public_download_enabled:true},'PATCH')).public_download_enabled,true)
+ assert.equal((await api('/security')).portal_link_ttl_days,beforeSettings.portal_link_ttl_days)
+ await api('/security',{public_download_enabled:false},'PATCH')
+ const apps={openvpn:{android:'https://example.test/app'}}
+ await api('/portal/app-links',{links:apps},'PUT')
+ assert.deepEqual((await api('/portal/app-links')).links,apps)
+ const readyFiles=(await api('/routing/results')).files
+ assert.equal(readyFiles.length,3)
+ for(const file of readyFiles)assert.equal((await api('/routing/results/'+file.key)).content.split('\n').length,file.line_count)
  // Normal logouts, duplicate IPs and sparse history are not evidence of anomalies.
  const at=1800000
  const drops=Array.from({length:4},()=>({end:at-1000,cause:'reset'}))
@@ -288,9 +299,10 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  assert.equal(toggled.events.find(x=>x.key==='login_failed').enabled,false)
  assert.match((await api('/settings/admin-notify/test',{})).message,/не отправлялись/)
  const {showNodeSelector}=require('./node-scope.cjs')
+ for(const [path,q,expected] of [['/settings','?scope=node',true],['/settings/backup/','',false],['/settings/backup','?part=nodeBackup',true],['/settings/maintenance','?part=storage',false],['/settings/maintenance','?part=services',true],['/settings/maintenance','?part=reboot',false],['/settings/config_delivery','?part=public',false]])assert.equal(showNodeSelector(path,q),expected,path+q)
  for(const path of ['/telegram/','/users','/users/2','/messages','/subscription','/nodes','/settings','/settings/tests','/settings/personal','/settings/panel_notify'])
   assert.equal(showNodeSelector(path),false,path)
- for(const path of ['/','/monitoring','/routing','/dns','/protocols/awg2','/edit-files','/settings/config_delivery','/settings/backup/','/settings/maintenance','/new-page'])
+ for(const path of ['/','/monitoring','/routing','/dns','/protocols/awg2','/edit-files','/settings/config_delivery','/settings/maintenance','/new-page'])
   assert.equal(showNodeSelector(path),true,path)
  const snap=await api('/backups/create',{})
  await api('/configs/'+x.id,null,'DELETE')
