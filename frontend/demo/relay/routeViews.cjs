@@ -33,7 +33,9 @@ module.exports=function refine(name,s){
   change('Списки AP-*-include-ips.txt будут сгенерированы на контроллере из локальной SQLite БД. Файлы на узел не отправляются.','Панель подготовит файлы из базы провайдеров. На узлах ничего не изменится.')
   change('Ранее собранные файлы с контроллера будут отправлены на узлы и синхронизированы с AntiZapret. Узлы не в сети будут пропущены. Правила маршрутизации не применяются — это делается после включения провайдеров.','Панель заменит файлы на выбранных узлах. Действующие маршруты изменятся только после применения.')
  }
+ if(name==='RoutingPage')change('<AnalysisTab providers=', '<AnalysisTab controls={{toggle:toggleProvider,apply:applyRouting,node:activeNode?.name||data.node_name,readonly,locked:readonly||pipelineBusy||actionLoading||refreshing}} providers=')
  if(name==='AnalysisTab'){
+  change('function AnalysisTab({ providers, onNavigateTab }','function AnalysisTab({ providers, onNavigateTab, controls }')
   const sample=require('fs').readFileSync(require('path').join(__dirname,'dpi-example.txt'),'utf8').replace(/^\uFEFF/,'').trim()
   s='import {DpiReport} from "relay-dpi"\nconst sampleLog='+JSON.stringify(sample)+'\n'+s
   change(/<StatusPanel title="Анализ лога DPI checker"[\s\S]*?<\/StatusPanel>/,'<p className="rt-hint">Строки alived показывают доступность, tcp 16-20 — результат проверки. События с одним ID объединяются. При повторе используется последнее значение каждого типа. Если в журнале несколько запусков, вставляйте их по одному.</p>')
@@ -62,7 +64,7 @@ module.exports=function refine(name,s){
    <Button variant="outline" type="button" disabled={loading} onClick={()=>{setResult(null);setError(null);setLogText(sampleLog)}}>Вставить пример</Button>
    <p>Журнал разбирается в браузере. Запросов к узлам нет.</p>
   </aside></div>
-  {result?.console_report && <DpiReport result={result} providers={providers} onNavigateTab={onNavigateTab}/>}
+  {result?.console_report && <DpiReport controls={controls} result={result} providers={providers} onNavigateTab={onNavigateTab}/>}
   {result?.success && !result.console_report && (`)
   change('grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4','rt-metrics grid grid-cols-2 gap-3 lg:grid-cols-4')
   change('Рекомендации по CIDR-спискам','Результаты по провайдерам')

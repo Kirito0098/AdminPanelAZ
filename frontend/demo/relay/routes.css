@@ -246,3 +246,20 @@ body:has(.rt-modal) .fixed[aria-live=polite] *{pointer-events:none}
 .rt-log textarea{white-space:pre-wrap;overflow-wrap:anywhere}
 }
 .rt-analysis .dpi-data article{border-radius:0}
+
+.dpi-actions,.dpi-control{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.dpi-actions{padding:14px 18px;border:1px solid var(--e);border-radius:13px;background:hsl(var(--card))}
+.dpi-actions p{margin-top:4px;line-height:1.55}
+.dpi-actions button{flex-shrink:0}
+.dpi-control [role=switch]{flex-shrink:0}
+.dpi-control small:last-child:not(:first-child){font-size:11px}
+.dpi-control:has([aria-checked=true])>div>small:first-of-type{color:var(--g)}
+@media(min-width:701px){.dpi-report .dpi-row{grid-template-columns:1.05fr .92fr 1fr minmax(160px,1.15fr);align-items:center}}
+@media(max-width:700px){
+ .dpi-actions{align-items:stretch;flex-direction:column;padding:13px}
+ .dpi-control{grid-column:1/-1;border-top:1px dashed var(--e);padding-top:10px}
+ .dpi-control>div{display:flex;gap:5px 10px;flex-wrap:wrap;align-items:baseline}
+ .dpi-control>div small{margin:0}
+ .dpi-row>div:first-child{grid-column:1/-1;display:flex;gap:8px;align-items:baseline}
+ .dpi-row>div:first-child small{margin:0}
+}
