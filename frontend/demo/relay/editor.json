@@ -1,0 +1,128 @@
+[
+  {
+    "key": "include_hosts",
+    "filename": "include-hosts.txt",
+    "title": "Включить домены",
+    "content": "media.example.test\nnews.example.test\nvideo.example.test\nstatic.example.test\ncdn.example.test\nimages.example.test\nsupport.example.test\ndocs.example.test\napp.example.test\naudio.example.test\nstore.example.test\nforum.example.test\nassets.example.test\nlogin.example.test"
+  },
+  {
+    "key": "exclude_hosts",
+    "filename": "exclude-hosts.txt",
+    "title": "Исключить домены",
+    "content": "media1.example.test\nnews1.example.test\nvideo1.example.test"
+  },
+  {
+    "key": "include_ips",
+    "filename": "include-ips.txt",
+    "title": "Включить IP/CIDR",
+    "content": "192.0.2.3/32\n198.51.100.32/28\n203.0.113.32/32"
+  },
+  {
+    "key": "exclude_ips",
+    "filename": "exclude-ips.txt",
+    "title": "Исключить IP/CIDR",
+    "content": "192.0.2.4/32\n198.51.100.48/28\n203.0.113.33/32"
+  },
+  {
+    "key": "allow_ips",
+    "filename": "allow-ips.txt",
+    "title": "Разрешённые IP",
+    "content": "192.0.2.5/32\n198.51.100.64/28\n203.0.113.34/32"
+  },
+  {
+    "key": "drop_ips",
+    "filename": "drop-ips.txt",
+    "title": "Блокировать IP",
+    "content": "192.0.2.6/32\n198.51.100.80/28\n203.0.113.35/32"
+  },
+  {
+    "key": "forward_ips",
+    "filename": "forward-ips.txt",
+    "title": "Перенаправлять IP",
+    "content": "192.0.2.7/32\n198.51.100.96/28\n203.0.113.36/32"
+  },
+  {
+    "key": "include_adblock_hosts",
+    "filename": "include-adblock-hosts.txt",
+    "title": "Adblock — включить",
+    "content": "media7.example.test\nnews7.example.test\nvideo7.example.test\nstatic7.example.test"
+  },
+  {
+    "key": "exclude_adblock_hosts",
+    "filename": "exclude-adblock-hosts.txt",
+    "title": "Adblock — исключить",
+    "content": "media8.example.test\nnews8.example.test\nvideo8.example.test\nstatic8.example.test\ncdn8.example.test"
+  },
+  {
+    "key": "remove_hosts",
+    "filename": "remove-hosts.txt",
+    "title": "Удалить домены",
+    "content": "media9.example.test\nnews9.example.test\nvideo9.example.test\nstatic9.example.test\ncdn9.example.test\nimages9.example.test"
+  },
+  {
+    "key": "deny_ips",
+    "filename": "deny-ips.txt",
+    "title": "Запретить входящие IP",
+    "content": "192.0.2.11/32\n198.51.100.160/28\n203.0.113.40/32"
+  },
+  {
+    "key": "include_warp_hosts",
+    "filename": "include-warp-hosts.txt",
+    "title": "WARP — включить домены",
+    "content": "media11.example.test\nnews11.example.test\nvideo11.example.test"
+  },
+  {
+    "key": "exclude_warp_hosts",
+    "filename": "exclude-warp-hosts.txt",
+    "title": "WARP — исключить домены",
+    "content": "media12.example.test\nnews12.example.test\nvideo12.example.test\nstatic12.example.test"
+  },
+  {
+    "key": "deny_rpz",
+    "filename": "deny-rpz.txt",
+    "title": "RPZ — блокировка (AntiZapret)",
+    "content": "media13.example.test\nnews13.example.test\nvideo13.example.test\nstatic13.example.test\ncdn13.example.test"
+  },
+  {
+    "key": "deny2_rpz",
+    "filename": "deny2-rpz.txt",
+    "title": "RPZ — блокировка (полный VPN)",
+    "content": "media14.example.test\nnews14.example.test\nvideo14.example.test\nstatic14.example.test\ncdn14.example.test\nimages14.example.test"
+  },
+  {
+    "key": "deny3_rpz",
+    "filename": "deny3-rpz.txt",
+    "title": "RPZ — блокировка (Proxy DNS)",
+    "content": "media15.example.test\nnews15.example.test"
+  },
+  {
+    "key": "warp_rpz",
+    "filename": "warp-rpz.txt",
+    "title": "RPZ — через WARP",
+    "content": "media16.example.test\nnews16.example.test\nvideo16.example.test"
+  },
+  {
+    "key": "proxy_rpz",
+    "filename": "proxy-rpz.txt",
+    "title": "RPZ — через AntiZapret",
+    "content": "media17.example.test\nnews17.example.test\nvideo17.example.test\nstatic17.example.test"
+  },
+  {
+    "key": "kresd_custom",
+    "filename": "custom.lua",
+    "title": "DNS-политики (AntiZapret)",
+    "content": "-- DNS-политики (AntiZapret)\n-- Демонстрационный файл. Правила не заданы.\n"
+  },
+  {
+    "key": "kresd_custom2",
+    "filename": "custom2.lua",
+    "title": "DNS-политики (полный VPN)",
+    "content": "-- DNS-политики (полный VPN)\n-- Демонстрационный файл. Правила не заданы.\n"
+  },
+  {
+    "key": "kresd_custom3",
+    "filename": "custom3.lua",
+    "title": "DNS-политики (Proxy DNS)",
+    "content": "-- DNS-политики (Proxy DNS)\n-- Демонстрационный файл. Правила не заданы.\n"
+  }
+]

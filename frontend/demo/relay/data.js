@@ -11,7 +11,7 @@ const chats=Object.fromEntries(threads.map(t=>[t.user_id,[{id:t.last_message_id,
 // Файлы подключения: у OpenVPN и AWG 2.0 по два маршрута, у WireGuard ещё и вариант AmneziaWG 1.5
 const profileFiles=x=>(x.vpn_type==='wireguard'?['wireguard','amneziawg']:[x.vpn_type]).flatMap(protocol=>['antizapret','vpn'].map(variant=>{let ext=protocol==='openvpn'?'.ovpn':protocol==='wireguard'?'-wg.conf':'-am.conf',filename=variant+'-'+x.client_name+ext;return {protocol,variant,filename,path:'/root/antizapret/client/'+protocol+'/'+variant+'/'+filename,download_filename:filename}}))
 const ALL_GROUP='GROUP_UDP\\TCP',GB=1073741824,human=bytes=>bytes?(bytes/GB>=1?(bytes/GB).toFixed(1)+' GB':(bytes/1048576).toFixed(0)+' MB'):'0 B'
-const files={domains:'example.org\nexample.com',addresses:'198.51.100.0/24'}
+const files=Object.fromEntries(editorCatalog.map(x=>[x.key,x.content]))
 let timer
 function notice(msg){let el=document.getElementById('demoNotice')||document.createElement('div');el.id='demoNotice';el.textContent=msg;document.body.appendChild(el);clearTimeout(timer);timer=setTimeout(()=>el.remove(),3000)}
 const schema=(method,p)=>defaults[method+' '+p]??defaults[method+' '+p.replace(/\/\d+(?=\/|$)/g,'/~')]
@@ -22,7 +22,7 @@ if(result!==undefined)return result
 if(p==='/auth/me')return users[0]
 if(p==='/nodes')return nodes
 if(p==='/nodes/active'||p.endsWith('/activate'))return {node,active:true,ha:activeHa(node)}
-if(p==='/edit-files')return Object.keys(files).map(key=>({key,filename:key+'.txt',title:key==='domains'?'Домены':'Адреса'}))
+if(p==='/edit-files')return editorCatalog.map(({key,filename,title})=>({key,filename,title}))
 if(p==='/configs/visible-vpn-profiles')return {policy:{protocols:[...protocols,'amneziawg'],routes:['vpn','antizapret'],openvpn_groups:['udp','tcp']}}
 if(p==='/monitoring/overview')return {...s,...snapshot(q)}
 if(p==='/logs/openvpn-events')return vpnEvents()

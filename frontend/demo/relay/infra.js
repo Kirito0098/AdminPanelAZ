@@ -223,20 +223,48 @@ function infrastructure(p,m,b,q,s,c){
    return {...proxy,installed:true,active:true,destination_ip:n.destination_ip??null,persisted:true}
   }
  }
- if(p==='/edit-files/batch'){Object.assign(local.files,b.files);return b.run_doall?task('doall'):ok}
- if(p==='/edit-files/transfer'){
-  const targets=nodes.filter(n=>n.node_kind!=='proxy'&&n!==node&&(b.all_online||b.target_node_ids?.includes(n.id)))
-  const per_node=targets.map(n=>{
+ if(area==='edit-files'&&key){
+  const valid=k=>Object.hasOwn(files,k)
+  const copyTo=(n,changes)=>{
    if(!perNode.has(n.id))perNode.set(n.id,{...structuredClone(local),files:{...files}})
-   for(const k of b.file_keys)perNode.get(n.id).files[k]=b.content_overrides?.[k]??local.files[k]
-   return {node_id:n.id,node_name:n.name,status:'success',transferred_files:b.file_keys}
-  })
-  return {...s,...ok,per_node,nodes_success:targets.length,total_transferred:targets.length*b.file_keys.length}
+   Object.assign(perNode.get(n.id).files,changes)
+  }
+  if(key==='transfer'){
+   if(!b.file_keys?.length||!b.file_keys.every(valid))return fault('Выберите файлы',400)
+   const targets=nodes.filter(n=>n.node_kind!=='proxy'&&n.id!==node.id&&(b.all_online?n.status==='online':b.target_node_ids?.includes(n.id)))
+   if(!targets.length)return fault('Выберите VPN-узел',400)
+   const changes=Object.fromEntries(b.file_keys.map(k=>[k,b.content_overrides?.[k]??local.files[k]]))
+   const per_node=targets.map((n,i)=>{
+    const row={node_id:n.id,node_name:n.name,transferred_files:[]}
+    if(n.status!=='online')return {...row,status:'skipped',error:'Нет связи с узлом'}
+    if(b.demo_partial&&i===targets.length-1)return {...row,status:'failed',error:'Демо · узел не ответил при записи. Повторите перенос на этот узел.'}
+    copyTo(n,changes)
+    return {...row,status:'success',transferred_files:b.file_keys,doall_output:b.run_doall?'Правила применены':null}
+   })
+   const count=status=>per_node.filter(r=>r.status===status).length
+   const complete=count('success')===targets.length
+   return {...s,success:complete,message:complete?(b.run_doall?'Файлы перенесены и применены':'Файлы перенесены'):'Перенос завершён с замечаниями',source_node_name:node.name,files:b.file_keys,per_node,nodes_success:count('success'),nodes_failed:count('failed'),nodes_skipped:count('skipped'),total_transferred:count('success')*b.file_keys.length}
+  }
+  if(key!=='batch'&&!valid(key))return fault('Файл недоступен',404)
+  if(m==='GET')return {key,content:local.files[key]}
+  const changes=key==='batch'?b.files:{[key]:b.content}
+  if(!changes||Object.entries(changes).some(([k,text])=>!valid(k)||typeof text!=='string'))return fault('Проверьте выбранные файлы',400)
+  for(const [k,text] of Object.entries(changes)){
+   if(!k.endsWith('_ips'))continue
+   const bad=text.split('\n').findIndex(line=>{
+    const ip=line.split('#')[0].trim()
+    if(!ip)return false
+    const parts=ip.split('/')
+    return parts.length>2||parts[0].split('.').length!==4||parts[0].split('.').some(v=>!/^\d{1,3}$/.test(v)||+v>255)||(parts.length===2&&!/^([1-9]|[12]\d|3[0-2])$/.test(parts[1]))
+   })
+   if(bad>=0)return fault('Строка '+(bad+1)+' · укажите IPv4 или подсеть /1–/32',400)
+  }
+  Object.assign(local.files,changes)
+  const ha=activeHa(node)
+  if(ha?.role==='primary'&&ha.sync_mode==='auto')for(const n of nodes)if(n.id!==node.id&&n.status==='online'&&activeHa(n)?.sync_group_id===ha.sync_group_id)copyTo(n,changes)
+  return b.run_doall?task('doall'):ok
  }
- if(area==='edit-files'&&Object.hasOwn(local.files,key)){
-  if(typeof b.content==='string')local.files[key]=b.content
-  return {...ok,key,content:local.files[key]}
- }
+
  if(p==='/routing/overview'){
   const total=sum(local.providers,x=>x.enabled?x.cidr_count:0)
   return {...s,timestamp:clock(),providers:local.providers,route_stats:{...s.route_stats,config_include_total:total,result_route_ips_count:total,result_route_ips_exists:!!total}}
