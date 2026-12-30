@@ -5,11 +5,7 @@ module.exports=function refine(name,s){
   if(s===updated)throw Error('Relay routing: check '+name+' '+from)
   s=updated
  }
- if(name==='RoutingPage')change('<ProvidersTab','<ProvidersTab refreshAfterSave={()=>load({manual:true})}')
- if(name==='ProvidersTab'){
-  change('export default function ProvidersTab({','export default function ProvidersTab({refreshAfterSave,')
-  change('<ProviderEditorDialog','<ProviderEditorDialog refreshAfterSave={refreshAfterSave}')
- }
+ if(name==='RoutingPage')change('<ProvidersTab','<ProvidersTab refreshAfterSave={()=>load({fullMeta:true})}')
  if(name==='ProviderEditorDialog'){
   change('export default function ProviderEditorDialog({','export default function ProviderEditorDialog({refreshAfterSave,')
   change('setCidrCount(result.cidr_count)','setCidrCount(result.cidr_count);void refreshAfterSave()')
@@ -69,20 +65,6 @@ module.exports=function refine(name,s){
   change('grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4','rt-metrics grid grid-cols-2 gap-3 lg:grid-cols-4')
   change('Рекомендации по CIDR-спискам','Результаты по провайдерам')
   change('Полная расшифровка: ID checker → hostname → результат tcp 16-20','Узел, имя хоста и результат проверки')
- }
- if(name==='ProvidersTab'){
-  change('title="CIDR-провайдеры"','title="Списки провайдеров"')
-  change('flex flex-col gap-2 rounded-lg border px-3 py-2.5 transition-colors','rt-provider flex flex-col gap-2 rounded-lg border transition-colors')
-  change('border-emerald-500/35 bg-emerald-500/[0.06]','rt-enabled')
-  change('border-border/70 bg-muted/15 opacity-85','bg-card')
-  change("className={p.enabled ? 'bg-emerald-600' : undefined}",'className="shrink-0"')
-  change("label: 'БД'","label: 'В базе'")
-  change("label: 'Контр.'","label: 'Собрано'")
-  change("label: 'Узел'","label: 'На узле'")
-  change(/<p className="text-\[11px\] text-muted-foreground">\s+CIDR:[\s\S]*?<\/p>/,'<p className="rt-hint">Указано количество сетей в базе, в собранном файле и на узле. Переключатель меняет список для следующего применения.</p>')
-  change('grid gap-2 sm:grid-cols-2 xl:grid-cols-3','rt-catalog')
-  change('<Pencil size={13} />','<Pencil size={15} />')
-  change('<span>{formatDt(dbMeta?.last_refreshed_at)}</span>','<span>Обновлено {formatDt(dbMeta?.last_refreshed_at)}</span>')
  }
  if(name==='CidrScheduleCard'){
   change('Автообновление CIDR\n        </CardTitle>\n        <CardDescription>\n          Когда и как часто панель сама загружает базу провайдеров. Время — UTC.', 'Расписание загрузки списков\n        </CardTitle>\n        <CardDescription>\n          Панель обновит базу провайдеров на контроллере. Сборку и отправку на узлы вы запускаете отдельно.')

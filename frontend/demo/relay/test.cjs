@@ -235,15 +235,17 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   assert.equal((await current()).cidr_count,1)
   await api(manual+'/remove',{cidrs:['192.0.2.0/26'],asns:[64512]})
   assert.deepEqual((await api(manual)).cidrs,[])
+  const totalNetworks=(await status()).total_cidrs
+  assert.ok(totalNetworks>13)
   await api(db+'clear',{selected_files:[file]})
-  assert.equal((await status()).total_cidrs,12)
+  assert.equal((await status()).total_cidrs,totalNetworks-1)
   await api(db+'generate',{regions:[file]},'POST',400)
   await api(db+'refresh',{selected_files:[file]})
-  assert.equal((await status()).total_cidrs,13)
+  assert.equal((await status()).total_cidrs,totalNetworks)
   await api(db+'clear',{})
   assert.equal((await status()).total_cidrs,0)
   await api(db+'refresh',{})
-  assert.equal((await status()).total_cidrs,13)
+  assert.equal((await status()).total_cidrs,totalNetworks)
  }
  {
   const db='/routing/cidr-db/',path=db+'schedule',manual=db+'providers/custom-ips.txt/custom'

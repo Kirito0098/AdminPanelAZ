@@ -19,11 +19,12 @@ function font(name){
 let out=await es.build({entryPoints:['src/main.tsx'],bundle:true,write:false,jsx:'automatic',minify:true,define:{__PANEL_VERSION__:JSON.stringify("2.28.0 · Демо"),'import.meta.env':'{"MODE":"demo","BASE_URL":"/","PROD":true}','process.env.NODE_ENV':'"production"'},loader:{'.css':'empty'},plugins:[{name:'preview',setup(b){
 // Allow an empty manual selection until the administrator chooses a destination.
 b.onLoad({filter:/useDeployTargets\.ts$/},args=>({loader:'ts',contents:read(args.path).replace('}, [activeNodeId, deployTargetNodeIds.length])','}, [activeNodeId])')}))
+b.onLoad({filter:/routing[\\/]ProvidersTab\.tsx$/},()=>({loader:'tsx',contents:read('demo/relay/ProviderCatalog.tsx')}))
 b.onResolve({filter:/^relay-snapshot$/},()=>({path:path.resolve('demo/relay/SnapshotStatus.tsx')}))
 b.onLoad({filter:/useCidrPipelineActions\.ts$/},args=>({loader:'ts',contents:read(args.path).replace('if (resp.already_running) {','if (resp.skipped) {success(resp.message);return} if (resp.already_running) {')}))
 b.onResolve({filter:/^relay-dpi$/},()=>({path:path.resolve('demo/relay/DpiReport.tsx')}))
 b.onResolve({filter:/^relay-route-desk$/},()=>({path:path.resolve('demo/relay/RouteDesk.tsx')}))
-b.onLoad({filter:/(RoutingPage|routing[\\/](RuntimeBackupsPanel|DeployPreviewPanel|ProviderFileSelection|CidrScheduleCard|CustomProviderWizardDialog|ProviderEditorDialog|ConfirmActionDialog|ProvidersTab|AnalysisTab|CidrPipelineTab|RoutingSettingsTab))\.tsx$/},args=>({loader:'tsx',contents:require('./routes.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
+b.onLoad({filter:/(RoutingPage|routing[\\/](RuntimeBackupsPanel|DeployPreviewPanel|ProviderFileSelection|CidrScheduleCard|CustomProviderWizardDialog|ProviderEditorDialog|ConfirmActionDialog|AnalysisTab|CidrPipelineTab|RoutingSettingsTab))\.tsx$/},args=>({loader:'tsx',contents:require('./routes.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/ProxyLinkSelect\.tsx$/},args=>({loader:'tsx',contents:read(args.path)
  .replace(/Чтобы при нескольких прокси[\s\S]*?На DESTINATION и трафик не влияет\./,'Привязка используется для наблюдения. Маршрут задаёт IP назначения.')}))
 b.onLoad({filter:/sidebarNav\.ts$/},args=>({loader:'ts',contents:read(args.path)

@@ -82,7 +82,11 @@ function routeDemo(p,m,b,local){
   const lists=source.filter(x=>x.cidr_count)
   return {...ok,snapshot_info:snapshotState(),runtime_backups:(r.history||[]).map(({before,...meta})=>meta),total_cidrs:sum(lists,x=>x.cidr_count),last_refresh_triggered_by:r.origin||'GitHub · демо',last_refresh_status:r.clear?null:'ok',last_refresh_finished:r.clear?null:r.loaded||date(-.1),
    providers:Object.fromEntries(lists.map(x=>[x.filename,{cidr_count:x.cidr_count,last_refreshed_at:r.loaded||date(-.1),refresh_status:'ok',name:x.name,tags:x.tags}])),
-   compile_artifacts:Object.fromEntries(r.compiled.map(x=>[x.filename,{exists:true,cidr_count:x.cidr_count}])),
+   compile_artifacts:Object.fromEntries(r.compiled.map(x=>{
+    const networks=[...new Set(routeLines(x))]
+    const inputs=new Set(routeLines(source.find(row=>row.filename===x.filename)))
+    return [x.filename,{exists:true,cidr_count:x.cidr_count,networks,outdated:inputs.size!==networks.length||networks.some(v=>!inputs.has(v))}]
+   })),
    last_compile_at:r.clear?null:{files_updated:r.compiled.length,finished_at:r.built||date(-.08),status:'completed'},last_deploy:{nodes_deployed:r.sentNodes??1,pushed_count:r.sentFiles??a.length,finished_at:r.deployed||date(-.07),status:'completed'}}
  }
  if(p===db+'clear'){

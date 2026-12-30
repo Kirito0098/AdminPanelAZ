@@ -1,8 +1,9 @@
 // Display production metadata with synthetic networks only.
-const providers=Object.entries(routeCatalog).map(([filename,info],i)=>({
- ...info,filename,enabled:i<2,has_source:true,cidr_count:1,
- content:info.category==='custom'?'203.0.113.0/24':(['192.0.2.0/24','198.51.100.0/24'][i]||'198.18.'+i+'.0/24')
-}))
+const providers=Object.entries(routeCatalog).map(([filename,info],i)=>{
+ const networks=info.category==='custom'?['203.0.113.0/24']:i<2?[['192.0.2.0/24','198.51.100.0/24'][i]]:
+  Array.from({length:3+(i*37)%120},(_,j)=>'198.18.'+i+'.'+(2*j)+'/31')
+ return {...info,filename,enabled:i<2,has_source:true,cidr_count:networks.length,content:networks.join('\n')}
+})
 const resources={'/config-tags':tags,'/users/presets':presets,'/alert-rules':[],'/unlock-codes':[]}
 resources['/unlock-codes'].push(...['NORD','TEAM','WEST','TEST'].map((tag,i)=>({
  id:800+i,code:'DEMO-'+tag,created_at:date(-5-i),grant_days:[30,90,7,14][i],

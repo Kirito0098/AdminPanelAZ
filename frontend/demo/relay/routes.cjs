@@ -25,7 +25,6 @@ function adaptPage(name,s){
   if(a<0||b<0)throw Error(name+' binding '+start)
   return s.slice(0,a)+newText+s.slice(b)
  }
- if(name==='ProvidersTab')return cut('{showApplySection && (','<div className="flex flex-wrap gap-1.5">','')
  if(name==='RoutingSettingsTab')return cut('<div className="space-y-6">','<CidrScheduleCard />','<div className="rt-schedule">')
  if(name==='AnalysisTab')return s.replace('<StatusPanel title="Анализ лога DPI checker"', '<details className="rt-extra"><summary>Формат лога и обозначения DPI checker</summary><StatusPanel title="Анализ лога DPI checker"').replace('</StatusPanel>\n\n      <div className="rounded-xl border bg-card p-4 space-y-3">','</StatusPanel></details>\n\n      <div className="rounded-xl border bg-card p-4 space-y-3">')
  if(name==='CidrPipelineTab')return cut('<div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-4 text-sm">','<div id={loadStage.id}', '<p className="rt-hint">Загрузка и сборка меняют только данные контроллера. На выбранные узлы файлы попадут при развёртывании.</p>\n')
