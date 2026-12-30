@@ -17,6 +17,7 @@ section{padding:18px 22px;overflow-wrap:anywhere}dl{display:grid;grid-template-c
 </style>
 <header><div class="row"><b><i>///</i> Relay</b><a id="center" href="Relay-center.html">Центр разработки</a><a id="design" href="Relay-map.html">← Карта дизайна</a><small class="end" id="save" role="status"></small><button id="export">Экспорт изменений</button><button id="import">Импорт</button><input id="file" type="file" accept=".json" hidden></div></header>
 <main><h1>Технические доработки</h1>
+<details><summary style="cursor:pointer">Границы интеграций AdminPanelAZ</summary><p>Доработки выполняем только в AdminPanelAZ, включая интерфейс, серверную часть и агент узла. Исходники, установщики и служебные скрипты AntiZapret-VPN, AZ-WARP и AWG 2.0 оставляем без изменений. Используем штатные команды и поддерживаемые настройки. Если функция требует патча стороннего проекта, исключаем её из реализации.</p><p>Перед разработкой сверить возможность с исходниками конкретной версии и кодом панели. Указать, какие данные доступны через API, что должен добавить агент и как проверить результат после штатного обновления. Не считать отсутствие данных подтверждением исправности.</p></details>
 <p>Перенос из демо в рабочую панель · P0 — до выпуска, P1 — основной перенос, P2 — улучшения</p>
 <nav id="sections" aria-label="Разделы"></nav>
 <div class="row" id="filters"><input type="search" placeholder="Поиск по задаче, API, файлу…" aria-label="Поиск"><button id="reset">Сбросить</button></div>
