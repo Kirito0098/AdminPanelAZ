@@ -47,7 +47,7 @@
 .az-fold[aria-expanded=true] strong svg{transform:rotate(180deg);opacity:1}
 .az-mark{display:grid;place-items:center;width:34px;height:34px;flex-shrink:0;background:hsl(var(--muted));border:1px solid hsl(var(--border));border-radius:10px;font-size:11px;font-weight:650;color:hsl(var(--muted-foreground))}
 .az-mark[data-key=telegram_include]{color:#52b4f8}.az-mark[data-key=discord_include]{color:#979aff}.az-mark[data-key=whatsapp_include]{color:#36c593}.az-mark[data-key=cloudflare_include]{color:hsl(var(--primary))}
-.az-fold .az-caution{color:hsl(var(--primary))}
+.az-explain p+a{display:inline-block;margin-top:6px}
 .az-explain{grid-column:1/-1;padding:12px 14px;background:hsl(var(--background)/.55);border-radius:8px;margin:0 0 12px;animation:az-enter .16s ease-out}
 .az-explain code{display:block;margin-bottom:4px;color:hsl(var(--foreground))}
 .az-address>div>div:nth-child(2)>div{display:flex;flex-direction:column}

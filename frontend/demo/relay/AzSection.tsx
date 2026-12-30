@@ -8,7 +8,7 @@ import {sectionEnabledCount} from "./antizapretConfigSchema"
 const icons={route_all:Globe,discord_include:Headphones,cloudflare_include:Cloud,telegram_include:Send,whatsapp_include:Phone,roblox_include:Gamepad2}
 const hints={
  route_all:'Кроме .ru, .рф и адресов из exclude-hosts.txt',
- discord_include:'Список голосовых серверов устарел',
+ discord_include:'IP-адреса голосовых серверов',
  cloudflare_include:'Сайты и сервисы за Cloudflare',
  telegram_include:'Сообщения, каналы и группы',
  whatsapp_include:'Звонки, переписка и медиа',
@@ -55,10 +55,10 @@ function Row({f,value,dirty,disabled,change,provider}){
  return <div className="az-line" data-changed={dirty}>
    <button className="az-fold" aria-expanded={open} onClick={()=>setOpen(!open)} type="button">
     {(provider||Icon)&&<span className="az-mark" data-key={f.key}>{Icon?<Icon size={17}/>:f.title.slice(0,2).toUpperCase()}</span>}
-    <span><strong>{f.title}<ChevronDown size={13}/></strong><small className={f.key==='discord_include'?'az-caution':''}>{hint}</small></span>
+    <span><strong>{f.title}<ChevronDown size={13}/></strong><small>{hint}</small></span>
    </button>
    <Switch id={f.html_id} aria-label={f.title} disabled={disabled} checked={value==='y'} onCheckedChange={v=>change(v?'y':'n')}/>
-   {open&&<div className="az-explain"><code>{code}</code><p>{provider?'Направлять через AntiZapret сети из файла '+hint+'.':f.description}</p></div>}
+   {open&&<div className="az-explain"><code>{code}</code><p>{provider?'Направлять через AntiZapret сети из файла '+hint+'.':f.description}</p>{f.key==="discord_include"&&<a href="https://github.com/GubernievS/AntiZapret-VPN/commits/main/setup/root/antizapret/download/discord-ips.txt" target="_blank" rel="noopener noreferrer">История списка на GitHub <ArrowUpRight size={13}/></a>}</div>}
  </div>
 }
 export default function AzSection({section,draft,dirtySet,disabled,onDraftChange}){

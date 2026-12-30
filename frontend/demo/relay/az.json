@@ -17,7 +17,7 @@
       "default": "n",
       "html_id": "discord-toggle",
       "title": "Discord",
-      "description": "Список голосовых серверов устарел. Часть звонков может идти напрямую.",
+      "description": "При обновлении AntiZapret-VPN загружает discord-ips.txt из репозитория GubernievS, если опция включена. Панель не проверяет, все ли голосовые серверы Discord входят в список.",
       "param_label": "DISCORD_INCLUDE"
     },
     {
