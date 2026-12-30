@@ -38,10 +38,10 @@ b.onResolve({filter:/^relay-route-desk$/},()=>({path:path.resolve('demo/relay/Ro
 b.onLoad({filter:/(RoutingPage|routing[\\/](RuntimeBackupsPanel|DeployPreviewPanel|ProviderFileSelection|CidrScheduleCard|CustomProviderWizardDialog|ProviderEditorDialog|ConfirmActionDialog|AnalysisTab|CidrPipelineTab|RoutingSettingsTab))\.tsx$/},args=>({loader:'tsx',contents:require('./routes.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/ProxyLinkSelect\.tsx$/},args=>({loader:'tsx',contents:read(args.path)
  .replace(/Чтобы при нескольких прокси[\s\S]*?На DESTINATION и трафик не влияет\./,'Привязка используется для наблюдения. Маршрут задаёт IP назначения.')}))
-b.onLoad({filter:/(warper[\\/](OverviewCards|WarperSection|DomainsTab|CatalogTab|IpRangesTab|MonitoringTab|SettingsTab|LogsTab|AutoResolveSection)|WarperPage|WarperHero|WarperInstallPrompt|NodeSelector|[\\/]warper)\.tsx?$/},args=>{
+b.onLoad({filter:/(warper[\\/](OverviewCards|WarperSection|DomainsTab|CatalogTab|IpRangesTab|MonitoringTab|SettingsTab|WarperAlerts|WarperUpdatesSection|LogsTab|AutoResolveSection)|WarperPage|WarperHero|WarperInstallPrompt|NodeSelector|[\\/]warper)\.tsx?$/},args=>{
  const name=path.parse(args.path).name,s=read(args.path).replaceAll('\r','')
  const base=['OverviewCards','WarperPage','WarperHero','WarperInstallPrompt','NodeSelector'].includes(name)?require('./warp.cjs')(name,s):s
- return {loader:name==='warper'?'ts':'tsx',contents:require('./warp-tabs.cjs')(name,base)}
+ return {loader:name==='warper'?'ts':'tsx',contents:require('./warp-finish.cjs')(name,require('./warp-tabs.cjs')(name,base))}
 })
 b.onLoad({filter:/haNodeScope\.ts$/},args=>({loader:'ts',contents:read(args.path).replace("'/routing',","'/routing', '/dns',").replace('if (path ===', "if(path==='/protocols/warper')return false; if (path ===")}))
 b.onResolve({filter:/^relay-dns$/},()=>({path:path.resolve('demo/relay/DnsPage.tsx')}))

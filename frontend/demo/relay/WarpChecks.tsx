@@ -117,3 +117,38 @@ export function HealthChecks(){
   {need&&s.active&&!health.conflict_antizapret_warp&&<div className="wp-repair"><p>Состояние узла отличается от сохранённых настроек.</p><Button variant="outline" size="sm" disabled={busy} onClick={run}><RefreshCw size={14}/>Восстановить правила</Button></div>}
  </div>
 }
+
+import {Select,SelectContent,SelectItem,SelectTrigger,SelectValue} from '@/components/ui/select'
+import {apiFetch} from '@/api/http'
+export function WarpExamples({id,health,loading,restart}){
+ const {error}=useNotifications()
+ const [busy,lock]=useState(false)
+ const {confirm,dialogProps}=useConfirmDialog()
+ const apply=async example=>{
+  lock(true)
+  try{await apiFetch('/warper/scenario',{method:'POST',body:JSON.stringify({id,example})});restart()}
+  catch(e){error(e.message);lock(false)}
+ }
+ const choose=example=>{
+  if(document.querySelector('.wp-settings[data-updating=true]'))return error('Дождитесь завершения обновления')
+  if(document.querySelector('[data-warp-dirty=true]'))return confirm({title:'Открыть другой пример?',description:'Несохранённые изменения формы будут сброшены.',confirmLabel:'Сбросить и открыть',destructive:true,onConfirm:()=>apply(example)})
+  void apply(example)
+ }
+ return <div className="wp-samples">
+  <ConfirmDialogHost dialogProps={dialogProps}/>
+  <Select value="" onValueChange={choose} disabled={loading||busy||!id}>
+   <SelectTrigger aria-label="Сценарии AZ-WARP"><SelectValue placeholder="Демо · сценарии"/></SelectTrigger>
+   <SelectContent>
+    <SelectItem value="normal">Обычное состояние</SelectItem>
+    <SelectItem value="offline">Узел не отвечает</SelectItem>
+    {(health?.installed||health?.missing_components?.length>0)&&<>
+     <SelectItem value="partial">Ошибка загрузки трафика</SelectItem>
+     <SelectItem value="broken">Не хватает компонентов</SelectItem>
+     <SelectItem value="compatible">Встроенный WARP включён</SelectItem>
+     <SelectItem value="legacy">Конфликт со старым агентом</SelectItem>
+     <SelectItem value="pending">Прерванное обновление</SelectItem>
+    </>}
+   </SelectContent>
+  </Select>
+ </div>
+}
