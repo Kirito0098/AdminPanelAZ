@@ -42,4 +42,4 @@ function adaptPage(name,s){
 }
 
 
-module.exports=(name,s)=>require("./routeViews.cjs")(name,adaptPage(name,s))
+module.exports=(name,s)=>require("./githubSource.cjs")(name,require("./routeViews.cjs")(name,adaptPage(name,s)))

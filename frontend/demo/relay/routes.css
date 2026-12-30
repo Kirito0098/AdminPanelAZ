@@ -263,3 +263,20 @@ body:has(.rt-modal) .fixed[aria-live=polite] *{pointer-events:none}
  .dpi-row>div:first-child{grid-column:1/-1;display:flex;gap:8px;align-items:baseline}
  .dpi-row>div:first-child small{margin:0}
 }
+
+.rt-source{border-radius:13px;border:1px solid var(--e);padding:16px;background:hsl(var(--background)/.6)}
+.rt-source>div,.rt-retry,.rt-source-tools,.rt-reserve>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rt-source strong{font-size:15px;font-weight:600;letter-spacing:-.02em}
+.rt-source small{color:var(--a);font-size:11px;padding:3px 8px;border-radius:20px;background:hsl(var(--primary)/.1)}
+.rt-source p,.rt-retry p,.rt-reserve p,.rt-git-actions span{font-size:12px;line-height:1.55;color:var(--m);margin-top:7px}
+.rt-retry{flex-wrap:nowrap;justify-content:space-between}
+.rt-git-actions{margin-top:16px}
+.rt-git-actions span{margin:0}
+.rt-reserve{padding:12px 0;margin:0 0 12px}
+.rt-reserve summary{cursor:pointer;color:var(--m);font-size:13px}
+.rt-reserve summary:hover,.rt-reserve[open] summary{color:var(--a)}
+.rt-reserve>div{margin-top:10px}
+.rt-source-tools{justify-content:space-between;margin-bottom:16px}
+.rt-git-actions button{gap:7px}
+.rt-schedule .rt-plan{border:0;padding:4px 0;background:none}
+@media(max-width:700px){.rt-git-actions button,.rt-reserve button{width:100%}.rt-source-tools{gap:6px}.rt-source-tools button{flex:auto}.rt-source{padding:13px}}

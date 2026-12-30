@@ -111,7 +111,7 @@ module.exports=function refine(name,s){
   change('Очистить БД','Очистить базу')
  }
  if(name==='ProviderFileSelection'){
-  change(/Отметьте одного[\s\S]*?на узле используются файлы.*\./,'Выбор сохранится для сборки и отправки на узлы.')
+  change(/Отметьте одного[\s\S]*?на узле используются файлы.*\./,'Отметки влияют на подготовку файлов, отправку и резервный сбор. База с GitHub загружается целиком.')
   change('group relative rounded-md border transition-all','rt-choice group relative rounded-md border transition-all')
  }
  if(name==='ProviderEditorDialog'){

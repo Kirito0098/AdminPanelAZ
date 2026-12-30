@@ -1,12 +1,13 @@
 const invalidDemoNetwork=c=>{const [ip,n,...rest]=c.split('/');return rest.length||!/^\d{1,2}$/.test(n)||+n>32||ip.split('.').length!==4||ip.split('.').some(v=>!/^\d{1,3}$/.test(v)||+v>255)}
 // Local IPv4 fixtures only. A deployment copies lists, apply updates the active snapshot.
 const routeLines=p=>p.content.split(/\r?\n/).map(x=>x.split('#')[0].trim()).filter(Boolean)
+const controllerSchedule={enabled:false,source:'github',retry:true,hour:6,minute:0,interval_days:1,refresh_time:'06:00',timezone:'UTC'}
 function routeDemo(p,m,b,local){
  if(!p.startsWith('/routing/'))return
  const db='/routing/cidr-db/',a=local.providers
  const nets=()=>Array.from(new Set(a.filter(x=>x.enabled).flatMap(routeLines)))
  if(!local.routing){
-  local.routing={active:[a[0].content,'203.0.113.128/25'],at:date(-1),schedule:{enabled:false,hour:3,minute:0,interval_days:1,refresh_time:'03:00',timezone:'UTC'}}
+  local.routing={active:[a[0].content,'203.0.113.128/25'],at:date(-1)}
  }
  const r=local.routing
  r.manual??={}
@@ -44,10 +45,19 @@ function routeDemo(p,m,b,local){
   const bad=routeLines(b).find(invalidDemoNetwork)
   if(bad)return fault('Проверьте сеть IPv4 и длину префикса: '+bad,422)
  }
- if(p===db+'schedule'){if(m==='PUT'||m==='PATCH')Object.assign(r.schedule,b);return r.schedule}
+ if(p===db+'schedule'){
+  if(m==='PATCH'||m==='PUT'){
+   if(b.source&&b.source!=='github')return fault('Сбор на сервере доступен только вручную')
+   const time=b.refresh_time??[b.hour??controllerSchedule.hour,b.minute??controllerSchedule.minute].map(x=>String(x).padStart(2,'0')).join(':')
+   if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(time))return fault('Проверьте время')
+   const [hour,minute]=time.split(':').map(Number)
+   Object.assign(controllerSchedule,b,{hour,minute,refresh_time:time})
+  }
+  return controllerSchedule
+ }
  if(p===db+'status'||p===db+'status/summary'){
   const lists=source.filter(x=>x.cidr_count)
-  return {...ok,runtime_backups:(r.history||[]).map(({before,...meta})=>meta),total_cidrs:sum(lists,x=>x.cidr_count),last_refresh_triggered_by:'Демо',last_refresh_status:r.clear?null:'ok',last_refresh_finished:r.clear?null:r.loaded||date(-.1),
+  return {...ok,runtime_backups:(r.history||[]).map(({before,...meta})=>meta),total_cidrs:sum(lists,x=>x.cidr_count),last_refresh_triggered_by:r.origin||'GitHub · демо',last_refresh_status:r.clear?null:'ok',last_refresh_finished:r.clear?null:r.loaded||date(-.1),
    providers:Object.fromEntries(lists.map(x=>[x.filename,{cidr_count:x.cidr_count,last_refreshed_at:r.loaded||date(-.1),refresh_status:'ok',name:x.name,tags:x.tags}])),
    compile_artifacts:Object.fromEntries(r.compiled.map(x=>[x.filename,{exists:true,cidr_count:x.cidr_count}])),
    last_compile_at:r.clear?null:{files_updated:r.compiled.length,finished_at:r.built||date(-.08),status:'completed'},last_deploy:{nodes_deployed:r.sentNodes??1,pushed_count:r.sentFiles??a.length,finished_at:r.deployed||date(-.07),status:'completed'}}
@@ -116,6 +126,7 @@ function routeDemo(p,m,b,local){
   if((p===db+'refresh'||p.endsWith('download'))&&!b.dry_run){
    for(const x of a)if(!b.selected_files?.length||b.selected_files.includes(x.filename))r.empty.delete(x.filename)
    r.clear=r.empty.size===a.length
+   r.origin=p.endsWith('download')?'GitHub · демо':'Сервер · вручную'
    r.loaded=clock()
   }
   if(p.endsWith('generate')&&!b.dry_run&&b.action!=='estimate'){

@@ -236,6 +236,23 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   await api(db+'refresh',{})
   assert.equal((await status()).total_cidrs,13)
  }
+ {
+  const db='/routing/cidr-db/',path=db+'schedule',manual=db+'providers/custom-ips.txt/custom'
+  assert.equal((await api(path)).source,'github')
+  await api(path,{source:'local'},'PATCH',400)
+  const updated=await api(path,{enabled:true,refresh_time:'06:20',retry:false},'PATCH')
+  assert.deepEqual([updated.hour,updated.minute,updated.retry],[6,20,false])
+  await api(manual,{cidrs_text:'192.0.2.0/26',asns:['AS64512']})
+  const existing=await api(manual)
+  const active=(await api('/routing/overview')).active
+  await api(db+'snapshot/download',{})
+  assert.equal((await api(db+'status')).last_refresh_triggered_by,'GitHub · демо')
+  assert.deepEqual(await api(manual),existing)
+  assert.deepEqual((await api('/routing/overview')).active,active)
+  await api(db+'refresh',{selected_files:['amazon-ips.txt']})
+  assert.equal((await api(db+'status')).last_refresh_triggered_by,'Сервер · вручную')
+  assert.equal((await api(path)).source,'github')
+ }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})
 
