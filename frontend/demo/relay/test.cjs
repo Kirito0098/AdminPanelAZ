@@ -165,6 +165,15 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  await api('/traffic/reset',{scope:'all'})
  assert.equal((await api('/traffic/overview')).summary.total_sent,0)
  {
+  const db='/routing/cidr-db/'
+  const preview=await api(db+'deploy/preview',{all_online:true})
+  assert.deepEqual(preview.per_node.map(n=>n.node_id),[1,2])
+  for(const action of ['deploy/preview','deploy','rollback']){
+   for(const ids of [[],[1,3],[4],[5]])await api(db+action,{target_node_ids:ids},'POST',400)
+  }
+  await api(db+'deploy',{target_node_ids:[1,2]})
+  const [backup]=(await api(db+'status')).runtime_backups
+  await api(db+'rollback',{target_node_ids:[1,2],backup_stamp:backup.stamp})
   const before=await api('/routing/overview')
   assert.deepEqual(Object.fromEntries(['cdn','cloud','hosting','custom'].map(k=>[k,before.providers.filter(p=>p.category===k).length])),{cdn:4,cloud:4,hosting:4,custom:1})
   assert.equal(before.active.length,2)

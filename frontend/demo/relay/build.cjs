@@ -17,6 +17,8 @@ function font(name){
 }
 ;(async()=>{
 let out=await es.build({entryPoints:['src/main.tsx'],bundle:true,write:false,jsx:'automatic',minify:true,define:{__PANEL_VERSION__:JSON.stringify("2.28.0 · Демо"),'import.meta.env':'{"MODE":"demo","BASE_URL":"/","PROD":true}','process.env.NODE_ENV':'"production"'},loader:{'.css':'empty'},plugins:[{name:'preview',setup(b){
+// Allow an empty manual selection until the administrator chooses a destination.
+b.onLoad({filter:/useDeployTargets\.ts$/},args=>({loader:'ts',contents:read(args.path).replace('}, [activeNodeId, deployTargetNodeIds.length])','}, [activeNodeId])')}))
 b.onResolve({filter:/^relay-route-desk$/},()=>({path:path.resolve('demo/relay/RouteDesk.tsx')}))
 b.onLoad({filter:/(RoutingPage|routing[\\/](ConfirmActionDialog|ProvidersTab|AnalysisTab|CidrPipelineTab|RoutingSettingsTab))\.tsx$/},args=>({loader:'tsx',contents:require('./routes.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/ProxyLinkSelect\.tsx$/},args=>({loader:'tsx',contents:read(args.path)

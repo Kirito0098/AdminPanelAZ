@@ -12,6 +12,9 @@ function adapt(name,s){
  .replace('<PipelineStatusBar',`<RouteDesk data={data} toggle={toggleProvider} locked={readonly||pipelineBusy||actionLoading} go={navigateTab}/>
  <details className="rt-extra"><summary>Статистика, файлы и лимиты OpenVPN</summary><PipelineStatusBar`)
  .replace(/(<RoutingOverviewTab[\s\S]*?\/>)/,'$1</details>')
+ .replace('const deployNodeNames = nodes', 'const deployNodes = nodes.filter(n => (n.node_kind || "vpn") === "vpn" && !replicaNodeIds.has(n.id))\n  const deployNodeNames = deployNodes')
+ .replace('nodes={nodes}', 'nodes={deployNodes}')
+ .replace('replicaNodeIds={replicaNodeIds}', 'replicaNodeIds={replicaNodeIds} groupLabels={new Map(syncGroups.map(g=>[g.primary_node_id,g.name]))}')
  .replace('<CidrPipelineTab',`<details className="rt-extra"><summary>Этапы · {workflow.nextAction?.label||'Состояние списков'}</summary><RoutingWorkflowGuide workflow={workflow} pipelineBusy={pipelineBusy} onNavigate={navigateTab}/></details><CidrPipelineTab`)
 }
 
@@ -27,6 +30,14 @@ module.exports=(name,s)=>{
  if(name==='AnalysisTab')return s.replace('<StatusPanel title="Анализ лога DPI checker"', '<details className="rt-extra"><summary>Формат лога и обозначения DPI checker</summary><StatusPanel title="Анализ лога DPI checker"').replace('</StatusPanel>\n\n      <div className="rounded-xl border bg-card p-4 space-y-3">','</StatusPanel></details>\n\n      <div className="rounded-xl border bg-card p-4 space-y-3">')
  if(name==='CidrPipelineTab')return cut('<div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-4 text-sm">','<div id={loadStage.id}', '<p className="rt-hint">Загрузка и сборка меняют только данные контроллера. На выбранные узлы файлы попадут при развёртывании.</p>\n')
 
+ .replace('  nodes: Node[]', '  groupLabels: Map<number,string>\n  nodes: Node[]')
+ .replace('  nodes,','  groupLabels,nodes,')
+ .replace('checked={deployAllOnline}', 'disabled={!onlineNodes.length} checked={onlineNodes.length>0 && onlineNodes.every(n=>deployTargetNodeIds.includes(n.id))}')
+ .replace('onDeployAllOnlineChange(e.target.checked)', 'onDeployTargetNodeIdsChange(e.target.checked?onlineNodes.map(n=>n.id):[])')
+ .replace('Все узлы в сети','Все доступные VPN-узлы')
+ .replace('Выберите узлы для развёртывания:', 'В группе HA выберите основной узел. Реплики получат списки автоматически.')
+ .replace('{nodeCheckboxLabel(node, replicaNodeIds)}','{groupLabels.has(node.id) ? groupLabels.get(node.id)+" · "+node.name+" (основной) — "+(node.status==="online"?"В сети":"Не в сети") : nodeCheckboxLabel(node, replicaNodeIds)}')
+ .replace('(!deployAllOnline && deployTargetNodeIds.length === 0 && onlineNodes.length === 0)','(!deployTargetNodeIds.length || deployTargetNodeIds.some(id=>!onlineNodes.some(n=>n.id===id)))')
  return adapt(name,s)
 }
 

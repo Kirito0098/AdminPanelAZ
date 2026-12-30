@@ -30,8 +30,11 @@ function routeDemo(p,m,b,local){
  }
  if(p===db+'clear'){r.clear=true;return ok}
  if(['deploy/preview','deploy','rollback'].includes(p.slice(db.length))&&p.startsWith(db)){
-  const targets=nodes.filter(n=>(n.node_kind||'vpn')==='vpn'&&n.status==='online'&&(!b.target_node_ids?.length||b.target_node_ids.includes(n.id))&&(!b.target_node_id||b.target_node_id===n.id))
-  if(!targets.length)return fault('Нет доступных узлов')
+  const replicas=new Set(demoGroups.flatMap(g=>g.replica_node_ids||[]))
+  const eligible=nodes.filter(n=>(n.node_kind||'vpn')==='vpn'&&n.status==='online'&&!replicas.has(n.id))
+  const ids=b.all_online?eligible.map(n=>n.id):b.target_node_ids??(b.target_node_id?[b.target_node_id]:[])
+  if(!Array.isArray(ids)||!ids.length||ids.some(id=>!eligible.some(n=>n.id===id)))return fault('Выберите доступный основной или самостоятельный VPN-узел')
+  const targets=eligible.filter(n=>ids.includes(n.id))
   const selected=x=>!b.selected_files?.length||b.selected_files.includes(x.filename)
   const lists=a.filter(selected)
   const lookup=n=>perNode.get(n.id)?.providers||providers
