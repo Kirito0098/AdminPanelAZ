@@ -332,16 +332,14 @@ function infrastructure(p,m,b,q,s,c){
  if(p==='/stream-ticket')return {ticket:'demo',expires_in_seconds:60}
  if(p==='/auth/login/json'||p==='/auth/refresh')return {access_token:'demo',token_type:'bearer'}
  if(p==='/auth/logout')return ok
- if(p==='/settings'&&b.theme)users[0].theme=b.theme
+ if(p==='/settings'&&m!=='GET'){
+  for(const field of ['theme','timezone','noc_daily_time','noc_weekly_time','noc_weekly_dow']){
+   if(Object.hasOwn(b,field))users[0][field]=b[field]
+  }
+  if(typeof b.relay_telegram==='boolean')users[0].telegram_id=b.relay_telegram?'69999':null
+ }
  if(seed[p]||settings.has(prefix+p)||(['PATCH','PUT'].includes(m)&&schema('GET',p)&&!Array.isArray(schema('GET',p)))){
   return Object.assign(value(p),b)
  }
  if(m==='POST'&&s&&Object.hasOwn(s,'task_id')&&!p.startsWith('/users/')){notice('Сценарий демо · на сервере ничего не изменено');return task(p)}
 }
-
-
-
-
-
-
-

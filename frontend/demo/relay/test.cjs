@@ -13,6 +13,12 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  return response.json()
 }
 ;(async()=>{
+ const profileBefore=await api('/auth/me')
+ await api('/settings',{timezone:'Asia/Tokyo',noc_daily_time:'08:15'},'PATCH')
+ await api('/settings',{noc_weekly_dow:'1',noc_weekly_time:'14:20'},'PATCH')
+ const profileAfter=await api('/auth/me')
+ assert.deepEqual([profileAfter.timezone,profileAfter.noc_daily_time,profileAfter.noc_weekly_dow,profileAfter.noc_weekly_time],['Asia/Tokyo','08:15','1','14:20'])
+ await api('/settings',{timezone:profileBefore.timezone||'',noc_daily_time:'',noc_weekly_dow:'',noc_weekly_time:''},'PATCH')
  // Settings share one permission. Opening the panel must not reset portal settings.
  const beforeSettings=await api('/security')
  assert.equal((await api('/security',{public_download_enabled:true},'PATCH')).public_download_enabled,true)

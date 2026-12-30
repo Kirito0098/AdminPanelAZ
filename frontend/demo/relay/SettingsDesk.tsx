@@ -103,6 +103,7 @@ function SettingsPicker({groups,close,current}){
 export function SettingsTitle({groups,section,part,meta,scoped}){
  const [open,show]=useState(false)
  const {activeNode,activeNodeHa:ha}=useNode()
+ const {user:account}=useAuth()
  const node=['maintenance','services','nodeBackup','reboot'].includes(part)
  const view=organize(groups,'','both')
  const group=view.find(g=>g.items.some(x=>x.id===part||x.id===aliases[part]))
@@ -119,8 +120,8 @@ export function SettingsTitle({groups,section,part,meta,scoped}){
  return <header className="sh-title">
  <div className="sh-crumb"><Link to={node?'/settings?scope=node':'/settings'}><ArrowLeft size={15}/>Все настройки</Link><ChevronRight size={13}/><button aria-haspopup="dialog" title="Перейти в другой раздел" onClick={()=>show(true)}>{node?'Узел':'Панель'}<ChevronDown size={14}/></button></div>
  <div className="sh-top"><h1>{part==='public'&&available(groups,'security')?'Безопасность':item?.label||meta.title}</h1>{scoped&&<NodeLabel node={activeNode} ha={ha}/>}<Documentation href={meta.docsHref}/></div>
- <p>{desc[part]||meta.description}</p>
- <details key={part}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{save[part]||meta.saveModeHint}</p>{!save[part]&&meta.hint&&<p>{meta.hint}</p>}</details>
+ {section==="personal"?<p>{account?.username} · {account?.role==="admin"?"Администратор":"Пользователь"}</p>:<p>{desc[part]||meta.description}</p>}
+ {section!=="personal"&&<details key={part}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{save[part]||meta.saveModeHint}</p>{!save[part]&&meta.hint&&<p>{meta.hint}</p>}</details>}
  {tabs.length>1&&<nav className="sh-sub">{tabs.map(([id,label])=><Link key={id} to={url(id)} aria-current={part===id?'page':undefined}>{label}</Link>)}</nav>}
  {open&&<SettingsPicker groups={groups} current={part} close={()=>show(false)}/>}
  </header>
