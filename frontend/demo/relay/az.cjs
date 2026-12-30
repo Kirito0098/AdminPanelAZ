@@ -50,7 +50,7 @@ module.exports=s=>{
               <Button variant="outline" onClick={handleRefresh} disabled={saving||applying||haReplicaReadonly}><RefreshCw size={15}/>Перечитать настройки</Button>
             </div>
           </div>
-          {loadedNodeId!=null&&<AzUpdates key={loadedNodeId} id={loadedNodeId} name={ha?scope+" · "+nodeName:nodeName} disabled={controlsDisabled} blocked={dirty||needsApply}/>}
+          {loadedNodeId!=null&&<AzUpdates key={"updates-"+loadedNodeId} id={loadedNodeId} name={ha?scope+" · "+nodeName:nodeName} disabled={controlsDisabled} blocked={dirty||needsApply}/>}
           <div className="az-bar">
            <div className="az-nav">{groups.map(([name,...titles],i)=>{
             const Icon=[AzRoute,AzShield,AzCable,AzCloud][i]
@@ -69,7 +69,7 @@ module.exports=s=>{
 `)
  cut('          <div className="grid gap-5 lg:grid-cols-2','        </>\n      )}',`
           {term&&!visible.length&&<p role="status">Ничего не найдено.</p>}
-          <div key={term?'search':panel} className={'az-grid '+(term?'az-filtered ':'')+(visible.length===1?'az-single':'')}>
+          <div key={term?'search':'panel-'+panel} className={'az-grid '+(term?'az-filtered ':'')+(visible.length===1?'az-single':'')}>
             {visible.map(title=><div key={title} className={title==='Cloudflare WARP'?'az-warp':title==='Адреса подключения'?'az-address':''}>{renderSection(title)}</div>)}
           </div>
 `)
@@ -83,5 +83,6 @@ module.exports=s=>{
  .replaceAll('«Применить на узле»','применения настроек')
  .replace('Панель на 443','Риск потери доступа к панели')
 }
+
 
 

@@ -48,8 +48,8 @@ function routeDemo(p,m,b,local){
   return {...s,active:[...applied.active],applied:applied.at,node_name:node.name,timestamp:clock(),providers:a,route_stats:{...s.route_stats,config_include_total:total,result_route_ips_count:applied.active.length,result_route_ips_exists:!!applied.active.length}}
  }
  if(p==='/routing/apply'||p==='/routing/sync'){
-  if(p.endsWith('apply')){local.azPending=false;applied.active=nets();applied.at=clock()}
-  return task('routing')
+  if(p.endsWith('apply')){if(local.azPending)azPublish(local);local.azPending=false;local.azBefore=null;applied.active=nets();applied.at=clock()}
+  return {...task('routing'),report:p.endsWith('apply')?local.azReport:undefined}
  }
  if(p.startsWith('/routing/providers/')&&typeof b.content==='string'){
   const bad=routeLines(b).find(invalidDemoNetwork)
@@ -171,4 +171,5 @@ function routeDemo(p,m,b,local){
   return {...task('routing'),success:true}
  }
 }
+
 

@@ -313,6 +313,22 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   await api(d,{antizapret:2,vpn:1},'PUT',409)
   await api('/nodes/1/activate',{})
  }
+ {
+  const path='/routing/antizapret-settings',start=await api(path)
+  win.azScenario='replica'
+  await api(path,{ssh_protection:'n'},'PUT')
+  await api(path,{WARP_MTU:'1370'},'PUT')
+  assert.deepEqual((await api(path)).before,start.settings)
+  await api('/routing/apply',{})
+  assert.deepEqual((await api(path)).report.map(r=>r.state),['done','failed'])
+  await api(path+'/retry',{primary:2,id:3},'POST',409)
+  assert.deepEqual((await api(path+'/retry',{primary:1,id:3})).report.map(r=>r.state),['done','done'])
+  await api('/nodes/3/activate',{})
+  assert.equal((await api(path)).settings.WARP_MTU,'1370')
+  await api(path,{WARP_MTU:'1350'},'PUT',409)
+  await api('/nodes/1/activate',{})
+  win.azScenario='normal'
+ }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})
 

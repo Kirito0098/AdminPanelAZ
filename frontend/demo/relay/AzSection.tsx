@@ -13,16 +13,16 @@ const hints={
  telegram_include:'Сообщения, каналы и группы',
  whatsapp_include:'Звонки, переписка и медиа',
  roblox_include:'Игры, платежи и общение',
- ssh_protection:'До 3 новых подключений в час с одного IP',
+ ssh_protection:'Ограничить попытки входа с одного IP',
  attack_protection:'Блокировать подозрительные подключения',
  scan_protection:'Не отвечать на ping и запросы к закрытым портам',
  flood_protection:'Ограничить число соединений от одного клиента',
  torrent_guard:'При обнаружении торрентов отключать VPN на минуту',
- restrict_forward:'Разрешать только адреса из списков маршрутизации',
+ restrict_forward:'Блокировать запросы к адресам вне списков маршрутизации',
  client_isolation:'Ограничить доступ клиентов к серверу, кроме DNS',
  ANTIZAPRET_ADBLOCK:'Для профилей antizapret-*',
  VPN_ADBLOCK:'Для профилей vpn-*',
- clear_hosts:'Фильтр затронет и ваш include-hosts.txt',
+ clear_hosts:'Удалять совпадения и из вашего списка include-hosts.txt',
  clear_dns_cache:'После обновления списков и по расписанию',
  OPENVPN_BACKUP_TCP:'80, 443, 504, 508',
  OPENVPN_BACKUP_UDP:'80, 443, 504, 508',
@@ -48,7 +48,7 @@ function Row({f,value,dirty,disabled,change,provider}){
  const code=f.param_label||f.env||f.key
  if(f.type!=='flag')return <div className="az-input">
    <ConfigFieldRow field={{...f,description:''}} value={value} dirty={dirty} disabled={disabled} onChange={change}/>
-   <details><summary>{({ANTIZAPRET_WARP:'Домены и исключения',VPN_WARP:'Как работает полный VPN',warp_endpoint:'Адрес и порт сервера',WARP_MTU:'Диапазон от 1280 до 1420'})[f.key]||code}</summary>
+   <details><summary>{({ANTIZAPRET_WARP:'Домены и исключения',VPN_WARP:'Как работает полный VPN',warp_endpoint:'Адрес и порт сервера',WARP_MTU:'Размер пакета от 1280 до 1420 байт'})[f.key]||code}</summary>
     <div className="az-explain"><code>{code}</code><p>{f.description}</p></div>
    </details>
   </div>

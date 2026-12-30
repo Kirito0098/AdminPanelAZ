@@ -300,7 +300,7 @@
       "type": "flag",
       "default": "n",
       "html_id": "ssh_protection-toggle",
-      "title": "Защита от брутфорса SSH",
+      "title": "Защита SSH от подбора пароля",
       "description": "Включить защиту от перебора паролей SSH (не более 3 новых подключений в час с одного IP)",
       "param_label": "SSH_PROTECTION"
     },
@@ -330,7 +330,7 @@
       "type": "flag",
       "default": "n",
       "html_id": "flood_protection-toggle",
-      "title": "Защита от флуда",
+      "title": "Ограничение частоты подключений",
       "description": "Ограничивает с одного клиентского адреса поток новых соединений (100/сек, всплеск до 1000), общее число соединений (1000) и подключения к локальному DNS. Не жёстко, но вредонос в сети утихомирит. Применяется сразу — служба antizapret перезапускается",
       "param_label": "FLOOD_PROTECTION"
     },
@@ -340,7 +340,7 @@
       "type": "flag",
       "default": "n",
       "html_id": "torrent_guard-toggle",
-      "title": "Torrent Guard",
+      "title": "Блокировка торрентов",
       "description": "Torrent Guard — если хостер запрещает торренты или присылает жалобы, эта опция поможет: при обнаружении торрент-трафика VPN будет блокироваться на 1 минуту",
       "param_label": "TORRENT_GUARD"
     },
@@ -351,7 +351,7 @@
       "type": "flag",
       "default": "n",
       "html_id": "restrict_forward-toggle",
-      "title": "Ограничение форвардинга",
+      "title": "Доступ только по спискам",
       "description": "Трафик клиентов AntiZapret VPN только к адресам из config/forward-ips.txt и result/route-ips.txt: остальное блокируется. Сами списки AntiZapret применяет всегда — флаг включает запрет на остальные адреса"
     },
     {
@@ -380,7 +380,7 @@
       "type": "flag",
       "default": "y",
       "html_id": "alternative_fake_ip-toggle",
-      "title": "Fake-IP 198.18",
+      "title": "Виртуальные адреса 198.18.x.x",
       "description": "Включено — fake-IP пул 198.18.0.0/15. Выключено — 10.30.0.0/15: панель дополнительно правит --fake-cidr в proxy.py, иначе resolver продолжит выдавать 198.18. После смены клиентам нужно переподключиться",
       "param_label": "ALTERNATIVE_FAKE_IP"
     },
@@ -390,7 +390,7 @@
       "type": "flag",
       "default": "n",
       "html_id": "clear-hosts-toggle",
-      "title": "Очистка хостов: казино, VPN и прокси",
+      "title": "Фильтровать домены казино, VPN и прокси",
       "description": "При авто-обновлении списков удаляет домены казино и букмекеров, а также все домены со словами vpn и proxy — в том числе из вашего include-hosts.txt. Сокращает список и нагрузку.",
       "param_label": "CLEAR_HOSTS"
     },

@@ -25,6 +25,17 @@ function mountGuide(){
   if(!location.hash.startsWith('#/monitoring')&&!location.hash.startsWith('#/nodes'))location.hash='/monitoring'
  }
  modal.querySelector('nav').before(scenario)
+ const az=document.createElement('label')
+ az.className='watch-demo'
+ az.innerHTML='AntiZapret<select aria-label="Сценарий AntiZapret"><option value="normal">Штатная работа</option><option value="loading">Загрузка конфигурации</option><option value="offline">Узел недоступен</option><option value="empty">Нет параметров</option><option value="partial">Часть данных недоступна</option><option value="replica">Ошибка на реплике HA</option></select>'
+ const azSelect=az.querySelector('select')
+ azSelect.onchange=()=>{
+  modal.close()
+  window.azScenario=azSelect.value
+  if(location.hash!=='#/protocols/antizapret')location.hash='/protocols/antizapret'
+  window.dispatchEvent(new Event('relay-az-mode'))
+ }
+ modal.querySelector('nav').before(az)
  const search=modal.querySelector('input'),nav=modal.querySelector('nav')
  const filter=()=>{
   nav.replaceChildren()
@@ -53,7 +64,7 @@ function mountGuide(){
   if(!nav.children.length)nav.textContent='Нет совпадений'
   nav.scrollTop=0
  }
- button.onclick=()=>{search.value='';filter();modal.showModal();search.focus()}
+ button.onclick=()=>{azSelect.value=window.azScenario||'normal';search.value='';filter();modal.showModal();search.focus()}
  search.oninput=filter
  search.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();nav.firstElementChild?.click()}}
  document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.code==='KeyK'){e.preventDefault();modal.open?modal.close():button.click()}})

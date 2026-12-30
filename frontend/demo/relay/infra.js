@@ -51,6 +51,26 @@ const remotesByVpn=new Map([
  [2,{hosts:['192.0.2.75'],apply_to_wireguard:false}]
 ])
 const allowedByVpn=new Map()
+// Model a snapshot per member, including partial replication and targeted retries.
+const azCopies=new Map()
+function azPublish(local,retryId){
+ const group=demoGroups.find(g=>g.primary_node_id===node.id)
+ const ids=group?groupMembers(group):[node.id]
+ const rows=ids.map((id,i)=>{
+  const member=nodes.find(x=>x.id===id)
+  const previous=local.azReport?.find(r=>r.id===id)
+  if(retryId&&id!==retryId&&previous)return previous
+  const state=i&&group.sync_mode!=='auto'?'manual':!member||member.status==='offline'||(i===1&&!retryId&&window.azScenario==='replica')?'failed':'done'
+  if(state==='done'){
+   azCopies.set(id,{...local.az})
+   const target=perNode.get(id)
+   if(target){target.az={...local.az};target.azPending=false;target.azBefore=null}
+  }
+  return {id,name:member?.name||String(id),role:i?'Реплика':group?'Основной':'Узел',state}
+ })
+ local.azReport=rows
+ return rows
+}
 function infrastructure(p,m,b,q,s,c){
  const [,area,key,sub,arg]=p.split('/'),id=Number(key),n=nodes.find(x=>x.id===id)
  const local=perNode.get(node.id)??{files:{...files},warp:true,providers:structuredClone(providers),az:{
@@ -61,6 +81,7 @@ function infrastructure(p,m,b,q,s,c){
   ANTIZAPRET_WARP:'3',WARP_PROTECTION:'y',warp_endpoint:'192.0.2.18:2408',WARP_MTU:'1380',reconnect_warp:'y',
   openvpn_host:'ovpn'+node.id+'.example.test',wireguard_host:'wg'+node.id+'.example.test'
  }}
+ if(!perNode.has(node.id)&&azCopies.has(node.id))local.az={...azCopies.get(node.id)}
  perNode.set(node.id,local)
  const prefix=/^\/(warper|awg2|dns-|openvpn-|routing|configs\/openvpn)/.test(p)?node.id+':':''
  function value(path){
@@ -227,8 +248,13 @@ function infrastructure(p,m,b,q,s,c){
   Object.assign(item,b);item.cidr_count=routeLines(item).length
   return {...ok,...item}
  }
+ if(p==='/routing/antizapret-settings/retry'&&m==='POST'){
+  if(b.primary!==node.id||local.azPending||!local.azReport?.some(r=>r.id===b.id&&r.state==='failed'&&r.role==='Реплика')||!demoGroups.some(g=>g.primary_node_id===node.id&&g.replica_node_ids.includes(b.id)))return fault('Состав группы или настройки изменились',409)
+  return {report:azPublish(local,b.id)}
+ }
  if(p==='/routing/antizapret-settings'){
-  if(m==='GET')return {...ok,node_id:node.id,node_name:node.name,settings:local.az,schema:azConfig.schema,needs_apply:!!local.azPending}
+  if(m==='GET')return {...ok,node_id:node.id,node_name:node.name,settings:local.az,schema:azConfig.schema,needs_apply:!!local.azPending,before:local.azBefore,report:local.azReport,restart_keys:azConfig.restart}
+  if(activeHa(node)?.role==='replica')return fault('Изменения доступны на основном узле',409)
   const edits={}
   for(const [k,v] of Object.entries(b)){
    const f=azConfig.schema.find(x=>x.key===k)
@@ -241,8 +267,10 @@ function infrastructure(p,m,b,q,s,c){
    if(val!==local.az[k])edits[k]=val
   }
   const keys=Object.keys(edits)
+  if(keys.length&&!local.azBefore)local.azBefore={...local.az}
+  if(keys.length)local.azReport=null
   Object.assign(local.az,edits)
-  if(keys.length)local.azPending=true
+  if(keys.length)local.azPending=Object.keys(local.az).some(k=>local.az[k]!==local.azBefore[k])
   return {...ok,message:'Настройки сохранены в демо',changes:keys.length,needs_apply:!!local.azPending,antizapret_restarted:keys.some(k=>azConfig.restart.includes(k))}
  }
  if(p==='/backups')return backups
