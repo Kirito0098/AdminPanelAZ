@@ -270,7 +270,7 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  assert.ok(!('bot_token' in bot)&&!('oidc_client_secret' in bot))
  assert.equal((await api(tgPath+'/relay',{node_ids:[2]},'PUT')).webhook_registered,false)
  await api(tgPath+'/webhook/register',{},'POST',409)
- await api(tgPath+'/relay',{node_ids:[]},'PUT')
+ assert.ok((await api(tgPath+'/relay',{node_ids:[]},'PUT')).webhook_registered)
  assert.ok((await api(tgPath+'/webhook/register',{})).webhook_registered)
  const ev=await api('/settings/admin-notify')
  assert.equal(ev.groups.length,10)

@@ -33,7 +33,8 @@ function telegramDesk(p,m,b){
   t.relay_check=ids.map(id=>({id,name:nodes.find(x=>x.id===id).name,ok:true,error:''}))
   t.relay_last_node=t.relay_check[0]?.name||''
   t.relay_last_ok_at=ids.length?clock():''
-  Object.assign(t,{webhook_registered:false,webhook_set_at:''})
+  const direct=!ids.length&&t.bot_token_set&&t.interactive_enabled
+  Object.assign(t,{webhook_registered:direct,webhook_secret_set:direct,webhook_set_at:direct?clock():''})
  }else if(p.includes('/webhook')){
   if(t.relay_node_ids.length&&m==='POST')return fault('Сначала отключите связь через узел',409)
   t.webhook_registered=m==='POST'
@@ -41,6 +42,7 @@ function telegramDesk(p,m,b){
   t.webhook_set_at=t.webhook_registered?clock():''
  }else if(m==='PATCH'){
   for(const k of ['bot_username','auth_method','auth_max_age_seconds','oidc_client_id','interactive_enabled','accept_access_requests','pending_request_cap','bot_command_rate_max','bot_command_rate_window_seconds','bot_command_rate_limit_enabled','notify_enabled','notify_on_backup','chat_ids','chat_id'])if(k in b)t[k]=b[k]
+  if(b.interactive_enabled===false)Object.assign(t,{webhook_registered:false,webhook_set_at:''})
   if(Array.isArray(b.chat_ids))t.chat_id=b.chat_ids.join(',')
   t.oidc_enabled=t.auth_method==='oidc'
   t.legacy_login_enabled=t.auth_method==='legacy'
