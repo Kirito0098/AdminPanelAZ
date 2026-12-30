@@ -4,7 +4,13 @@ const ovUnits=['antizapret-udp','antizapret-tcp','vpn-udp','vpn-tcp']
 const ovThresholds={notify:40,kill:80,kill_restart:120,kill_restart_temp_ban:150}
 function ovState(id){
  if(!ovNodes.has(id)){
-  const event={id:1,node_id:id,created_at:date(-22/1440),unit:'vpn-udp',common_name:'office-router',real_address:'192.0.2.27',error_count:46,window_seconds:60,mode:'notify',actions:['notify'],manual:false,result:'notified'}
+  const event={id:1,node_id:id,created_at:date(-22/1440),unit:'vpn-udp',common_name:'office-router',real_address:'192.0.2.27',error_count:46,window_seconds:60,mode:'notify',actions:[],manual:false,result:'notified'}
+  const ban=date(38/1440)
+  const history=[
+   ['banned','kill_restart_temp_ban',['kill','restart','temp_ban']],
+   ['failed','kill_restart',['restart']],
+   ['restarted','kill_restart',['kill','restart']],['killed','kill',['kill']]
+  ].map(([result,mode,actions],i)=>({...event,id:3+i,created_at:date(-(82+i*75)/1440),common_name:['travel-phone','home-router','work-laptop','test-pc'][i],error_count:165-i*18,result,mode,actions,ban_expires_at:i===0?ban:null}))
   ovNodes.set(id,{
    saved:{mtu_openvpn:id===1?1360:1420,mtu_wireguard:1380,dco:'off'},
    installed:id===1?{mtu_openvpn:1400,mtu_wireguard:1400,dco:'off'}:null,
@@ -13,7 +19,7 @@ function ovState(id){
     mtu_openvpn:id===3?1360:1420,mtu_wireguard:1380,dco:id===2?'unknown':'off',patch:{custom_binary:false,in_use:false,algorithm:1},
     protocols:ovUnits.map((n,i)=>({unit:'openvpn-server@'+n,enabled:i!==1})),update_timer:true,confs:ovUnits.map(n=>n+'.conf'),warnings:[],restarted:[]},
    guard:{node_id:id,enabled:id===1,mode:'notify',threshold_count:40,window_seconds:60,escalate_after_seconds:30,cooldown_minutes:5,temp_ban_minutes:15,watch_units:['antizapret-udp','vpn-udp'],recommended_threshold:40,recommended_by_mode:ovThresholds},
-   events:id===1?[event,{...event,id:2,created_at:date(-1),unit:'antizapret-udp',error_count:12,manual:true,actions:[],result:'ok'}]:[]
+   events:id===1?[event,...history,{...event,id:2,created_at:date(-1),unit:'antizapret-udp',error_count:12,manual:true,actions:[],result:'ok'}]:[]
   })
  }
  return ovNodes.get(id)
@@ -32,12 +38,28 @@ function ovDemo(p,m,b,q){
  const review=()=>({...t,review:{saved:state.saved,installed:state.installed,
   peers:(group?.replica_node_ids||[]).map(r=>({name:nodes.find(x=>x.id===r)?.name||'Узел '+r,...ovState(r).tuning})),
   compatibility:id===1?{version:'2.6.12',driver:true,legacy:['office-router']}:null}})
- if(m==='GET')return multi?state.multi:guard?part==='events'?state.events:state.guard:review()
+ if(guard&&part==='demo'&&m==='POST'){
+  state.once=b.once
+  return {ok:true}
+ }
+ if(guard&&state.once===part){
+  state.once=null
+  if(part==='settings')return fault('Узел «'+n.name+'» не отвечает',503)
+  if(part==='events')return fault('Не удалось загрузить события',503)
+ }
+ if(m==='GET')return multi?state.multi:guard?part==='events'?state.events.slice(0,20):state.guard:review()
  if(id!==node.id&&!(guard&&demoGroups.some(g=>g.primary_node_id===node.id&&g.replica_node_ids.includes(id))))return fault('Активный узел изменился',409)
  if(guard){
   const g=state.guard
   if(part==='scan'){
+   const unread=state.once==='journal'
+   state.once=null
    const result=g.watch_units.map((unit,i)=>{
+    if(unread&&i===0){
+     const failed={id:++counter,node_id:id,created_at:clock(),unit,error_count:0,window_seconds:g.window_seconds,mode:g.mode,actions:[],manual:true,result:'failed',detail:JSON.stringify({sample_ok:false,error:'Нет доступа к журналу службы'})}
+     state.events.unshift(failed)
+     return {...failed,total:0,threshold:g.threshold_count,threshold_exceeded:false}
+    }
     const total=i===0?48:9,hit=total>=g.threshold_count
     const event={id:++counter,node_id:id,created_at:clock(),unit,error_count:total,window_seconds:g.window_seconds,mode:g.mode,actions:[],manual:true,result:hit?'threshold':'ok',common_name:hit?'office-router':null,real_address:hit?'192.0.2.27':null}
     state.events.unshift(event)
@@ -88,4 +110,3 @@ function ovDemo(p,m,b,q){
  }
  return review()
 }
-

@@ -1,7 +1,7 @@
   const dcoDirty=!!state&&state.dco!=='unknown'&&toggleChangeNeeded(dco,state.dco)
   const serverDirty=mtuDirty||mtuInvalid||protocolsDirty||dcoDirty
   useEffect(()=>onChange([dirty,serverDirty]),[dirty,serverDirty,onChange])
-  if(loadError)return <div role="alert">{loadError} <Button onClick={load}>Повторить</Button></div>
+  if(loadError)return <section className="ov-card mt-4" role="alert"><header><h2>Настройки узла недоступны</h2></header><div className="ov-pad"><p>{nodeName} · {loadError}</p></div><footer><Button onClick={load}>Повторить загрузку</Button></footer></section>
   if(!state)return <p role="status">Загрузка настроек OpenVPN…</p>
   const toggle=(label,hint,k,checked,locked=false)=><div className="ov-line"><div><strong>{label}</strong><p>{hint}</p></div><Switch aria-label={label} disabled={controlsDisabled||locked} checked={checked} onCheckedChange={v=>setFormField(k,v)}/></div>
   const patch=state.patch.in_use?'Используется':state.patch.custom_binary?'Собран, но не используется':'Штатная сборка'
@@ -92,4 +92,3 @@
     <ConfirmDialogHost dialogProps={dialogProps}/>
   </>
 }
-

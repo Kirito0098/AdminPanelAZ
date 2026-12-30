@@ -331,6 +331,20 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  }
  {
   const path='/openvpn-tuning',mh='/nodes/1/openvpn-multihome',bg='/openvpn-buffer-guard/'
+  const history=await api(bg+'events?node_id=1')
+  assert.ok(history.find(x=>x.result==='banned').ban_expires_at)
+  for(const once of ['events','settings','journal']){
+   await api(bg+'demo',{node_id:1,once})
+   if(once==='journal'){
+    const check=await api(bg+'scan',{node_id:1})
+    assert.equal(check[0].result,'failed')
+    assert.ok(check.every(x=>x.manual&&!x.actions.length))
+    assert.ok(check[1].result!=='failed')
+   }else{
+    await api(bg+once+'?node_id=1',undefined,'GET',503)
+    await api(bg+once+'?node_id=1')
+   }
+  }
   const initial=await api(path)
   assert.equal(initial.protocols.length,4)
   assert.equal(initial.review.peers[0].mtu_openvpn,1360)
@@ -360,5 +374,3 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})
-
-
