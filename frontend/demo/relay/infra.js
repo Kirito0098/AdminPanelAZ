@@ -91,7 +91,7 @@ function infrastructure(p,m,b,q,s,c){
  if(p==='/security/portal-publish-status'){
   const pub=window.relayPublication??{domain:'panel.example.test',mode:'nginx',portal:true,portalHost:'portal.example.test',port:'443'}
   const supported=pub.mode==='nginx',ready=supported&&pub.portal
-  return {...s,panel_domain:pub.domain,portal_domain:ready?pub.portalHost:'',portal_access_url:ready?'https://'+pub.portalHost+(+pub.port===443?'':':'+pub.port)+'/p/':'',portal_ready:ready,portal_vhost_ok:ready,portal_cert_ok:ready,portal_mode_supported:supported,active_publish_mode:pub.mode,warnings:[]}
+  return {...s,panel_domain:pub.domain,portal_domain:pub.portal?pub.portalHost:'',portal_access_url:ready?'https://'+pub.portalHost+(+pub.port===443?'':':'+pub.port)+'/p/':'',portal_ready:ready,portal_vhost_ok:ready,portal_cert_ok:ready,portal_mode_supported:supported,active_publish_mode:pub.mode,warnings:!supported&&pub.portal?['Готовность портала подтверждается только для Nginx.']:[]}
  }
  if(area==='settings'&&['telegram','admin-notify'].includes(key))return telegramDesk(p,m,b)
  if(area==='awg2')return awgDesk(p,m,b,value)

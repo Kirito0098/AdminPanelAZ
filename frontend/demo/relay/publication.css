@@ -87,3 +87,19 @@
 .pd-main{display:grid;min-width:0;gap:16px}
 @container(max-width:940px){.pd-grid .pd-side{grid-row:1}}
 @container(max-width:640px){.pd-grid .pd-side{grid-row:auto}}
+
+.pd-address{display:grid;gap:12px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.pd-address small b{color:hsl(var(--foreground))}
+.pd-address .pd-toggle{border-top:var(--line);padding-top:12px}
+.pd .pd-address button:disabled:not([role=switch]){opacity:.45;cursor:not-allowed;background:transparent;color:var(--dim)}
+
+.pd-access{padding-inline:6px}
+.pd-access summary{font-size:13px;color:var(--dim)}
+.pd-access .pd-line{margin-top:10px}
+.pd-access b{margin-left:auto}
+.pd-info{padding:12px 14px;border:var(--line);border-radius:10px;background:hsl(var(--background));font-size:13px}
+.pd-info small{margin-top:4px}
+.pd-info button,.pd-suggest{color:var(--hot);font-size:13px;text-align:left}
+.pd-info button{margin-top:8px}
+.pd-running>button{display:none}
+.pd .pd-field select{max-width:100%}
