@@ -84,3 +84,11 @@
 .rt-page [role=tabpanel] textarea{line-height:1.7;padding:15px}
 .rt-page button:focus-visible,.rt-page summary:focus-visible{outline:2px solid var(--a);outline-offset:3px}
 @media(max-width:700px){.rt-page [role=tabpanel] .sticky button{font-size:12px;flex:auto}.rt-grid .rt-samples button{min-height:36px}}
+
+.rt-result .rt-ip-match{align-items:center;padding:6px 0 10px;border-bottom:1px solid hsl(var(--border))}
+.rt-ip-match span{min-width:0;overflow-wrap:anywhere}
+.rt-ip-match small{display:block;color:hsl(var(--muted-foreground));font-size:12px;margin-top:3px}
+.rt-result b{flex-shrink:0;text-align:right}
+.rt-ip-match b{color:hsl(var(--muted-foreground));font-size:12px}
+.rt-ip-match .rt-ip-on{color:hsl(158 70% 39%)}
+.dark .rt-ip-match .rt-ip-on{color:hsl(158 70% 63%)}

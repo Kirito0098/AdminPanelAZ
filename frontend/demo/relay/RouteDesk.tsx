@@ -37,21 +37,35 @@ export function Changes({data}){
  {!added.length&&!removed.length&&<span><Check/>Состав сетей совпадает</span>}</span>
 }
 export function RouteDesk({data,toggle,locked,go}){
- const {owners,current,next,added,removed}=diff(data)
+ const {current,next,added,removed}=diff(data)
  const [query,set]=useState(''),ip=query.trim(),matched=list=>list.filter(n=>contains(n,ip))
+ const ready=valid(ip)
+ const before=ready?matched(current):[],after=ready?matched(next):[]
+ const found=ready?data.providers.flatMap(p=>{
+  const networks=matched([...new Set<string>(p.content.split('\n').map(line=>line.split('#')[0].trim()).filter(Boolean))])
+  return networks.length?[{...p,networks}]:[]
+ }):[]
  const changes=added.length+removed.length
  return <div className="rt-grid">
  <section className="rt-preview"><div className="rt-title"><ArrowRightLeft/><h2>Изменения сетей</h2><small>{changes?'До применения':'Применено'}</small></div>
  <div className="rt-comparison"><div><span>На узле</span><strong>{current.length}</strong></div><ArrowRight/><div><span>После применения</span><strong>{next.length}</strong></div>
  <div className="rt-count"><span>+{added.length}</span><span>−{removed.length}</span></div></div>
  <Changes data={data}/><p>Последнее применение · {new Date(data.applied).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</p></section>
- <section className="rt-check"><div className="rt-title"><Globe2/><h2>Проверка IP</h2></div>
- <p>Сравните попадание IPv4 в списки до и после изменения.</p>
+ <section className="rt-check"><div className="rt-title"><Globe2/><h2>Проверка IP по спискам</h2></div>
+ <p>Введите IPv4, чтобы узнать, в каких списках есть адрес и какие из них включены.</p>
  <label><Search/><input aria-label="Проверить IPv4" placeholder="Введите IPv4" value={query} onChange={e=>set(e.target.value)}/></label>
  {!ip?<div className="rt-samples">Примеры {['198.51.100.8','203.0.113.150'].map(v=><button key={v} onClick={()=>set(v)}>{v}</button>)}</div>:
- <div aria-live="polite" className="rt-result">{valid(ip)?[['На узле',current],['После',next]].map(([k,list])=><div key={k}><span>{k}</span><b>{matched(list).join(', ')||'Нет совпадений'}</b></div>):'Проверьте адрес. Пример — 192.0.2.1'}</div>}
- {valid(ip)&&matched(next).length>0&&<p>Источник · {[...new Set(matched(next).flatMap(n=>owners.get(n)))].join(', ')}</p>}
- <p>Демо · Сравнение списков без проверки соединения.</p></section>
+ <div aria-live="polite" className="rt-result">{ready?<>
+
+ {found.length?found.map(p=><div key={p.filename} className="rt-ip-match">
+ <span><strong>{p.name}</strong><small>{p.networks.join(', ')}</small></span>
+ <b className={p.enabled?'rt-ip-on':''}>{p.enabled?'Список включён':'Список выключен'}</b>
+ </div>):<strong>Адрес не найден в списках провайдеров</strong>}
+ <div className="rt-ip-now"><span>В маршрутах узла сейчас</span><b>{before.length?'Есть':'Нет'}</b></div>
+ <div><span>После применения</span><b>{after.length?(before.length?'Останется':'Появится'):(before.length?'Будет исключён':'Не появится')}</b></div>
+ {before.some(n=>!after.includes(n))&&<p>Сейчас адрес входит в сеть {before.join(', ')}.</p>}
+ </>:'Введите IPv4 целиком, например 192.0.2.1'}</div>}
+ <p>Демо проверяет только списки. Доступность адреса не проверяется.</p></section>
  <section className="rt-list"><div className="rt-title"><Layers/><h2>Списки провайдеров</h2><button onClick={()=>go('providers')}>Управление <ChevronRight/></button></div>
  {data.providers.map(p=><div key={p.filename} className="rt-entry"><Switch aria-label={'Список '+p.name} checked={p.enabled} disabled={locked} onCheckedChange={v=>toggle(p.filename,v,p.name)}/><b>{p.name}</b><code>{p.filename}</code><span>{p.cidr_count} CIDR</span><small>{p.enabled?'Включён':'Выключен'}</small></div>)}</section>
  </div>
