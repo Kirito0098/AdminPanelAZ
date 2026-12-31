@@ -57,6 +57,7 @@ def db():
 
 @pytest.fixture()
 def bot(monkeypatch):
+    monkeypatch.setattr("app.services.telegram_bot_handlers.menu._feature_on", lambda key: key == "user_provisioning")
     calls: dict[str, list] = {"sent": [], "edited": [], "synced": []}
 
     async def fake_send(_token, chat_id, text, **kwargs):

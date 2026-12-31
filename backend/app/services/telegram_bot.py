@@ -136,7 +136,7 @@ async def _dispatch_command(ctx: BotContext, command: str, args: str) -> None:
         if telegram_bot_command_rate_limit_service.consume(ctx.db, ctx.telegram_user_id):
             return
         if command == "/start":
-            await handle_start(ctx, payload=args.strip() or None)
+            await handle_start(ctx, payload=args.strip() or None, refresh_commands=True)
         elif command == "/help":
             await _dispatch_action(ctx, "help")
         else:
@@ -167,7 +167,9 @@ async def _dispatch_command(ctx: BotContext, command: str, args: str) -> None:
         await send_message(ctx.bot_token, ctx.chat_id, rate_error)
         return
 
-    if command == "/status":
+    if command in {"/requests", "/inbox"}:
+        await _dispatch_action(ctx, command[1:])
+    elif command == "/status":
         await _dispatch_action(ctx, "status")
     elif command == "/configs" or command == "/myconfigs":
         await _dispatch_action(ctx, "hub_configs")

@@ -129,29 +129,35 @@ def _plain_user():
 
 
 def test_admin_menu_lists_queue_and_modules(monkeypatch):
+    monkeypatch.setattr("app.services.user_messages.unread_total", lambda db: 2)
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
+    monkeypatch.setattr(hub, "_feature_on", lambda key: True)
     monkeypatch.setattr(hub, "_pending_count", lambda db: 3)
 
     state = asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="menu"))
 
     assert state["r"] == "admin"
     assert "pc" not in state
-    labels = [item[1] for item in state["m"]]
-    assert "Заявки" in labels
-    assert state["m"][2][3] == 3
-    assert "Статус" in labels and "Конфиги" in labels
+    assert state["m"][1][3] == 2
+    assert [item[2] for item in state["m"][:7]] == [
+        "v:requests", "a:inbox", "v:status", "a:configs", "v:nodes", "v:traffic", "a:settings"
+    ]
+    assert state["m"][0][3] == 3
 
 
-def test_guest_menu_hides_admin_actions(monkeypatch):
+@pytest.mark.parametrize(("status", "can_request"), [("none", True), ("pending", False), ("expired", True)])
+def test_guest_menu_hides_admin_actions(monkeypatch, status, can_request):
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: None)
     monkeypatch.setattr(hub, "_accept_requests", lambda db: True)
-    monkeypatch.setattr(hub, "_guest_status", lambda db, tid: "pending")
+    monkeypatch.setattr(hub, "_feature_on", lambda key: True)
+    monkeypatch.setattr(hub, "_guest_status", lambda db, tid: status)
 
     state = asyncio.run(hub.build_state(_FakeDb(), telegram_id="42", view="menu"))
 
     assert state["r"] == "guest"
     actions = {item[2] for item in state["m"]}
-    assert "a:request_access" in actions
+    assert ("a:request_access" in actions) == can_request
+    assert "v:status" in actions
     assert "a:settings" not in actions
 
 
@@ -184,6 +190,7 @@ def test_guest_cannot_decide_requests(monkeypatch):
 
 def test_admin_approves_from_queue_and_refreshes_view(monkeypatch):
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
+    monkeypatch.setattr(hub, "_feature_on", lambda key: True)
     monkeypatch.setattr(hub, "_decide", lambda *args, **kwargs: "ok")
     answered, edited = _wire(monkeypatch)
 
@@ -195,6 +202,7 @@ def test_admin_approves_from_queue_and_refreshes_view(monkeypatch):
 
 def test_admin_reject_reports_already_decided(monkeypatch):
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
+    monkeypatch.setattr(hub, "_feature_on", lambda key: True)
     monkeypatch.setattr(hub, "_decide", lambda *args, **kwargs: "decided")
     answered, edited = _wire(monkeypatch)
 
@@ -317,6 +325,8 @@ def test_nodes_view_marks_active_node(monkeypatch):
 # Всё, что виджет может показать сам. Новый пункт меню обязан быть видом (v:),
 # обновлением (r) или осознанно добавленным исключением из списка ниже.
 _MESSAGE_ACTIONS = {
+    "a:inbox",
+    "a:requests",
     "a:configs",  # полный список с фильтрами/пагинацией
     "a:nodes",  # полный список узлов
     "a:settings",  # формы настроек
@@ -341,6 +351,7 @@ def _all_items(monkeypatch, role: str) -> list[list[str]]:
 
 
 def test_every_widget_target_is_a_view_or_known_message_action(monkeypatch):
+    monkeypatch.setattr("app.services.user_messages.unread_total", lambda db: 2)
     for role in ("admin", "user", "guest"):
         for item in _all_items(monkeypatch, role):
             target = item[2]
@@ -492,6 +503,7 @@ def test_view_matrix_honors_feature_toggles(monkeypatch):
 
 
 def test_nodes_view_hidden_when_nodes_module_disabled(monkeypatch):
+    monkeypatch.setattr("app.services.user_messages.unread_total", lambda db: 2)
     monkeypatch.setattr(hub, "_feature_on", lambda key: key != "nodes")
     monkeypatch.setattr(hub, "_accept_requests", lambda db: True)
 
@@ -516,3 +528,66 @@ def test_expired_guest_request_is_reported_as_expired(monkeypatch):
 
     assert state["g"] == "expired"
     assert "expired" in access_request._STATUS_CAPTION
+
+
+@pytest.mark.parametrize("data", ["v:requests", "q:a:5", "q:r:5", "a:requests", "a:inbox"])
+def test_disabled_admin_modules_block_menu_refresh_and_old_buttons(monkeypatch, data):
+    db = _FakeDb()
+    monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
+    monkeypatch.setattr(hub, "_feature_on", lambda key: key not in {"user_provisioning", "user_messaging"})
+    decided = MagicMock()
+    monkeypatch.setattr(hub, "_decide", decided)
+    state = asyncio.run(hub.build_state(db, telegram_id="42", view="requests"))
+    assert state["v"] == "menu" and "q" not in state
+    assert not {"v:requests", "a:inbox"}.intersection(item[2] for item in state["m"])
+    answered, edited = _wire(monkeypatch)
+    asyncio.run(hub.handle_query(db, _row(), _query(data), bot_token="t"))
+    assert answered.await_args.kwargs["data"] == '{"e":"forbidden"}'
+    edited.assert_not_awaited()
+    decided.assert_not_called()
+
+
+def test_widget_inbox_is_admin_only(monkeypatch):
+    monkeypatch.setattr("app.services.user_messages.unread_total", lambda db: 2)
+    monkeypatch.setattr(hub, "_feature_on", lambda key: True)
+    monkeypatch.setattr(hub, "_accept_requests", lambda db: True)
+    for role in ("guest", "user", "admin"):
+        db = _FakeDb()
+        actions = {item[2] for item in hub._menu_items(db, role, 0)}
+        assert ("a:inbox" in actions) == (role == "admin")
+        assert ("inbox" in hub._allowed_actions(db, None, role)) == (role == "admin")
+
+
+def test_widget_full_queue_opens_page_zero_without_reopening_hub(monkeypatch):
+    monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
+    monkeypatch.setattr(hub, "_feature_on", lambda key: True)
+    ctx = object()
+    monkeypatch.setattr("app.services.telegram_bot._build_context", lambda *args, **kwargs: ctx)
+    dispatch = AsyncMock()
+    monkeypatch.setattr("app.services.telegram_bot_handlers.menu._dispatch_action", dispatch)
+    _wire(monkeypatch)
+    asyncio.run(hub.handle_query(_FakeDb(), _row(), _query("a:requests"), bot_token="t"))
+    dispatch.assert_awaited_once_with(ctx, "requests", argument=0)
+
+
+def test_guest_status_ignores_other_request_types_and_expired_pending():
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.models import UserAccessRequest
+    from app.services.user_access_requests import PENDING_REQUEST_TTL_DAYS
+
+    engine = create_engine("sqlite://")
+    UserAccessRequest.__table__.create(engine)
+    with Session(engine) as db:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        guest = UserAccessRequest(telegram_id="42", request_type="new_user", created_at=now)
+        db.add_all([guest, UserAccessRequest(telegram_id="42", request_type="extend_access", created_at=now)])
+        db.flush()
+        assert hub._guest_status(db, "42") == "pending"
+        guest.created_at = now - timedelta(days=PENDING_REQUEST_TTL_DAYS + 1)
+        db.flush()
+        assert hub._guest_status(db, "42") == "expired"
+        assert guest.status == "pending"

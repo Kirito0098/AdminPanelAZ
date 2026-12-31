@@ -182,6 +182,7 @@ async def send_access_request_card(
     bot_token: str,
     chat_id: str | int,
     request: UserAccessRequest,
+    reply_markup: dict | None = None,
 ) -> bool:
     """Отправить карточку заявки; False — вызывающий шлёт обычный текст."""
     if not bot_token or not widgets_enabled():
@@ -191,6 +192,7 @@ async def send_access_request_card(
         bot_token,
         chat_id,
         html=ACCESS_REQUEST_HTML,
+        reply_markup=reply_markup,
         caption=_caption_for(_status_of(request)),
         chat_data=chat_data,
     )

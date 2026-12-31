@@ -3,9 +3,13 @@ from __future__ import annotations
 from collections.abc import Callable
 
 ADMIN_ONLY_ACTIONS = frozenset(
-    {"settings", "nodes", "hub_nodes", "cidr", "warper", "awg2", "unlock"}
+    {"requests", "request_card", "inbox", "thread", "settings", "nodes", "hub_nodes", "cidr", "warper", "awg2", "unlock"}
 )
 ACTION_FEATURE = {
+    "requests": "user_provisioning",
+    "request_card": "user_provisioning",
+    "inbox": "user_messaging",
+    "thread": "user_messaging",
     "nodes": "nodes",
     "hub_nodes": "nodes",
     "cidr": "routing",

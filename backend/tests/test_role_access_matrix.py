@@ -252,34 +252,19 @@ def _features(monkeypatch, *, enabled: set[str] | None = None):
     )
 
 
-def test_admin_reply_layout_puts_admin_sections_first():
-    keyboard = menu.build_linked_reply_keyboard(is_admin=True)
-
-    assert _keyboard_rows(keyboard) == [
-        [i18n.BTN_MENU_HUB, i18n.BTN_MENU_CONFIGS],
-        [i18n.BTN_MENU_TRAFFIC, i18n.BTN_MENU_SETTINGS],
-    ]
+def _reply_actions(**kwargs):
+    rows = _keyboard_rows(menu.build_linked_reply_keyboard(**kwargs))
+    return {i18n.MENU_ACTIONS[label] for row in rows for label in row}
 
 
-def test_user_reply_layout_keeps_frequent_actions_on_screen(monkeypatch):
-    _features(monkeypatch)
-    keyboard = menu.build_linked_reply_keyboard(is_admin=False)
-
-    assert _keyboard_rows(keyboard) == [
-        [i18n.BTN_MENU_HUB, i18n.BTN_MENU_CONFIGS],
-        [i18n.BTN_MENU_TRAFFIC, i18n.BTN_MENU_HELP],
-    ]
-
-
-def test_user_reply_layout_without_unlock_codes(monkeypatch):
-    _features(monkeypatch, enabled={"routing"})
-    keyboard = menu.build_linked_reply_keyboard(is_admin=False)
-
-    # Редкие действия живут в hub-виджете, нижняя панель от них не зависит.
-    assert _keyboard_rows(keyboard) == [
-        [i18n.BTN_MENU_HUB, i18n.BTN_MENU_CONFIGS],
-        [i18n.BTN_MENU_TRAFFIC, i18n.BTN_MENU_HELP],
-    ]
+def test_reply_actions_follow_role_and_modules(monkeypatch):
+    _features(monkeypatch, enabled={"user_provisioning", "user_messaging", "nodes", "unlock_codes"})
+    assert _reply_actions(is_admin=True) == {"requests", "inbox", "hub_configs", "hub_nodes", "home", "settings"}
+    assert _reply_actions() == {"hub_configs", "status", "hub_traffic", "admin_chat", "home", "redeem_unlock"}
+    assert "chat_stop" in _reply_actions(in_chat=True)
+    _features(monkeypatch, enabled=set())
+    assert _reply_actions(is_admin=True) == {"hub_configs", "home", "settings"}
+    assert _reply_actions() == {"hub_configs", "status", "hub_traffic", "help", "home"}
 
 
 def test_panel_status_shows_user_summary(db, sent):

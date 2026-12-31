@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from html import escape
 
+from app.services import telegram_bot_i18n as i18n
 from app.services.telegram_api import send_message
+from app.services.telegram_bot_commands import refresh_start_commands
 from app.services.telegram_bot_handlers.base import BotContext, inline_button
 from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
 from app.services.telegram_bot_handlers.menu import build_more_inline_menu, build_reply_keyboard
 from app.services.telegram_bot_handlers.ui import role_label
-from app.services import telegram_bot_i18n as i18n
-from app.services.user_access_requests import _accept_requests
+from app.services.user_access_requests import _accept_requests, pending_guest_request
 
 
 def _start_role_display(role: str | None) -> str:
@@ -16,7 +17,20 @@ def _start_role_display(role: str | None) -> str:
     return i18n.START_ROLE_DISPLAY.get(value, f"🔑 {role_label(value)}")
 
 
-async def handle_start(ctx: BotContext, *, payload: str | None = None) -> None:
+async def handle_start(ctx: BotContext, *, payload: str | None = None, refresh_commands: bool = False) -> None:
+    await _show_start(ctx, payload)
+    # Navigation and /link also render this screen. Only a real /start refreshes commands.
+    if not refresh_commands or ctx.user is None or str(ctx.chat_id) != ctx.telegram_user_id:
+        return
+    user = ctx.user
+    if not user.is_active or user.provision_state == "pending_deletion" or user.telegram_id != ctx.telegram_user_id:
+        return
+    role = user.role
+    ctx.db.commit()
+    await refresh_start_commands(ctx.bot_token, ctx.telegram_user_id, role)
+
+
+async def _show_start(ctx: BotContext, payload: str | None) -> None:
     reset_user_flows(ctx.telegram_user_id)
     if payload == "chat":
         from app.services.telegram_bot_handlers.chat import handle_admin_chat
@@ -43,12 +57,12 @@ async def handle_start(ctx: BotContext, *, payload: str | None = None) -> None:
     ):
         return
     if ctx.user is None:
-        template = (
-            i18n.START_UNLINKED_WITH_REQUESTS
-            if _accept_requests(ctx.db)
-            else i18n.START_UNLINKED
-        )
-        text = template.format(title=i18n.START_TITLE)
+        request = pending_guest_request(ctx.db, ctx.telegram_user_id)
+        if request is not None:
+            text = i18n.GUEST_PENDING.format(number=request.id)
+        else:
+            template = i18n.START_UNLINKED_WITH_REQUESTS if _accept_requests(ctx.db) else i18n.START_UNLINKED
+            text = template.format(title=i18n.START_TITLE)
         await send_message(
             ctx.bot_token,
             ctx.chat_id,

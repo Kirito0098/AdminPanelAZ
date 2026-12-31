@@ -139,6 +139,7 @@ def test_fallback_hides_portal_when_client_portal_disabled(db, monkeypatch):
 
 
 def test_hub_menu_admin_has_portal_and_bound_help_has_no_link(monkeypatch):
+    monkeypatch.setattr("app.services.user_messages.unread_total", lambda db: 2)
     monkeypatch.setattr(hub, "_feature_on", lambda key: True)
     monkeypatch.setattr(hub, "_view_enabled", lambda view: True)
     admin = SimpleNamespace(role=UserRole.admin, username="admin", access_until=None)

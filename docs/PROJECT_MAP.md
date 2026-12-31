@@ -280,7 +280,7 @@
 - `services/node_sync/drift_notify.py` — переходы HA-дрейфа: уведомление о расхождении и приостановке авто-лечения, парное уведомление о восстановлении, состояние хранится в `AppSetting`
 
 ### Telegram
-- `telegram_bot.py` + `telegram_bot_handlers/` — команды бота
+- `telegram_bot.py` + `telegram_bot_handlers/` — команды бота, меню гостя, абонента и администратора, очереди заявок и обращений. Права кнопок задаёт `menu_matrix.py`, карточки формирует `telegram_widgets/hub.py`.
 - `telegram_webhook.py`, `telegram_config_send.py`
 - `telegram_widgets/` — интерактивные карточки: `common.py` (`push_state`/`apply_state` — единая правка chatData и caption, `last_state` пишется только после успеха, удаление строки при постоянной ошибке Telegram; `edit_widget_data` возвращает `WidgetEditResult` с признаком `permanent`), `hub.py`, `access_request.py`, `portal.py`
 - `tg_mini/` (router package) — API для Mini App

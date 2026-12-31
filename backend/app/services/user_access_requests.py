@@ -260,6 +260,22 @@ def release_cooldown(db: Session, telegram_id: str) -> int:
     return int(released or 0)
 
 
+def pending_requests(db: Session):
+    return db.query(UserAccessRequest).filter(
+        UserAccessRequest.status == "pending",
+        UserAccessRequest.created_at >= datetime.utcnow() - timedelta(days=PENDING_REQUEST_TTL_DAYS),
+    )
+
+
+def pending_guest_request(db: Session, telegram_id: str) -> UserAccessRequest | None:
+    return (
+        pending_requests(db)
+        .filter_by(telegram_id=str(telegram_id), request_type=REQUEST_TYPE_NEW_USER)
+        .order_by(UserAccessRequest.id.desc())
+        .first()
+    )
+
+
 def _accept_requests(db: Session) -> bool:
     return _get_setting(db, SETTING_ACCEPT_REQUESTS, "false").strip().lower() == "true"
 

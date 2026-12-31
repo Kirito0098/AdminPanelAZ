@@ -113,11 +113,39 @@ BTN_REDEEM_UNLOCK = "🎟 Продлить по ключу"
 REDEEM_USER_ONLY = "Продление по ключу доступно только абонентскому аккаунту."
 BTN_MENU_PORTAL = "Портал"
 
-MENU_KEYBOARD_PLACEHOLDER = "Раздел или «Ещё»…"
-MENU_KEYBOARD_PLACEHOLDER_USER = "Раздел или команда…"
-MENU_MORE_TITLE = "📋 <b>Дополнительно</b>\n\n<i>Остальные разделы — кнопками ниже.</i>"
+BTN_INBOX = "💬 Обращения"
+INBOX_TITLE = "Обращения"
+INBOX_EMPTY = "Пока нет обращений."
+INBOX_REPLY_HINT = "Чтобы ответить абоненту, ответьте на это сообщение."
+INBOX_MISSING = "Диалог больше недоступен."
+BTN_PREV = "← Назад"
+BTN_NEXT = "Далее →"
+BTN_REQUESTS = "📥 Заявки"
+BTN_MY_REQUEST = "⏳ Статус заявки"
+BTN_MY_CONFIGS = "📁 Мои конфиги"
+BTN_MY_ACCESS = "🔐 Мой доступ"
+BTN_SUPPORT = "💬 Поддержка"
+BTN_BIND = "🔗 Привязать аккаунт"
+BTN_RENEW_KEY = "🎟 Ввести ключ"
+REQUEST_QUEUE_TITLE = "📥 <b>Заявки на рассмотрении</b>"
+REQUEST_QUEUE_EMPTY = "Нет заявок на рассмотрении."
+REQUEST_GONE = "Заявка уже обработана или срок рассмотрения истёк."
+GUEST_PENDING = "⏳ <b>Заявка №{number} на рассмотрении</b>\nБот сообщит о решении здесь. Повторно подавать заявку не нужно."
+GUEST_NO_PENDING = "Сейчас у вас нет открытой заявки на доступ."
+MENU_KEYBOARD_PLACEHOLDER = "Управление панелью"
+MENU_KEYBOARD_PLACEHOLDER_USER = "Доступ и подключение"
+MENU_KEYBOARD_PLACEHOLDER_GUEST = "Начало работы"
+MENU_MORE_TITLE = "📋 <b>Все разделы</b>"
 
 MENU_ACTIONS: dict[str, str] = {
+    BTN_INBOX: "inbox",
+    BTN_REQUESTS: "requests",
+    BTN_MY_REQUEST: "my_request",
+    BTN_MY_CONFIGS: "hub_configs",
+    BTN_MY_ACCESS: "status",
+    BTN_SUPPORT: "admin_chat",
+    BTN_BIND: "link_code",
+    BTN_RENEW_KEY: "redeem_unlock",
     BTN_MENU_STATUS: "status",
     BTN_MENU_OVERVIEW: "status",
     BTN_MENU_CONFIGS: "hub_configs",
@@ -211,29 +239,39 @@ REQUEST_EXTEND_CUSTOM_TEXT = "Задайте срок доступа в веб-�
 
 BOT_COMMANDS_PUBLIC: tuple[tuple[str, str], ...] = (
     ("start", "Главное меню"),
-    ("link", "Привязка аккаунта"),
+    ("link", "Привязать аккаунт"),
     ("help", "Справка по командам"),
 )
 
 BOT_COMMANDS_USER: tuple[tuple[str, str], ...] = (
     ("start", "Главное меню"),
+    ("status", "Мой доступ и лимиты"),
     ("myconfigs", "Мои VPN-конфиги"),
     ("config", "Найти конфиг по имени"),
-    ("traffic", "Трафик: сводка и топ-5"),
-    ("portal", "Ссылка на клиентский портал"),
-    ("link", "Привязка аккаунта"),
+    ("traffic", "Мой трафик"),
+    ("portal", "Открыть клиентский портал"),
     ("admin", "Написать администратору"),
+    ("link", "Привязать аккаунт"),
     ("help", "Справка по командам"),
 )
 
-BOT_COMMANDS_ADMIN: tuple[tuple[str, str], ...] = BOT_COMMANDS_USER + (
-    ("status", "Статус панели (admin)"),
-    ("settings", "Настройки панели (admin)"),
-    ("nodes", "VPN-узлы (admin)"),
-    ("cidr", "Состояние списков CIDR (admin)"),
-    ("warper", "Статус AZ-WARP (admin)"),
-    ("awg2", "Статус AWG 2.0 (admin)"),
-    ("unlock", "Генерация ключа продления (admin)"),
+BOT_COMMANDS_ADMIN: tuple[tuple[str, str], ...] = (
+    ("start", "Главное меню"),
+    ("status", "Статус панели и узла"),
+    ("requests", "Заявки на доступ"),
+    ("inbox", "Обращения абонентов"),
+    ("configs", "Все VPN-конфиги"),
+    ("config", "Найти конфиг по имени"),
+    ("traffic", "Трафик по всем конфигам"),
+    ("nodes", "VPN-узлы"),
+    ("cidr", "Состояние списков CIDR"),
+    ("warper", "Статус AZ-WARP"),
+    ("awg2", "Статус AWG 2.0"),
+    ("unlock", "Создать ключ продления"),
+    ("portal", "Открыть клиентский портал"),
+    ("settings", "Настройки панели"),
+    ("link", "Привязать аккаунт"),
+    ("help", "Справка по командам"),
 )
 
 # --- /start ---
@@ -268,36 +306,11 @@ START_ROLE_DISPLAY = {
 
 # --- /help ---
 
-HELP_TITLE = "❓ <b>Справка</b>"
-HELP_SECTION_MAIN = "<b>📌 Основное</b>"
-HELP_LINES_MAIN = (
-    "• /start — главное меню",
-    "• Кнопки <b>Конфиги</b> и <b>Трафик</b> — внизу чата",
-    "• /help — эта справка",
-    "• /link &lt;код&gt; — привязка Telegram",
-)
-HELP_SECTION_CONFIGS = "<b>📁 Конфиги</b>"
-HELP_LINES_CONFIGS = (
-    "• Кнопка <b>Конфиги</b> — список и отправка файлов",
-    "• /myconfigs — ваши конфиги",
-    "• /config &lt;имя&gt; — карточка конфига",
-    "• @bot &lt;имя&gt; — inline-поиск конфига",
-    "• /traffic — сводка и топ-5 за 24 ч (admin: все конфиги)",
-)
-HELP_SECTION_ADMIN = "<b>⚙️ Администратор</b>"
-HELP_LINES_ADMIN = (
-    "• /status — статус панели и узла",
-    "• /settings — настройки панели",
-    "• /nodes — VPN-узлы",
-    "• /configs — все конфиги",
-    "• /portal — ссылка на клиентский портал",
-    "• /traffic — трафик по всем конфигам",
-)
-HELP_FOOTER = "<i>💡 Кнопки внизу чата — основной способ навигации.</i>"
-HELP_ADMIN_CIDR = "• /cidr — состояние списков CIDR"
-HELP_ADMIN_UNLOCK = "• /unlock — генерация ключа продления"
-HELP_ADMIN_WARPER = "• /warper — статус AZ-WARP"
-HELP_ADMIN_AWG2 = "• /awg2 — статус AWG 2.0"
+HELP_TITLE = "<b>Команды бота</b>"
+HELP_ARGUMENTS = {"link": " &lt;код&gt;", "config": " &lt;имя&gt;"}
+HELP_LINK_HINT = "Код привязки можно получить в разделе «Мой профиль» веб-панели."
+HELP_INLINE_HINT = "Для быстрого поиска введите @имя_бота и название конфига."
+HELP_FOOTER = "<i>Главное меню также открывается кнопками внизу чата.</i>"
 
 # --- /status ---
 

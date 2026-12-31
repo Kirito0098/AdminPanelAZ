@@ -8,14 +8,110 @@ from app.services import telegram_bot_i18n as i18n
 from app.services import user_messages as chat_service
 from app.services.feature_guards import get_feature_service
 from app.services.telegram_api import edit_message_reply_markup, send_message, send_message_result
-from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard
+from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard, is_admin
 from app.services.telegram_bot_handlers.menu import build_reply_keyboard
+from app.services.telegram_bot_handlers.ui import nav_footer_keyboard, role_label, send_or_edit
 from app.models import User, UserRole
 from app.services.user_message_notify import notify_admins_new_message
 
 
 def chat_available() -> bool:
     return get_feature_service().is_enabled("user_messaging")
+
+
+_INBOX_PAGE_SIZE = 6
+
+
+async def _inbox_allowed(ctx: BotContext) -> bool:
+    if str(ctx.chat_id) != str(ctx.telegram_user_id):
+        return False
+    if not is_admin(ctx.user):
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+        return False
+    if not chat_available():
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.CHAT_DISABLED)
+        return False
+    return True
+
+
+async def handle_inbox(ctx: BotContext, *, message_id: int | None = None, page: int = 0) -> None:
+    """Список диалогов. Просмотр очереди не меняет счётчики прочтения."""
+    if not await _inbox_allowed(ctx):
+        return
+    if not 0 <= page <= (2**63 - 1) // _INBOX_PAGE_SIZE:
+        page = 0
+    threads = chat_service.list_threads(ctx.db, offset=page * _INBOX_PAGE_SIZE, limit=_INBOX_PAGE_SIZE + 1)
+    if not threads and page:
+        page = 0
+        threads = chat_service.list_threads(ctx.db, limit=_INBOX_PAGE_SIZE + 1)
+    lines = [i18n.INBOX_TITLE]
+    rows = []
+    for item in threads[:_INBOX_PAGE_SIZE]:
+        name = item["username"]
+        count = item["unread_count"]
+        badge = f" · {count}" if count else ""
+        preview = " ".join(item["last_text"].split())
+        prefix = "↙" if item["last_direction"] == chat_service.DIRECTION_IN else "↗"
+        excerpt = preview[:80] + ("…" if len(preview) > 80 else "")
+        lines.append(f"<b>{escape(name)}</b>{badge} · {item['last_at']:%d.%m %H:%M} UTC\n{prefix} {escape(excerpt)}")
+        rows.append([inline_button(f"{name}{badge}", callback_data=f"nav:thread:{item['user_id']}")])
+    if not threads:
+        lines.append(i18n.INBOX_EMPTY)
+    pager = []
+    if page:
+        pager.append(inline_button(i18n.BTN_PREV, callback_data=f"nav:inbox:{page - 1}"))
+    if len(threads) > _INBOX_PAGE_SIZE:
+        pager.append(inline_button(i18n.BTN_NEXT, callback_data=f"nav:inbox:{page + 1}"))
+    if pager:
+        rows.append(pager)
+    markup = nav_footer_keyboard(refresh=f"nav:inbox:{page}", include_help=False, extra_rows=rows)
+    # Карточку ответа нельзя превращать в список с привязкой к старому получателю.
+    if message_id is not None and chat_service.find_card(ctx.db, admin_chat_id=str(ctx.chat_id), message_id=message_id):
+        message_id = None
+    text = "\n\n".join(lines)
+    if message_id is None:
+        await send_message(ctx.bot_token, ctx.chat_id, text, reply_markup=markup)
+    else:
+        await send_or_edit(ctx, text, markup=markup, message_id=message_id)
+
+
+async def handle_inbox_thread(ctx: BotContext, user_id: int) -> None:
+    """Каждый диалог получает отдельное сообщение для Telegram Reply."""
+    if not await _inbox_allowed(ctx):
+        return
+    target = ctx.db.get(User, user_id) if 0 < user_id < 2**63 else None
+    if target is None or target.role != UserRole.user or target.provision_state == "pending_deletion":
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.INBOX_MISSING)
+        return
+    messages = chat_service.list_messages(ctx.db, user_id=user_id, limit=5)
+    if not messages:
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.INBOX_MISSING)
+        return
+
+    # Оставляем место под подписи и эмодзи. Усечённый текст и вложения остаются непрочитанными.
+    budget = 1450
+    parts: list[str] = []
+    shown: list[int] = []
+    for message in reversed(messages):
+        if budget < 100:
+            break
+        incoming = message.direction == chat_service.DIRECTION_IN
+        sender = target.username if incoming else role_label("admin")
+        body = message.text[:budget]
+        if len(message.text) > budget:
+            body += "…"
+        elif incoming and not message.attachment_file_id:
+            shown.append(message.id)
+        parts.append(f"<b>{escape(sender)}</b> · {message.created_at:%d.%m %H:%M} UTC\n{escape(body)}")
+        budget -= len(body)
+    text = "\n\n".join([f"{i18n.INBOX_TITLE} · <b>{escape(target.username)}</b>", *reversed(parts), i18n.INBOX_REPLY_HINT])
+    sent = await send_message_result(ctx.bot_token, ctx.chat_id, text)
+    message_id = (sent or {}).get("message_id")
+    if type(message_id) is not int or message_id <= 0:
+        return
+    chat_service.record_card(ctx.db, admin_chat_id=str(ctx.chat_id), message_id=message_id, user_id=user_id)
+    if shown:
+        chat_service.mark_read(ctx.db, user_id=user_id, ids=shown)
 
 
 async def handle_admin_chat(ctx: BotContext) -> None:
@@ -27,8 +123,7 @@ async def handle_admin_chat(ctx: BotContext) -> None:
         await send_message(ctx.bot_token, ctx.chat_id, i18n.CHAT_NEED_LINK)
         return
     if ctx.user.role == UserRole.admin:
-        # Админ отвечает из панели; режим переписки ему не нужен.
-        await send_message(ctx.bot_token, ctx.chat_id, i18n.CHAT_ADMIN_HINT)
+        await handle_inbox(ctx)
         return
     chat_service.enter_chat_mode(ctx.db, ctx.user)
     sent = await send_message_result(
@@ -73,8 +168,9 @@ async def handle_admin_card_reply(ctx: BotContext, message: dict) -> bool:
     if card is None:
         return False
     target = ctx.db.get(User, card.user_id)
-    if target is None:
-        return False
+    if target is None or target.role != UserRole.user or target.provision_state == "pending_deletion":
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.INBOX_MISSING)
+        return True
     text = (message.get("text") or "").strip()
     if not text:
         return False

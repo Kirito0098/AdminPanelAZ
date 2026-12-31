@@ -115,7 +115,7 @@ def test_enter_marks_the_user_and_offers_a_stop_button(db, bot, messaging_enable
     assert "nav:chat_stop" in [button["callback_data"] for row in markup for button in row]
 
 
-def test_admin_gets_a_pointer_to_the_panel_instead_of_chat_mode(db, bot, messaging_enabled):
+def test_admin_opens_inbox_instead_of_entering_chat_mode(db, bot, messaging_enabled):
     admin = _user(1, "root", UserRole.admin, "1")
     db.add(admin)
     db.commit()
@@ -302,3 +302,73 @@ def test_admin_reply_to_a_non_card_is_ignored(db, bot, messaging_enabled):
     assert handled is False
     assert bot["sent"] == []
     assert db.query(UserMessage).count() == 0
+
+
+@pytest.mark.parametrize("role, enabled", [(None, True), (UserRole.user, True), (UserRole.admin, False)])
+def test_inbox_rechecks_permissions_before_disclosing_messages(db, bot, messaging_enabled, role, enabled):
+    viewer = _user(1, "viewer", role, "1") if role else None
+    target = _user(2, "subscriber")
+    db.add(target)
+    if viewer:
+        db.add(viewer)
+    db.commit()
+    chat_service.record_inbound(db, user=target, text="private-body", telegram_message_id=42)
+    messaging_enabled["enabled"] = enabled
+    ctx = _ctx(db, viewer)
+
+    asyncio.run(chat.handle_inbox(ctx))
+    asyncio.run(chat.handle_inbox_thread(ctx, target.id))
+
+    assert all("private-body" not in text for text in _texts(bot))
+    assert db.query(UserMessageCard).count() == 0
+    assert chat_service.unread_total(db) == 1
+
+
+def test_inbox_read_receipts_and_reply_are_scoped_to_the_delivered_card(db, bot, messaging_enabled, monkeypatch):
+    admin = _user(1, "admin", UserRole.admin, "1")
+    first = _user(2, "first")
+    second = _user(3, "second")
+    db.add_all([admin, first, second])
+    db.commit()
+    chat_service.record_inbound(db, user=first, text="<private>", telegram_message_id=1)
+    chat_service.record_inbound(db, user=second, text="other", telegram_message_id=2)
+    ctx = _ctx(db, admin)
+    asyncio.run(chat.handle_inbox(ctx))
+    assert chat_service.unread_total(db) == 2
+
+    async def failed(*args, **kwargs):
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat, "send_message_result", failed)
+        asyncio.run(chat.handle_inbox_thread(ctx, first.id))
+    assert chat_service.unread_total(db) == 2
+    assert db.query(UserMessageCard).count() == 0
+
+    asyncio.run(chat.handle_inbox_thread(ctx, first.id))
+    assert "&lt;private&gt;" in _texts(bot)[-1]
+    assert "other" not in _texts(bot)[-1]
+    assert chat_service.unread_for_user(db, user_id=first.id) == 0
+    assert chat_service.unread_for_user(db, user_id=second.id) == 1
+    assert chat_service.find_card(db, admin_chat_id="1", message_id=55).user_id == first.id
+    assert chat_service.find_card(db, admin_chat_id="2", message_id=55) is None
+
+
+def test_inbox_pages_do_not_drop_or_repeat_threads(db, bot, messaging_enabled):
+    admin = _user(1, "admin", UserRole.admin, "1")
+    db.add(admin)
+    ids = set(range(2, chat._INBOX_PAGE_SIZE + 3))
+    for user_id in sorted(ids):
+        target = _user(user_id, f"subscriber-{user_id}")
+        db.add(target)
+        db.flush()
+        chat_service.record_inbound(db, user=target, text="hello", telegram_message_id=user_id)
+
+    seen = []
+    for page in (0, 1):
+        asyncio.run(chat.handle_inbox(_ctx(db, admin), page=page))
+        buttons = bot["sent"][-1][1]["reply_markup"]["inline_keyboard"]
+        callbacks = [button["callback_data"] for row in buttons for button in row]
+        assert f"nav:inbox:{1 - page}" in callbacks
+        seen.extend(int(value.split(":")[-1]) for value in callbacks if value.startswith("nav:thread:"))
+    assert seen == sorted(ids, reverse=True)

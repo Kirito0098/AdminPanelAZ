@@ -86,6 +86,7 @@ def test_admin_chat_reply_confirmation_escapes_the_username(db, monkeypatch):
 
 
 def test_approval_card_escapes_the_admin_username(db, monkeypatch):
+    monkeypatch.setattr("app.services.telegram_bot_handlers.menu._feature_on", lambda key: key == "user_provisioning")
     admin = User(id=1, username="a<b", password_hash="x", role=UserRole.admin, telegram_id="1")
     request = UserAccessRequest(
         request_type="add_config",

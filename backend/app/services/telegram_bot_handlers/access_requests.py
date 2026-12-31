@@ -24,9 +24,15 @@ from app.services.telegram_bot_handlers.base import (
     panel_root_url,
 )
 from app.services import telegram_bot_i18n as i18n
+from app.services.telegram_bot_handlers.ui import send_or_edit
 
 logger = logging.getLogger(__name__)
 from app.services.user_access_requests import (
+    REQUEST_TYPE_LABELS,
+    _admin_request_keyboard,
+    _admin_request_text,
+    pending_guest_request,
+    pending_requests,
     AlreadyDecided,
     AlreadyHasAccess,
     AlreadyPending,
@@ -135,21 +141,79 @@ async def _submit_and_reply(
     return request
 
 
+async def handle_requests(ctx: BotContext, *, page: int, message_id: int | None) -> None:
+    if not is_admin(ctx.user) or str(ctx.chat_id) != str(ctx.telegram_user_id):
+        return
+    size = 5
+    queue = pending_requests(ctx.db).order_by(UserAccessRequest.id)
+    items = queue.offset(page * size).limit(size + 1).all()
+    if not items and page:
+        page = 0
+        items = queue.limit(size + 1).all()
+    rows = []
+    for item in items[:size]:
+        name = item.telegram_name or item.telegram_username or item.telegram_id
+        kind = REQUEST_TYPE_LABELS.get(item.request_type, item.request_type)
+        label = f"№{item.id} · {kind} · {name[:25]}"
+        rows.append([inline_button(label, callback_data=f"nav:request_card:{item.id}")])
+    pager = []
+    if page:
+        pager.append(inline_button(i18n.BTN_PREV, callback_data=f"nav:requests:{page - 1}"))
+    if len(items) > size:
+        pager.append(inline_button(i18n.BTN_NEXT, callback_data=f"nav:requests:{page + 1}"))
+    if pager:
+        rows.append(pager)
+    rows.append([inline_button(i18n.BTN_MENU_HOME, callback_data="nav:home"),
+                 inline_button(i18n.BTN_REFRESH, callback_data=f"nav:requests:{page}")])
+    title = i18n.REQUEST_QUEUE_TITLE if items else i18n.REQUEST_QUEUE_EMPTY
+    await send_or_edit(ctx, title, markup=inline_keyboard(rows), message_id=message_id)
+
+
+async def handle_request_card(ctx: BotContext, request_id: int, *, message_id: int | None) -> None:
+    if not is_admin(ctx.user) or str(ctx.chat_id) != str(ctx.telegram_user_id):
+        return
+    item = pending_requests(ctx.db).filter_by(id=request_id).first()
+    rows = []
+    text = i18n.REQUEST_GONE
+    if item is not None:
+        text = _admin_request_text(ctx.db, item)
+        markup = _admin_request_keyboard(ctx.db, item)
+        if markup:
+            rows.extend(markup["inline_keyboard"])
+    rows.append([inline_button(i18n.BTN_REQUESTS, callback_data="nav:requests:0")])
+    await send_or_edit(ctx, text, markup=inline_keyboard(rows), message_id=message_id)
+
+
+async def handle_my_request(ctx: BotContext) -> None:
+    from app.services.telegram_bot_handlers.menu import build_reply_keyboard
+
+    item = pending_guest_request(ctx.db, ctx.telegram_user_id)
+    text = i18n.GUEST_PENDING.format(number=item.id) if item else i18n.GUEST_NO_PENDING
+    await send_message(ctx.bot_token, ctx.chat_id, text, reply_markup=build_reply_keyboard(ctx))
+
+
 async def handle_request_access(ctx: BotContext) -> None:
     """«Запросить доступ» — новая заявка new_user (только если приём включён)."""
+    from app.services.telegram_bot_handlers.menu import build_reply_keyboard
+
+    if ctx.user is None and pending_guest_request(ctx.db, ctx.telegram_user_id):
+        await handle_my_request(ctx)
+        return
     request = await _submit_and_reply(ctx, request_type="new_user")
     if request is None:
         return
     from app.services.telegram_widgets import send_access_request_card
 
+    keyboard = build_reply_keyboard(ctx)
     if await send_access_request_card(
         ctx.db,
         bot_token=ctx.bot_token,
         chat_id=ctx.chat_id,
         request=request,
+        reply_markup=keyboard,
     ):
         return
-    await send_message(ctx.bot_token, ctx.chat_id, i18n.REQUEST_SUBMITTED)
+    await send_message(ctx.bot_token, ctx.chat_id, i18n.REQUEST_SUBMITTED, reply_markup=keyboard)
 
 
 async def handle_request_more_config(ctx: BotContext) -> None:
@@ -285,14 +349,20 @@ async def handle_admin_request_callback(
     if not is_admin(ctx.user):
         await _reply(ctx, i18n.ADMIN_NO_RIGHTS)
         return True
+    from app.services.feature_guards import module_disabled_message
+    from app.services.telegram_bot_handlers.menu import _action_visible
+
     parts = data.split(":")
-    if len(parts) != 3 or not parts[2].isdigit():
+    if len(parts) != 3 or not parts[2].isascii() or not parts[2].isdecimal() or len(parts[2]) > 18:
+        return True
+    if not _action_visible(ctx, "requests"):
+        await _reply(ctx, module_disabled_message("user_provisioning"))
         return True
     action, request_id = parts[1], int(parts[2])
     db: Session = ctx.db
     admin: User = ctx.user
-    request = db.get(UserAccessRequest, request_id)
-    if request is None or request.status != "pending":
+    request = pending_requests(db).filter_by(id=request_id).first()
+    if request is None:
         if message_id is not None:
             await edit_message_reply_markup(
                 ctx.bot_token, ctx.chat_id, message_id, reply_markup={"inline_keyboard": []}
