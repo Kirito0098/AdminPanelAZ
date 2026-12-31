@@ -17,10 +17,44 @@ function notice(msg){let el=document.getElementById('demoNotice')||document.crea
 const schema=(method,p)=>defaults[method+' '+p]??defaults[method+' '+p.replace(/\/\d+(?=\/|$)/g,'/~')]
 // Local-only examples. The permission is global and files follow the active node.
 let relayApps={}
+const appDefaults={
+  "openvpn": {
+    "windows": "https://openvpn.net/client/",
+    "mac": "https://openvpn.net/client/",
+    "linux": "https://openvpn.net/community-downloads/",
+    "android": "https://play.google.com/store/apps/details?id=net.openvpn.openvpn",
+    "ios": "https://apps.apple.com/app/openvpn-connect/id590379981"
+  },
+  "wireguard": {
+    "windows": "https://www.wireguard.com/install/",
+    "mac": "https://apps.apple.com/app/wireguard/id1451685025",
+    "linux": "https://www.wireguard.com/install/",
+    "android": "https://play.google.com/store/apps/details?id=com.wireguard.android",
+    "ios": "https://apps.apple.com/app/wireguard/id1441195209"
+  },
+  "amneziawg": {
+    "windows": "https://github.com/amnezia-vpn/amneziawg-windows-client/releases",
+    "mac": "https://amnezia.org/en/downloads",
+    "linux": "https://amnezia.org/en/downloads",
+    "android": "https://amnezia.org/en/downloads",
+    "ios": "https://apps.apple.com/app/amneziawg/id6478942365"
+  },
+  "amneziawg2": {
+    "windows": "https://github.com/amnezia-vpn/amneziawg-windows-client/releases",
+    "mac": "https://amnezia.org/en/downloads",
+    "linux": "https://amnezia.org/en/downloads",
+    "android": "https://amnezia.org/en/downloads",
+    "ios": "https://apps.apple.com/app/amneziawg/id6478942365"
+  }
+}
+function portalAppLinks(){
+ return Object.fromEntries(Object.entries(appDefaults).map(([protocol,links])=>
+  [protocol,{...links,...relayApps[protocol]}]))
+}
 function api(p,m,b,q){
 if(p==='/portal/app-links'){
  if(m==='PUT')relayApps=b.links||{}
- return {links:relayApps,defaults:{},warnings:[]}
+ return {links:relayApps,defaults:appDefaults,warnings:[]}
 }
 if(p==='/routing/results'||p.startsWith('/routing/results/')){
  const files=['keenetic_wg','mikrotik_wg','tplink_ovpn'].map(key=>({key,filename:key+'-demo-'+node.id+'.txt',exists:true,line_count:3}))

@@ -3,23 +3,25 @@ import {Link} from 'react-router-dom'
 import {BookOpen,ChevronDown,ChevronRight,Search,Star,ShieldCheck,Server,SlidersHorizontal,Activity,X,ArrowLeft,Info,Layers} from 'lucide-react'
 import {Dialog,DialogContent,DialogTitle,DialogDescription} from '@/components/ui/dialog'
 import {useNode} from '@/context/NodeContext'
+import {useFeatureModules} from '@/context/FeatureModulesContext'
 import {useAuth} from '@/context/AuthContext'
 
 import {useLocation} from 'react-router-dom'
 import {LifeBuoy,HardDrive,Power,RefreshCw,Database,Settings2,Bell,Globe,FolderDown} from 'lucide-react'
 const targets={protection:'security',activity:'security',integrations:'security',secrets:'security',storage:'maintenance',services:'maintenance',reboot:'maintenance',nodeBackup:'backup',apps:'config_delivery',public:'config_delivery',routes:'config_delivery'}
-const aliases={panel_notify:'monitoring',panel_ops:'updates',config_delivery:'public'}
+const aliases={panel_notify:'monitoring',panel_ops:'updates',config_delivery:'apps'}
 export const readPart=(section,search)=>{
  const part=new URLSearchParams(search).get('part')
  return Object.hasOwn(targets,part)&&targets[part]===section?part:section
 }
 const url=id=>'/settings/'+(targets[id]?targets[id]+'?part='+id:id)
-const available=(groups,id)=>groups.flatMap(g=>g.items).find(x=>x.id===(targets[id]||id))
+const available=(groups,id)=>groups.flatMap(g=>g.items).find(x=>x.id===(targets[id]||id)&&!(x.appsOnly&&['routes','public'].includes(id)))
 const normalize=s=>s.toLowerCase().replaceAll('ё','е').trim()
 const specs=[
  ['Панель','Аккаунт и доступ',ShieldCheck,[
  ['personal','Мой профиль','Тема, часовой пояс, вход и личные сводки','2fa totp passkey пароль telegram noc'],
  ['users','Пользователи','Учётные записи, роли и права','администраторы логин'],
+ ['apps','Выдача VPN-профилей','Приложения портала и ссылки для абонентов','ссылки на приложения vpn openvpn wireguard awg выдача профилей vpn-профили',Layers],
  ['security','Безопасность','Доступ по IP, сессии и блокировки','защита входа бан аудит webhook ротация секретов'],
  ['vpn_network','Домен и HTTPS','Сертификат, DuckDNS и Cloudflare','ssl tls nginx адрес сайта'],
  ['modules','Функции панели','Модули и сценарии нагрузки','разделы отключить функции']]],
@@ -30,12 +32,18 @@ const specs=[
  ['updates','Обслуживание','Обновление, перезапуск и пересборка','версия релиз сборка интерфейс github',Settings2],
  ['tests','Диагностика','Проверка работы и настройка сервера','тесты runbook nginx']]],
  ['Узел','VPN',Server,[
+ ['routes','Файлы маршрутов','Скачать файлы для роутеров','скачать keenetic mikrotik tp-link',FolderDown],
  ['maintenance','Обслуживание VPN','Полное обновление и профили клиентов','пересоздать openvpn',RefreshCw],
  ['services','Службы','Перезапуск службы VPN','openvpn wireguard awg',Activity]]],
  ['Узел','Данные и сервер',HardDrive,[
  ['nodeBackup','Резервные копии','Данные узла и архив AntiZapret','бэкап бекап backup awg маршруты',HardDrive],
  ['reboot','Управление сервером','Перезагрузка ОС и отложенные операции','отмена reboot',Power]]]
 ]
+function useDeliveryGroups(groups){
+ const {isEnabled}=useFeatureModules()
+ return isEnabled('openvpn')?groups:groups.map(g=>({...g,items:g.items.map(item=>
+  item.id==='config_delivery'?{...item,appsOnly:true}:item)}))
+}
 function organize(groups,term,area){
  const rows=specs.map(([scope,label,Icon,entries])=>{
  const items=entries.map(([key,title,description,keywords,icon])=>{
@@ -53,8 +61,8 @@ function organize(groups,term,area){
  return {scope,label:area==='both'?scope+' · '+label:label,Icon,items}
  }).filter(g=>area==='both'||g.scope===(area==='node'?'Узел':'Панель'))
  if(term.trim()||area==='both'){
- const extras=[['activity','Сессии и блокировки','Входы, устройства и заблокированные адреса',ShieldCheck],['protection','Защита от сканирования','Лимиты и сроки блокировки',ShieldCheck],['integrations','Интеграции','Вебхук, Syslog и журнал аудита',Globe],['secrets','Замена секретов','Ротация ключей и токена',Settings2],['routes','Файлы маршрутов','Скачать для роутера',FolderDown],['public','Публичное скачивание','Разрешение на скачивание маршрутов без входа',Globe],['apps','Приложения портала','Ссылки на приложения VPN',Layers],['support','Поддержка проекта','Обратная связь и GitHub',LifeBuoy]]
- rows.push({label:'Связанные разделы',Icon:BookOpen,items:extras.filter(([id])=>available(groups,id)).map(([id,label,description,icon])=>({id,label,description,icon}))})
+ const extras=[['activity','Сессии и блокировки','Входы, устройства и заблокированные адреса',ShieldCheck],['protection','Защита от сканирования','Лимиты и сроки блокировки',ShieldCheck],['integrations','Интеграции','Вебхук, Syslog и журнал аудита',Globe],['secrets','Замена секретов','Ротация ключей и токена',Settings2],['public','Публичное скачивание','Разрешение на скачивание маршрутов без входа',Globe],['support','Поддержка проекта','Обратная связь и GitHub',LifeBuoy]]
+ rows.push({label:'Связанные разделы',Icon:BookOpen,items:extras.filter(([id])=>available(groups,id)).map(([id,label,description,icon])=>({id,label,description,icon,keywords:id==='support'?'справка помощь донат cloudtips telegram fider автор ошибка идея':''}))})
  }
  const words=normalize(term).split(/\s+/)
  return rows.map(g=>({...g,items:g.items.filter(x=>words.every(w=>normalize([g.label,x.label,x.description,x.keywords].join(' ')).includes(w)))})).filter(g=>g.items.length)
@@ -89,7 +97,8 @@ function Empty({clear}){
 function Documentation({href}){
  return href?<a className="sh-doc" href={href} target="_blank" rel="noreferrer"><BookOpen size={15}/>Инструкция</a>:null
 }
-function SettingsPicker({groups,close,current}){
+function SettingsPicker({groups:rawGroups,close,current}){
+ const groups=useDeliveryGroups(rawGroups)
  const [term,set]=useState(''),root=useRef(null)
  const view=organize(groups,term,"both")
  return <Dialog open onOpenChange={v=>{if(!v)close()}}><DialogContent className="sh-picker">
@@ -100,34 +109,37 @@ function SettingsPicker({groups,close,current}){
  {!view.length&&<Empty clear={()=>set('')}/>}</nav>
  </DialogContent></Dialog>
 }
-export function SettingsTitle({groups,section,part,meta,scoped}){
+export function SettingsTitle({groups:rawGroups,section,part,meta,scoped}){
+ const groups=useDeliveryGroups(rawGroups)
  const [open,show]=useState(false)
  const {activeNode,activeNodeHa:ha}=useNode()
  const {user:account}=useAuth()
- const node=['maintenance','services','nodeBackup','reboot'].includes(part)
+ const node=['routes','config_delivery','maintenance','services','nodeBackup','reboot'].includes(part)
  const view=organize(groups,'','both')
- const group=view.find(g=>g.items.some(x=>x.id===part||x.id===aliases[part]))
- const item=group?.items.find(x=>x.id===part||x.id===aliases[part])
+ const selected=part==='config_delivery'?'routes':part
+ const item=view.flatMap(g=>g.items).find(x=>x.id===selected||x.id===aliases[selected])
  const tabs=[
  [['monitoring','Пороги и правила'],['panel_notify','Получатели в панели']],
  [['updates','Обновление'],['panel_ops','Перезапуск и пересборка']],
  [['security','Доступ по IP'],['protection','Защита'],['activity','Сессии и блокировки'],['integrations','Интеграции'],['secrets','Секреты']],
+ [['routes','Файлы маршрутов'],['apps','Приложения портала']],
  [['backup','Копии панели'],['nodeBackup','Данные узла']],
  [['maintenance','Обслуживание VPN'],['services','Службы'],['reboot','Управление сервером']]
- ].find(entries=>entries.some(([id])=>id===(part==='public'?'security':part)))?.filter(([id])=>available(groups,id))||[]
- const desc={tests:'Проверка работы панели и настройки её сервера.',storage:'Сроки хранения действуют на всю панель.',services:'Перезапуск затронет подключения к выбранному узлу.',reboot:'Выберите один VPN-сервер. Перезагрузка затронет только его.',maintenance:'Операции выполняются на активном VPN-узле.',nodeBackup:'Архив панели обязателен. Выберите, какие данные узла добавить.',backup:'Архивы панели, восстановление и общее расписание.',public:'Разрешение действует на всю панель. При скачивании файл берётся с активного VPN-узла.',routes:'Источник файла зависит от активного VPN-узла.',apps:'Ссылки на приложения общие для портала.'}
+ ].find(entries=>entries.some(([id])=>id===(part==='config_delivery'?'routes':part==='public'?'security':part)))?.filter(([id])=>available(groups,id))||[]
+ const desc={support:'Помощь с панелью, обратная связь и участие в проекте.',tests:'Проверка работы панели и настройки её сервера.',storage:'Сроки хранения действуют на всю панель.',services:'Перезапуск затронет подключения к выбранному узлу.',reboot:'Выберите один VPN-сервер. Перезагрузка затронет только его.',maintenance:'Операции выполняются на активном VPN-узле.',nodeBackup:'Архив панели обязателен. Выберите, какие данные узла добавить.',backup:'Архивы панели, восстановление и общее расписание.',public:'Разрешение действует на всю панель. При скачивании файл берётся с активного VPN-узла.',routes:'Источник файла зависит от активного VPN-узла.',apps:'Ссылки на приложения общие для портала.'}
  const save={updates:'После подтверждения панель создаст копию, установит версию и перезапустит службу. Узлы VPN обновляются отдельно.',panel_ops:'Запускайте одну операцию за раз. Обе команды перезапускают только панель, версия кода сохраняется.',backup:'Архивы и точки отката существуют до перезагрузки демо. Расписание применяется после сохранения.',nodeBackup:'Полная копия AntiZapret относится к выбранному VPN-узлу. Файлы на сервере не создаются.',storage:'Расписание и сроки применяются после сохранения. При ручной очистке можно выбрать отдельный период. Все операции имитируются в демо.',services:'Служба перезапустится после подтверждения.',reboot:'После подтверждения перезагрузку можно отменить до запуска.',maintenance:'Операции запускаются после подтверждения.',public:'Изменение применяется сразу.',apps:'Изменения применяются по кнопке сохранения.',routes:'Скачивание не меняет настройки.',tests:'Проверка запускается сразу. Изменения сервера применяются отдельной кнопкой.'}
  return <header className="sh-title">
- <div className="sh-crumb"><Link to={node?'/settings?scope=node':'/settings'}><ArrowLeft size={15}/>Все настройки</Link><ChevronRight size={13}/><button aria-haspopup="dialog" title="Перейти в другой раздел" onClick={()=>show(true)}>{node?'Узел':'Панель'}<ChevronDown size={14}/></button></div>
- <div className="sh-top"><h1>{section==='users'?'Пользователи панели':section==='security'?'Безопасность':part==='public'&&available(groups,'security')?'Безопасность':item?.label||meta.title}</h1>{scoped&&<NodeLabel node={activeNode} ha={ha}/>}<Documentation href={meta.docsHref}/></div>
- {section==="personal"?<p>{account?.username} · {account?.role==="admin"?"Администратор":"Пользователь"}</p>:section!=='users'&&section!=='security'&&part!=='public'&&<p>{['monitoring','panel_notify'].includes(section)?'Правила, каналы доставки и история оповещений':desc[part]||meta.description}</p>}
- {section!=="personal"&&section!=="users"&&section!=="security"&&part!=="public"&&<details key={part}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{save[part]||meta.saveModeHint}</p>{!save[part]&&meta.hint&&<p>{meta.hint}</p>}</details>}
- {!['monitoring','panel_notify'].includes(section)&&tabs.length>1&&<nav className={section==="security"||part==="public"?"sh-sub sc-nav":"sh-sub"}>{tabs.map(([id,label])=><Link key={id} to={url(id)} aria-current={(part==='public'?'security':part)===id?'page':undefined}>{label}</Link>)}</nav>}
- {open&&<SettingsPicker groups={groups} current={part} close={()=>show(false)}/>}
+ <div className="sh-crumb"><Link to={node?'/settings?scope=node':'/settings'}><ArrowLeft size={15}/>Все настройки</Link><ChevronRight size={13}/><button aria-haspopup="dialog" title="Перейти в другой раздел" onClick={()=>show(true)}>{section==='support'?'Справка':node?'Узел':'Панель'}<ChevronDown size={14}/></button></div>
+ <div className="sh-top"><h1>{section==='users'?'Пользователи панели':section==='security'?'Безопасность':part==='public'&&available(groups,'security')?'Безопасность':['maintenance','services','reboot'].includes(part)?'Обслуживание VPN':section==='config_delivery'?'Выдача VPN-профилей':item?.label||meta.title}</h1>{scoped&&<NodeLabel node={activeNode} ha={ha}/>}<Documentation href={meta.docsHref}/></div>
+ {section==="personal"?<p>{account?.username} · {account?.role==="admin"?"Администратор":"Пользователь"}</p>:!['maintenance','services','reboot'].includes(part)&&section!=='config_delivery'&&section!=='users'&&section!=='security'&&part!=='public'&&<p>{['monitoring','panel_notify'].includes(section)?'Правила, каналы доставки и история оповещений':desc[part]||meta.description}</p>}
+ {section!=="config_delivery"&&!["maintenance","services","reboot"].includes(part)&&section!=="support"&&section!=="personal"&&section!=="users"&&section!=="security"&&part!=="public"&&<details key={part}><summary><Info size={14}/>Как применяются изменения<ChevronDown size={14}/></summary><p>{save[part]||meta.saveModeHint}</p>{!save[part]&&meta.hint&&<p>{meta.hint}</p>}</details>}
+ {!['monitoring','panel_notify'].includes(section)&&tabs.length>1&&<nav className={section==="security"||part==="public"?"sh-sub sc-nav":"sh-sub"}>{tabs.map(([id,label])=><Link key={id} to={url(id)} aria-current={(part==='config_delivery'?'routes':part==='public'?'security':part)===id?'page':undefined}>{label}</Link>)}</nav>}
+ {open&&<SettingsPicker groups={groups} current={selected} close={()=>show(false)}/>}
  </header>
 }
 
-export function SettingsDesk({groups,docs,admin,term,set}){
+export function SettingsDesk({groups:rawGroups,docs,admin,term,set}){
+ const groups=useDeliveryGroups(rawGroups)
  const {user}=useAuth()
  const key='relay:settings:pins:v1:'+user?.id
  const [pins,change]=useState(()=>{try{const data=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(data)?data:[]}catch{return []}})

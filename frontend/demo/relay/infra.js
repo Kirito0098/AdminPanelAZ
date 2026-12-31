@@ -428,7 +428,7 @@ function infrastructure(p,m,b,q,s,c){
   const x=all().find(x=>sub==='clients-'+x.client_name||sub==='users-'+x.owner_id)??c[0]
   if(!x)return fault('Нет профилей',404)
   const closed=blocked(x);const status={status:closed?'blocked':'active',status_label:closed?'Заблокирован':'Активен',expires_at:x.cert_expires_at,expires_label:new Date(x.cert_expires_at).toLocaleDateString('ru-RU'),traffic_used_bytes:x.used,traffic_limit_bytes:x.limit,traffic_label:human(x.used)+(x.limit?' / '+human(x.limit):'')}
-  return {kind:'client',status,brand_title:'Relay · Демо',node_id:x.node_id,client_name:x.client_name,protocols:[x.vpn_type],unlock_codes_enabled:false,files:x.profile_files.map(f=>({...f,file_id:f.filename,vpn_type:x.vpn_type,label:f.variant,download_url:'/api/configs/'+x.id+'/download'}))}
+  return {kind:'client',status,app_links:portalAppLinks(),brand_title:'Relay · Демо',node_id:x.node_id,client_name:x.client_name,protocols:[x.vpn_type],unlock_codes_enabled:false,files:x.profile_files.map(f=>({...f,file_id:f.filename,vpn_type:x.vpn_type,label:f.variant,download_url:'/api/configs/'+x.id+'/download'}))}
  }
  if(p.endsWith('link-code'))return {code:'DEMO-'+(++counter),expires_in_seconds:300}
  if(p==='/stream-ticket')return {ticket:'demo',expires_in_seconds:60}

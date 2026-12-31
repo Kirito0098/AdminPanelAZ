@@ -38,14 +38,21 @@ function mountGuide(){
  }
  modal.querySelector('nav').before(az)
  const search=modal.querySelector('input'),nav=modal.querySelector('nav')
+ const shortcuts=[
+ ['Службы VPN','settings/maintenance?part=services','перезапуск службы openvpn wireguard'],
+ ['Управление сервером','settings/maintenance?part=reboot','перезагрузка ос reboot'],
+ ['Приложения портала','settings/config_delivery?part=apps','ссылки скачать приложение wireguard amneziawg'],
+ ['Файлы маршрутов','settings/config_delivery?part=routes','роутер keenetic mikrotik tp-link'],
+ ]
  const filter=()=>{
   nav.replaceChildren()
   const query=search.value.trim().toLowerCase()
-  pages.forEach(([name,path,aliases=''],i)=>{
+  const results=query?pages.concat(shortcuts):pages
+  results.forEach(([name,path,aliases=''],i)=>{
    if(!(name+' '+aliases).toLowerCase().includes(query))return
    const a=document.createElement('a')
    a.href='#/'+path;a.textContent=name
-   const meta=document.createElement('small');meta.textContent=String(i+1).padStart(2,'0')
+   const meta=document.createElement('small');meta.textContent=i>=pages.length?'↳':String(i+1).padStart(2,'0')
    a.prepend(meta);a.onclick=()=>modal.close()
    nav.appendChild(a)
   })

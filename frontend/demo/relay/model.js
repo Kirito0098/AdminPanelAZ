@@ -345,7 +345,7 @@ function operate(p,m,b,q,s,c){
   return {...s,node_id:target.id,node_name:target.name,gaps,points,period:q.get('period')||'24h',scope:q.get('scope')||'node',sample_count:points.length}
  }
  if(p==='/monitoring/panel-resource-current')return {...s,timestamp:clock(),host_hostname:nodes[0].name,host_uptime:'12 д. 4 ч.',host_cpu_percent:23,host_memory_percent:45,host_memory_total_mb:8192,host_memory_used_mb:3686,host_disk_percent:32,backend_cpu_percent:6,backend_rss_mb:184,nginx_memory_mb:72,watchdog_memory_mb:25,backend_memory_mb:265,total_panel_memory_mb:362,backend_workers:2}
- if(p==='/server-monitor/metrics')return {...s,...watchLoad(node),memory_used:watchLoad(node).memory_percent*.08*GiB,memory_total:8*GiB,disk_percent:32,hostname:node.name,load_average:{load_1m:.48,load_5m:.51,load_15m:.37},uptime:'12 д. 4 ч.',timestamp:clock()}
+ if(p==='/server-monitor/metrics')return {...s,...watchLoad(node),memory_used:watchLoad(node).memory_percent*.08*GiB,memory_total:8*GiB,disk_percent:32,hostname:node.name,load_average:{load_1m:.48,load_5m:.51,load_15m:.37},uptime:vpnUptime(node),timestamp:clock()}
  if(p==='/server-monitor/interfaces')return {interfaces:['eth0','wg0','tun0']}
  if(p==='/server-monitor/bandwidth'){const iface=q.get('iface')||'eth0',range=q.get('range_key')||'1h',scale=({wg0:.64,tun0:.32})[iface]||1
   const span=(parseInt(range)||1)*(range.endsWith('m')?60000:range.endsWith('d')?86400000:3600000)

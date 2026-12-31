@@ -21,7 +21,33 @@ function watchJournal(){
  }))
  return [...logs,...events]
 }
+// The demo has no transport field. Split each OpenVPN profile deterministically.
+const bootTimes=new Map()
+function vpnUptime(n){
+ const start=bootTimes.get(n.id)
+ if(!start)return '12 д. 4 ч.'
+ const minutes=Math.floor((Date.now()-start)/60000)
+ return minutes<1?'менее минуты':minutes+' мин'
+}
 window.care={
+ rebooted:id=>bootTimes.set(id,Date.now()),
+ vpn(id){
+  const n=nodes.find(x=>x.id===id)
+  if(!n)return null
+  const group=demoGroups.find(g=>groupMembers(g).includes(id))
+  const ha=group&&groupView(group)
+  const known=n.status==='online'&&window.watchMode!=='empty'&&!watchOffline(n)
+  const clients=known?listFor(n).filter(watchConnected):[]
+  const counts=Array(6).fill(0)
+  for(const x of clients){
+   const side=x.id%2
+   if(x.vpn_type==='openvpn')counts[side*2+Math.floor(x.id/2)%2]++
+   if(x.vpn_type==='wireguard')counts[4+side]++
+  }
+  return {ha,known,...watchLoad(n),uptime:vpnUptime(n),total:known?clients.length:null,
+   profiles:known?counts.reduce((sum,n)=>sum+n,0):null,
+   units:counts.map((count,i)=>({count:known?count:null,up:known?!watchStopped(n,i<4?'openvpn':'wireguard'):null}))}
+ },
  issues:watchIssues,
  review(id,value){
   if(value)reviewedSignals.add(id)

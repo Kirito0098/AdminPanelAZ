@@ -1,0 +1,30 @@
+
+.sp-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:16px}
+.sp .sp-grid>section{display:flex;flex-direction:column;gap:16px}
+.sp p,.sp-dialog p{line-height:1.55}
+.sp .sp-row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding-block:12px;min-height:56px;border-top:var(--line);transition:color .16s}
+.sp .sp-row:last-child{padding-bottom:0}
+.sp .sp-row>span{min-width:0;flex:1}
+.sp .sp-row>svg{width:17px;height:17px;color:var(--dim);flex:none}
+.sp .sp-row:hover,.sp .sp-row:hover svg{color:var(--hot)}
+.sp aside section{gap:0}
+.sp aside h2{padding-bottom:14px}
+.sp ol{display:grid;gap:10px;counter-reset:item}
+.sp li{display:flex;align-items:center;gap:10px}
+.sp li:before{counter-increment:item;content:counter(item);color:var(--dim);background:hsl(var(--muted));border-radius:8px;display:grid;place-items:center;min-width:26px;height:26px;font-size:13px}
+.sp .sp-copy{align-self:flex-start;margin-top:auto}
+.sp small.sp-safe{display:flex;align-items:flex-start;gap:8px;padding-top:12px;border-top:var(--line)}
+.sp-safe svg,.sp button svg,.sp-dialog button svg{height:16px;width:16px;flex:none}
+.sp-dialog label{display:grid;gap:6px;min-width:0;font-size:13px}
+.sp-dialog textarea{width:100%;min-width:0;border:1px solid hsl(var(--border));background:hsl(var(--background));border-radius:10px;padding:10px;font-size:14px}
+.sp-dialog[role=dialog]{grid-template-columns:minmax(0,1fr)}
+.sp-dialog>div{row-gap:8px}
+.sp-dialog p,.sp-dialog small{font-size:13px;color:hsl(var(--muted-foreground))}
+@container(max-width:800px){.sp-grid{grid-template-columns:minmax(0,1fr)}.sp .sp-grid aside{grid-template-columns:minmax(0,1fr)}}
+@container(max-width:520px){.sp .st-line>button,.sp .sp-copy{width:100%}.sp .st-picks{flex-basis:100%}.sp button{min-height:44px}}
+@media(max-width:640px){.sp-dialog button,.sp-dialog textarea{min-height:44px}.sp-dialog textarea{font-size:16px}}
+
+.sp .sp-grid aside{grid-template-columns:minmax(0,1fr)}
+.sp-dialog textarea{display:block;resize:none;field-sizing:content;min-height:48px;word-break:break-all;line-height:1.55}
+.sp-dialog button{white-space:normal;height:auto;min-height:40px}
+@media(max-width:640px){.sp-dialog button{min-height:44px}}

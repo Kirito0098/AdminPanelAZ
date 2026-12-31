@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
-import {Link} from 'react-router-dom'
+import {Link,useLocation} from 'react-router-dom'
 import {Archive,Clock,HardDrive,History,Server,ShieldCheck,Plus,ChevronRight,RotateCcw,Trash2,Search,Download,Send,Lock,Upload,Check,Pin,Pencil,Ellipsis} from 'lucide-react'
 import {DropdownMenu,DropdownMenuTrigger,DropdownMenuContent,DropdownMenuItem,DropdownMenuSeparator} from '@/components/ui/dropdown-menu'
 import {Button} from '@/components/ui/button'
@@ -36,10 +36,12 @@ export default function Backups({nodeMode}){
  const [files,list]=useState<Entry[]>([]),[points,showPoints]=useState<Point[]>([])
  const [saved,save]=useState<BackupSettings>(),[draft,set]=useState<BackupSettings>()
  const [error,fail]=useState(''),[note,tell]=useState(''),[busy,wait]=useState(false)
- const [prompt,open]=useState<Prompt|null>(null),[view,tab]=useState(0),[term,search]=useState('')
+ const initialArchive=useLocation().state?.archive
+ const archiveName=typeof initialArchive==='string'&&!nodeMode?initialArchive:''
+ const [prompt,open]=useState<Prompt|null>(null),[view,tab]=useState(0),[term,search]=useState(archiveName)
  const [routes,pickRoutes]=useState(false),[awg,pickAwg]=useState(false),[full,pickFull]=useState(false)
  const [target,pickTarget]=useState(''),[password,typePassword]=useState(''),[restoreNext,chain]=useState(false)
- const [selected,expand]=useState('')
+ const [selected,expand]=useState(archiveName)
  const [comment,annotate]=useState(''),[pinned,pin]=useState(false),[undo,offerUndo]=useState<Point>()
  const more=useRef<HTMLButtonElement>(null)
  const menuAction=useRef(false)

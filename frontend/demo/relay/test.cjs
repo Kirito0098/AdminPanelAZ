@@ -63,7 +63,13 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  await api('/security',{public_download_enabled:false},'PATCH')
  const apps={openvpn:{android:'https://example.test/app'}}
  await api('/portal/app-links',{links:apps},'PUT')
- assert.deepEqual((await api('/portal/app-links')).links,apps)
+ const appSettings=await api('/portal/app-links')
+ assert.deepEqual(appSettings.links,apps)
+ const effective=(await api('/public/portal/demo')).app_links
+ assert.equal(effective.openvpn.android,apps.openvpn.android)
+ assert.equal(effective.openvpn.windows,appSettings.defaults.openvpn.windows)
+ await api('/portal/app-links',{links:{}},'PUT')
+ assert.deepEqual((await api('/public/portal/demo')).app_links,appSettings.defaults)
  const readyFiles=(await api('/routing/results')).files
  assert.equal(readyFiles.length,3)
  for(const file of readyFiles)assert.equal((await api('/routing/results/'+file.key)).content.split('\n').length,file.line_count)

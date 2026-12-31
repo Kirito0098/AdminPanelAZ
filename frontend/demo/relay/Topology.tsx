@@ -24,6 +24,11 @@ function branchesFor(nodes){
 
 // Preview only. Active operations and the panel host are independent.
 let demoHost='auto'
+export function panelPlacement(vpn,choice=demoHost){
+ const selected=choice==='separate'||vpn.some(n=>String(n.id)===choice)?choice:'auto'
+ const host=selected==='auto'?vpn.find(n=>n.is_local):vpn.find(n=>String(n.id)===selected)
+ return {selected,host}
+}
 function Placement({vpn,host,choice,setChoice}){
  return <div className="nt-management">
   <MonitorCog size={19}/>
@@ -99,8 +104,7 @@ export function Topology({nodes,active,ui}){
  const {branches,detached}=branchesFor(nodes)
  const vpn=nodes.filter(n=>!n.stats.proxy)
  const [choice,setChoice]=useState(demoHost)
- const selected=choice==='separate'||vpn.some(n=>String(n.id)===choice)?choice:'auto'
- const host=selected==='auto'?vpn.find(n=>n.is_local):vpn.find(n=>String(n.id)===selected)
+ const {selected,host}=panelPlacement(vpn,choice)
  const [filter,setFilter]=useState('all')
  const shown=branches.filter(b=>filter==='all'||(filter==='ha'?b.ha:b.proxies.length))
  const open=ui.open
