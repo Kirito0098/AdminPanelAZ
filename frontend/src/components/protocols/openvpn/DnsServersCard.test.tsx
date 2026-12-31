@@ -31,30 +31,6 @@ vi.mock('@/hooks/useConfirmDialog', () => ({
   }),
 }))
 vi.mock('@/components/shared/ConfirmDialog', () => ({ ConfirmDialogHost: () => null }))
-vi.mock('@/components/ui/select', () => ({
-  Select: ({
-    value,
-    onValueChange,
-    children,
-    disabled,
-  }: {
-    value: string
-    onValueChange: (value: string) => void
-    children: React.ReactNode
-    disabled?: boolean
-  }) => (
-    <select value={value} disabled={disabled} onChange={(event) => onValueChange(event.target.value)}>
-      {children}
-    </select>
-  ),
-  SelectTrigger: () => null,
-  SelectValue: () => null,
-  SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => (
-    <option value={value}>{children}</option>
-  ),
-}))
-
 function state(): DnsServersState {
   return {
     supported: true,
@@ -87,14 +63,35 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('DnsServersCard: предупреждения после применения', () => {
+  it.each([
+    { appliedVpn: '2', disabled: false, allowed: false },
+    { appliedVpn: '1', disabled: false, allowed: true },
+    { appliedVpn: '1', disabled: true, allowed: false },
+  ])(
+    'наследование первого набора, применён DNS $appliedVpn, чтение $disabled',
+    async ({ appliedVpn, disabled, allowed }) => {
+      api.getDnsServers.mockResolvedValue({
+        ...state(),
+        vpn: '1',
+        applied_antizapret: '1',
+        applied_vpn_dns: appliedVpn,
+      })
+      render(<DnsServersCard activeNodeId={1} nodeName="node-a" disabled={disabled} />)
+      await screen.findAllByRole('radio')
+      fireEvent.click(screen.getByRole('button', { name: /DNS/ }))
+      expect(Boolean(confirmState.options)).toBe(allowed)
+      expect(api.applyDnsServers).not.toHaveBeenCalled()
+    },
+  )
+
   it('расхождение setup с резолвером показывается предупреждением, а не ошибкой', async () => {
     const warning = 'В setup выбран DNS 1, а в kresd.conf — 2'
     api.applyDnsServers.mockResolvedValue({ ...state(), warnings: [warning] })
-    render(<DnsServersCard activeNodeId={1} />)
+    render(<DnsServersCard activeNodeId={1} nodeName="node-a" />)
 
-    await waitFor(() => expect(screen.getAllByRole('combobox').length).toBe(2))
-    fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '2' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
+    const [option] = await screen.findAllByRole('radio', { name: 'Quad9', checked: false })
+    fireEvent.click(option)
+    fireEvent.click(screen.getAllByRole('button', { name: /DNS/ })[0])
     await waitFor(() => expect(confirmState.options).not.toBeNull())
     await confirmState.options?.onConfirm()
 
@@ -104,11 +101,11 @@ describe('DnsServersCard: предупреждения после примене
 
   it('передаёт ha_task_id в trackBackgroundTask после применения DNS', async () => {
     api.applyDnsServers.mockResolvedValue({ ...state(), antizapret: '2', ha_task_id: 'ha-dns-1' })
-    render(<DnsServersCard activeNodeId={1} />)
+    render(<DnsServersCard activeNodeId={1} nodeName="node-a" />)
 
-    await waitFor(() => expect(screen.getAllByRole('combobox').length).toBe(2))
-    fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '2' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
+    const [option] = await screen.findAllByRole('radio', { name: 'Quad9', checked: false })
+    fireEvent.click(option)
+    fireEvent.click(screen.getAllByRole('button', { name: /DNS/ })[0])
     await waitFor(() => expect(confirmState.options).not.toBeNull())
     await confirmState.options?.onConfirm()
 

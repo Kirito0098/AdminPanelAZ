@@ -1,6 +1,6 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useSearchParams } from 'react-router-dom'
-import { LogIn, Send, Shield } from 'lucide-react'
+import { Eye, EyeOff, LogIn, RefreshCw, Send } from 'lucide-react'
 import {
   ApiError,
   getCaptchaRequired,
@@ -11,6 +11,7 @@ import {
   verifyPasskeyLogin,
 } from '@/api/client'
 import { authenticatePasskey } from '@/lib/passkeys'
+import PanelBrand from '@/components/PanelBrand'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -30,6 +31,7 @@ export default function LoginPage() {
   const { error: notifyError } = useNotifications()
   const [searchParams] = useSearchParams()
   const [username, setUsername] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [password, setPassword] = useState('')
   const [captchaText, setCaptchaText] = useState('')
   const [captchaId, setCaptchaId] = useState('')
@@ -45,6 +47,8 @@ export default function LoginPage() {
   const [tempToken, setTempToken] = useState('')
   const [totpCode, setTotpCode] = useState('')
   const [codeError, setCodeError] = useState('')
+  const passwordRef = useRef<HTMLInputElement>(null)
+  const returnToPassword = useRef(false)
   const telegramLoginRef = useRef<HTMLDivElement>(null)
   const telegramAuthCallback = useMemo(
     () => (typeof window !== 'undefined' ? publicApiUrl('/auth/telegram') : ''),
@@ -70,7 +74,7 @@ export default function LoginPage() {
     }
   }, [searchParams, setToken, notifyError])
 
-  const refreshCaptcha = async () => {
+  const refreshCaptcha = useCallback(async () => {
     try {
       const resp = await fetch(publicApiUrl('/auth/captcha'))
       const id = resp.headers.get('X-Captcha-Id') || ''
@@ -80,16 +84,13 @@ export default function LoginPage() {
       }
       const blob = await resp.blob()
       setCaptchaId(id)
-      setCaptchaImageUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev)
-        return URL.createObjectURL(blob)
-      })
+      setCaptchaImageUrl(URL.createObjectURL(blob))
       setCaptchaText('')
       setCaptchaRequired(true)
     } catch {
       notifyError('Не удалось получить капчу — проверьте связь с панелью и нажмите «Обновить капчу»')
     }
-  }
+  }, [notifyError])
 
   useEffect(() => {
     getCaptchaRequired()
@@ -119,7 +120,7 @@ export default function LoginPage() {
           }
         }
       })
-  }, [])
+  }, [refreshCaptcha])
 
   useEffect(() => {
     const container = telegramLoginRef.current
@@ -136,13 +137,20 @@ export default function LoginPage() {
     script.setAttribute('data-auth-url', telegramAuthCallback)
     script.setAttribute('data-request-access', 'write')
     container.appendChild(script)
-  }, [tgBot, tgLegacyEnabled, telegramAuthCallback])
+  }, [tgBot, tgLegacyEnabled, telegramAuthCallback, needs2FA, loading, unavailable])
 
   useEffect(() => {
     return () => {
       if (captchaImageUrl) URL.revokeObjectURL(captchaImageUrl)
     }
   }, [captchaImageUrl])
+
+  useEffect(() => {
+    if (!needs2FA && returnToPassword.current) {
+      passwordRef.current?.focus()
+      returnToPassword.current = false
+    }
+  }, [needs2FA])
 
   if (loading) {
     return (
@@ -156,6 +164,13 @@ export default function LoginPage() {
   if (unavailable) return <ServerUnavailableScreen message={unavailable} onRetry={() => void retry()} />
 
   const resetTwoFactorStep = () => {
+    if (captchaRequired) {
+      setCaptchaId('')
+      setCaptchaImageUrl('')
+      setCaptchaText('')
+      void refreshCaptcha()
+    }
+    returnToPassword.current = true
     setNeeds2FA(false)
     setTempToken('')
     setTotpCode('')
@@ -166,6 +181,7 @@ export default function LoginPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
+    if (submitting) return
     setSubmitting(true)
     try {
       if (needs2FA && tempToken) {
@@ -187,6 +203,8 @@ export default function LoginPage() {
         sessionApplied = true
       }
       if ('requires_2fa' in res && res.requires_2fa) {
+        setPassword('')
+        setShowPassword(false)
         setNeeds2FA(true)
         setTempToken(res.temp_token)
         setPasskeyAvailable(Boolean(res.passkey_available))
@@ -204,7 +222,7 @@ export default function LoginPage() {
         (err.status === 400 || msg.toLowerCase().includes('капч'))
       if (needs2FA && err instanceof ApiError && !msg.includes('истекла')) setCodeError(msg)
       else notifyError(msg)
-      if (needsCaptcha) {
+      if (!needs2FA && needsCaptcha) {
         setCaptchaRequired(true)
         await refreshCaptcha()
       }
@@ -230,45 +248,70 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-dscreen min-w-0 items-center justify-center overflow-x-hidden bg-gradient-to-br from-background via-background to-primary/5 p-4">
-      <Card className="w-full min-w-0 max-w-md shadow-lg">
-        <CardHeader className="text-center">
-          <div className="mx-auto mb-2 flex h-14 w-14 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-            <Shield size={28} />
-          </div>
-          <h1 className="text-2xl font-semibold leading-none tracking-tight">Панель администратора</h1>
-          <CardDescription>Вход в панель</CardDescription>
+    <div className="relay-login flex min-h-dscreen items-center justify-center bg-background p-3 sm:p-6">
+      <Card className="w-full min-w-0 max-w-[420px] rounded-[18px] shadow-none">
+        <CardHeader className="items-start space-y-2 p-4 sm:p-6">
+          <div className="mb-3"><PanelBrand /></div>
+          <h1 className="text-2xl font-semibold leading-tight tracking-tight sm:text-[28px]">
+            {needs2FA ? 'Подтверждение входа' : 'Вход в панель'}
+          </h1>
+          <CardDescription className="max-w-full break-words">
+            {needs2FA ? (
+              <>Аккаунт <strong className="text-foreground">{username}</strong></>
+            ) : (
+              'Используйте данные своей учётной записи'
+            )}
+          </CardDescription>
         </CardHeader>
-        <CardContent className="min-w-0">
+        <CardContent className="min-w-0 px-4 pb-4 sm:px-6 sm:pb-6">
           {sessionEnded && (
             <SettingsAlert variant="info" className="mb-4">
               Сессия завершена: срок входа истёк или сессию отозвали. Войдите снова.
             </SettingsAlert>
           )}
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="username">Логин</Label>
-              <Input
-                id="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                autoComplete="username"
-                placeholder="admin"
-                required={!needs2FA}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="password">Пароль</Label>
-              <Input
-                id="password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                placeholder="••••••••"
-                required={!needs2FA}
-              />
-            </div>
+            {!needs2FA && (
+              <>
+                <div className="space-y-2">
+                  <Label htmlFor="username">Логин</Label>
+                  <Input
+                    id="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    autoComplete="username"
+                    placeholder="admin"
+                    required
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="password">Пароль</Label>
+                  <div className="relative">
+                    <Input
+                      ref={passwordRef}
+                      id="password"
+                      type={showPassword ? 'text' : 'password'}
+                      className="pr-11"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      autoComplete="current-password"
+                      placeholder="••••••••"
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-controls="password"
+                      aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                      onClick={() => setShowPassword((value) => !value)}
+                    >
+                      {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
             {needs2FA && (
               <div className="space-y-3 rounded-lg border bg-muted/30 p-3 sm:p-4">
                 {totpAvailable ? (
@@ -285,6 +328,7 @@ export default function LoginPage() {
                       }}
                       placeholder="123456"
                       autoComplete="one-time-code"
+                      required
                       autoFocus
                       aria-invalid={Boolean(codeError)}
                       aria-describedby={codeError ? 'totp-error' : undefined}
@@ -304,13 +348,14 @@ export default function LoginPage() {
                   )
                 )}
                 {passkeyAvailable && (
-                  <div className="space-y-2 border-t pt-3">
-                    <p className="text-sm text-muted-foreground">Или войдите с passkey на этом устройстве</p>
+                  <div className={totpAvailable ? 'space-y-2 border-t pt-3' : undefined}>
+                    {totpAvailable && <p className="text-sm text-muted-foreground">Или используйте ключ доступа</p>}
                     <Button
                       type="button"
                       variant="outline"
                       className="w-full"
                       disabled={submitting}
+                      autoFocus={!totpAvailable}
                       onClick={() => void handlePasskeyLogin()}
                     >
                       Войти с passkey
@@ -328,18 +373,20 @@ export default function LoginPage() {
                   <img
                     src={captchaImageUrl || undefined}
                     alt="Капча"
-                    className="h-12 max-w-full rounded border object-contain"
+                    className="h-12 min-w-0 max-w-full rounded-lg border object-contain"
                   />
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
                     className="w-full shrink-0 sm:w-auto"
+                    disabled={submitting}
                     onClick={() => void refreshCaptcha()}
                     title="Обновить капчу"
                     aria-label="Обновить капчу"
                   >
-                    ↻
+                    <RefreshCw size={16} aria-hidden />
+                    Обновить
                   </Button>
                 </div>
                 <Input
@@ -363,9 +410,14 @@ export default function LoginPage() {
                 )}
               </Button>
             )}
+            {needs2FA && (
+              <Button type="button" variant="ghost" className="w-full" disabled={submitting} onClick={resetTwoFactorStep}>
+                Вернуться к вводу пароля
+              </Button>
+            )}
           </form>
-          {(tgOidcStartUrl || tgLegacyEnabled) && (
-            <div className="space-y-3 border-t pt-4">
+          {!needs2FA && (tgOidcStartUrl || tgLegacyEnabled) && (
+            <div className="mt-4 space-y-3 border-t pt-4">
               {tgOidcStartUrl && (
                 <Button type="button" variant="secondary" className="w-full" asChild>
                   <a href={tgOidcStartUrl}>

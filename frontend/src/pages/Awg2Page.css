@@ -1,0 +1,232 @@
+.aw-page {
+  --aw-line: 1px solid hsl(var(--border));
+  font-size: 14px;
+}
+.aw-nets,
+.aw-help {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.aw-page .aw-tabs {
+  display: flex;
+  justify-content: flex-start;
+  background: none;
+  padding: 0;
+  gap: 19px;
+  border-radius: 0;
+  border-bottom: var(--aw-line);
+  width: 100%;
+  height: auto;
+  overflow: auto;
+}
+.aw-tabs [role='tab'] {
+  flex: none;
+  border-radius: 0;
+  background: none !important;
+  box-shadow: none !important;
+  padding: 12px 0;
+  border-bottom: 2px solid transparent;
+  font-size: 13px;
+}
+.aw-tabs [role='tab'][data-state='active'] {
+  color: hsl(var(--primary));
+  border-color: currentColor;
+}
+.aw-page [role='tabpanel'] {
+  min-width: 0;
+  animation: aw-in 0.16s ease-out;
+}
+.aw-page pre,
+.aw-page code,
+[data-aw-dialog] pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.aw-page [role='tabpanel'] h2,
+.aw-page [role='tabpanel'] h3 {
+  font-size: 16px;
+}
+@keyframes aw-in {
+  from {
+    opacity: 0.5;
+    transform: translateY(3px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-page [role='tabpanel'] {
+    animation: none;
+  }
+}
+@media (max-width: 1020px) {
+  .aw-nets,
+  .aw-help {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 650px) {
+  .aw-page .az-tools {
+    gap: 5px;
+  }
+  .aw-page .az-tools > *:is(a, button) {
+    padding: 0 6px;
+    font-size: 11px;
+  }
+  .aw-net {
+    padding: 10px;
+  }
+  .aw-net span {
+    font-size: 11px;
+  }
+  .aw-net code {
+    font-size: 12px;
+  }
+  .aw-page .aw-tabs {
+    gap: 11px;
+  }
+  .aw-tabs [role='tab'] {
+    font-size: 12px;
+  }
+  .aw-tabs svg {
+    display: none;
+  }
+  .aw-page td,
+  .aw-page th {
+    padding: 6px;
+    font-size: 12px;
+  }
+}
+.aw-desk {
+  display: grid;
+  gap: 14px;
+  --soft: hsl(var(--muted-foreground));
+  --accent: hsl(var(--primary));
+}
+.aw-tabs [role='tab'] {
+  gap: 6px;
+}
+.aw-desk svg {
+  width: 16px;
+  height: 16px;
+}
+.aw-box,
+.aw-remind,
+.aw-pre {
+  min-width: 0;
+  background: hsl(var(--card));
+  border: 1px solid hsl(var(--border));
+  border-radius: 13px;
+  padding: 15px 19px;
+}
+.aw-desk :is(header, h2, .aw-row, .aw-line, .aw-vol, .aw-vol span, a, summary) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aw-box header,
+.aw-row,
+.aw-line {
+  justify-content: space-between;
+}
+.aw-desk .aw-box h2,
+.aw-desk summary {
+  font-size: 14px;
+  font-weight: 600;
+}
+.aw-desk :is(h2, summary) svg,
+.aw-desk a,
+.aw-desk .aw-row button,
+.aw-pre a {
+  color: hsl(var(--primary));
+}
+.aw-desk :is(p, small),
+.aw-pre span,
+.aw-ports {
+  display: block;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  line-height: 1.55;
+}
+.aw-desk p {
+  margin-top: 4px;
+}
+.aw-row {
+  font-size: 13px;
+  padding-top: 10px;
+  overflow-wrap: anywhere;
+}
+.aw-box header + .aw-row,
+.aw-row:has(h2) {
+  border-top: var(--aw-line);
+  margin-top: 12px;
+}
+.aw-line,
+.aw-box a {
+  font-size: 12px;
+}
+.aw-install {
+  border: var(--aw-line);
+  border-radius: 12px;
+  padding: 16px;
+  background: hsl(var(--card));
+}
+.aw-install strong,
+.aw-install .aw-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aw-install strong svg {
+  color: hsl(var(--primary));
+}
+.aw-install p,
+.aw-ssh {
+  color: hsl(var(--muted-foreground));
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 6px 0 14px;
+}
+.aw-install details {
+  margin-top: 12px;
+}
+.aw-install summary {
+  cursor: pointer;
+}
+.aw-page .aw-tabs {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.aw-desk :is(header, .aw-row) {
+  flex-wrap: wrap;
+}
+.aw-page [role='tabpanel'] :is(.rounded-xl, .rounded-lg).border.bg-card {
+  box-shadow: none;
+  border-radius: 12px;
+}
+.aw-page [role='tabpanel'] :is(.rounded-xl, .rounded-lg).border.bg-card > .p-6 {
+  padding: 16px;
+}
+.aw-page [role='tabpanel'] .space-y-4:has(> .aw-profile) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 410px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.aw-page [role='tabpanel'] .space-y-4:has(> .aw-profile) > * {
+  min-width: 0;
+  margin: 0;
+}
+.aw-page [role='tabpanel'] .space-y-4:has(> .aw-profile) > :not(.aw-profile) {
+  grid-column: 1/-1;
+}
+.aw-page :is(.aw-install, .aw-box, .aw-profile) {
+  overflow-wrap: anywhere;
+}
+.aw-page :is(.aw-install, .aw-box, .aw-profile) button:not([role='switch']) {
+  max-width: 100%;
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+}

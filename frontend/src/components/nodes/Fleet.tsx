@@ -1,0 +1,287 @@
+import { useState } from 'react'
+import {
+  LayoutDashboard,
+  Layers,
+  Waypoints,
+  ArrowRight,
+  Server,
+  Network,
+  History,
+  Settings2,
+  Activity,
+  type LucideIcon,
+} from 'lucide-react'
+import { ApiError, checkNodeHealth, getProxyNodeStatus } from '@/api/client'
+import AppDialog from '@/components/shared/AppDialog'
+import { Button } from '@/components/ui/button'
+import { statusLabels } from '@/components/NodeSelector'
+import { isProxyNode } from './nodeKind'
+import { groupFor, haState, nodeIssue, routeTarget, fleetTabs, type FleetProps, type FleetTab } from './infrastructure'
+import type { Node } from '@/types'
+
+const tabs: Record<FleetTab, [string, LucideIcon]> = {
+  overview: ['Обзор', LayoutDashboard],
+  nodes: ['VPN-узлы', Server],
+  proxy: ['Прокси', Waypoints],
+  ha: ['HA-группы', Layers],
+  map: ['Схема', Network],
+  history: ['История', History],
+  settings: ['Настройки', Settings2],
+}
+export function FleetNav({
+  view,
+  setView,
+  proxyEnabled,
+  historyEnabled,
+}: {
+  view: FleetTab
+  setView: FleetProps['setView']
+  proxyEnabled: boolean
+  historyEnabled: boolean
+}) {
+  return (
+    <nav className="fl-nav" aria-label="Инфраструктура">
+      {fleetTabs
+        .filter((key) => (key !== 'proxy' || proxyEnabled) && (key !== 'history' || historyEnabled))
+        .map((key) => {
+          const [title, Icon] = tabs[key]
+          return (
+            <button key={key} aria-pressed={view === key} onClick={() => setView(key)}>
+              <Icon size={16} />
+              {title}
+            </button>
+          )
+        })}
+    </nav>
+  )
+}
+
+const online = (list: Node[]) => list.filter((n) => n.status === 'online').length + ' из ' + list.length + ' в сети'
+
+export function FleetOverview({
+  nodes,
+  active,
+  groups,
+  proxyEnabled,
+  open,
+  setView,
+  diagnose,
+  groupsKnown,
+}: { diagnose: () => void; groupsKnown: boolean } & FleetProps) {
+  const vpn = nodes.filter((n) => !isProxyNode(n))
+  const proxies = nodes.filter(isProxyNode)
+  const alerts = nodes.filter((n) => nodeIssue(n, nodes))
+  const failures = groups.filter(
+    (g) => g.sync_status === 'failed' || g.sync_status === 'drift' || g.ready === false || g.awaiting_first_sync,
+  )
+  function link(n: Node) {
+    const Icon = isProxyNode(n) ? Waypoints : Server
+    return (
+      <button key={n.id} onClick={() => open(n)}>
+        <Icon size={15} />
+        {n.name}
+        <small data-status={n.status}>{statusLabels[n.status]}</small>
+      </button>
+    )
+  }
+  return (
+    <>
+      <div className="fl-info">
+        <span>
+          <i data-warn={!!(alerts.length + failures.length)} />
+          {online(nodes)}
+        </span>
+        <span>Активный узел · {active?.name || 'не выбран'}</span>
+      </div>
+      <div className="fi-summary">
+        {(['nodes', 'proxy', 'ha'] as const).map((key) => {
+          if (key === 'proxy' && !proxyEnabled) return null
+          const [title, Icon] = tabs[key]
+          return (
+            <button key={key} onClick={() => setView(key)}>
+              <Icon size={18} />
+              <b>{title}</b>
+              <ArrowRight size={15} />
+              <span>
+                {key === 'ha'
+                  ? !groupsKnown
+                    ? 'Статус неизвестен'
+                    : 'Синхронизировано · ' +
+                      groups.filter((g) => g.sync_status === 'synced' && g.ready !== false && !g.awaiting_first_sync)
+                        .length +
+                      ' из ' +
+                      groups.length
+                  : online(key === 'nodes' ? vpn : proxies)}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      {!!(alerts.length + failures.length) && (
+        <section className="fl-box fi-alert">
+          <h2>Требуют внимания · {alerts.length + failures.length}</h2>
+          {failures.map((g) => (
+            <button key={g.id} onClick={() => setView('ha')}>
+              <b>HA · {g.name}</b>
+              <span>{haState(g)}</span>
+              <ArrowRight size={15} />
+            </button>
+          ))}
+          {alerts.map((n) => (
+            <button key={n.id} onClick={() => open(n)}>
+              <b>{n.name}</b>
+              <span>{nodeIssue(n, nodes)}</span>
+              <ArrowRight size={15} />
+            </button>
+          ))}
+        </section>
+      )}
+      <section className="fl-box fi-routes">
+        <header>
+          <h2>Маршруты подключения</h2>
+          <Button variant="outline" size="sm" onClick={diagnose} disabled={!nodes.length}>
+            <Activity size={15} />
+            Проверить маршрут
+          </Button>
+        </header>
+        {vpn.map((n) => {
+          const matches = proxies.filter((p) => routeTarget(p, vpn)?.id === n.id)
+          const group = groupFor(n, groups)
+          return (
+            <div key={n.id}>
+              <div>
+                {matches.length ? (
+                  matches.map(link)
+                ) : (
+                  <small>{proxyEnabled ? 'Нет привязанного маршрута' : 'Клиенты'}</small>
+                )}
+              </div>
+              <ArrowRight size={15} />
+              {link(n)}
+              {group && (
+                <button onClick={() => setView('ha')}>
+                  HA · {group.primary_node_id === n.id ? 'Основной' : 'Резервный'}
+                </button>
+              )}
+            </div>
+          )
+        })}
+        {proxies
+          .filter((p) => !routeTarget(p, vpn))
+          .map((p) => (
+            <div key={p.id}>
+              {link(p)}
+              <ArrowRight size={15} />
+              <small>{p.destination_ip || 'Адрес не задан'}</small>
+            </div>
+          ))}
+        {!nodes.length && <p>Добавьте первый VPN-узел.</p>}
+      </section>
+    </>
+  )
+}
+
+export function RouteCheck({
+  nodes,
+  active,
+  groups,
+  close,
+  refresh,
+}: { close: () => void; refresh: () => Promise<void> } & Pick<FleetProps, 'nodes' | 'groups' | 'active'>) {
+  const [id, setId] = useState(nodes.find(isProxyNode)?.id ?? active?.id ?? nodes[0]?.id)
+  const [lines, setLines] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+  const start = nodes.find((n) => n.id === id)
+  async function check() {
+    if (!start || busy) return
+    setBusy(true)
+    setLines([])
+    const results: string[] = []
+    try {
+      let target: Node | null = start
+      if (isProxyNode(start)) {
+        const status = await getProxyNodeStatus(start.id)
+        results.push(
+          start.name +
+            ' · ' +
+            (status.installed ? 'Прокси установлен' : 'Прокси не установлен') +
+            ' · ' +
+            (status.destination_ip || 'Адрес не задан'),
+        )
+        if (status.warn || status.detail) results.push(status.warn || status.detail || '')
+        target = routeTarget({ ...start, destination_ip: status.destination_ip }, nodes)
+        if (!target) results.push('Адрес назначения не совпадает с единственным VPN-узлом. Проверка VPN недоступна.')
+      }
+      if (target) {
+        const group = groupFor(target, groups)
+        const checks = [
+          target,
+          ...nodes.filter(
+            (n) =>
+              group && n.id !== target?.id && (group.primary_node_id === n.id || group.replica_node_ids.includes(n.id)),
+          ),
+        ]
+        for (const node of checks) {
+          try {
+            const result = await checkNodeHealth(node.id)
+            const issue = nodeIssue({ ...node, status: result.status, metadata: result.health }, nodes)
+            results.push(node.name + ' · ' + statusLabels[result.status] + (issue ? ' · ' + issue : ''))
+          } catch (error) {
+            results.push(node.name + ' · ' + (error instanceof ApiError ? error.message : 'Ошибка связи с агентом'))
+          }
+        }
+        if (group) results.push('HA · ' + group.name + ' · последний статус · ' + haState(group))
+      }
+    } catch (error) {
+      results.push(
+        start.name + ' · ' + (error instanceof ApiError ? error.message : 'Не удалось получить состояние прокси'),
+      )
+    } finally {
+      setLines(results)
+      setBusy(false)
+      void refresh()
+    }
+  }
+  return (
+    <AppDialog
+      open
+      onOpenChange={(v) => {
+        if (!v) close()
+      }}
+      title="Проверка маршрута"
+      description="Проверяется связь панели с агентами и назначение прокси. Прохождение клиентского трафика нужно проверять отдельно."
+      size="md"
+    >
+      <div className="space-y-4">
+        <label className="block text-sm">
+          Точка входа
+          <select
+            className="mt-2 h-11 w-full rounded-lg border bg-background px-3"
+            value={id ?? ''}
+            disabled={busy}
+            onChange={(e) => {
+              setId(Number(e.target.value))
+              setLines([])
+            }}
+          >
+            {nodes.map((n) => (
+              <option key={n.id} value={n.id}>
+                {isProxyNode(n) ? 'Прокси' : 'VPN'} · {n.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div role="status">
+          {lines.map((line, i) => (
+            <p key={i} className="break-words border-t py-3 text-sm">
+              {line}
+            </p>
+          ))}
+        </div>
+        <Button disabled={!start || busy} onClick={() => void check()}>
+          {busy ? 'Проверяем…' : 'Проверить'}
+        </Button>
+      </div>
+    </AppDialog>
+  )
+}

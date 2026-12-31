@@ -111,7 +111,7 @@ describe('TransferFilesDialog: обновление списка узлов не
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /Перенести/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Копировать ·/ }))
 
     await waitFor(() => expect(onTransfer).toHaveBeenCalledTimes(1))
     expect(onTransfer.mock.calls[0][0]).toMatchObject({
@@ -155,9 +155,27 @@ describe('TransferFilesDialog: обновление списка узлов не
     if (allFilesButton) {
       fireEvent.click(screen.getByRole('button', { name: /Все файлы/ }))
     }
-    fireEvent.click(screen.getByRole('button', { name: /Перенести/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Копировать ·/ }))
 
     await waitFor(() => expect(onTransfer).toHaveBeenCalledTimes(1))
     expect(onTransfer.mock.calls[0][0]).toMatchObject(expected)
+  })
+})
+
+it('при выборе всех узлов отправляет только доступные VPN-назначения и открытый файл', async () => {
+  const onTransfer = vi.fn(async (_options: TransferOptions) => transferResult())
+  const nodes: Node[] = [
+    baseProps.sourceNode, node(2, 'vpn2'), node(3, 'vpn3'),
+    { ...node(4, 'proxy4'), node_kind: 'proxy' },
+    { ...node(5, 'vpn5'), status: 'offline' },
+  ]
+  render(<TransferFilesDialog {...baseProps} nodes={nodes} onTransfer={onTransfer} />)
+  fireEvent.click(screen.getAllByRole('checkbox')[0])
+  fireEvent.click(screen.getByRole('button', { name: /Копировать ·/ }))
+  await waitFor(() => expect(onTransfer).toHaveBeenCalledTimes(1))
+  expect(onTransfer.mock.calls[0][0]).toMatchObject({
+    fileKeys: ['custom.lua'],
+    targetNodeIds: [2, 3],
+    allOnline: false,
   })
 })

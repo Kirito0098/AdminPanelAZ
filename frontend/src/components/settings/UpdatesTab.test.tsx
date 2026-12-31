@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UpdatesTab from './UpdatesTab'
+import { MemoryRouter } from 'react-router-dom'
 
 const api = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {
@@ -23,6 +24,9 @@ const notif = vi.hoisted(() => ({
 }))
 
 vi.mock('@/api/client', () => api)
+vi.mock('@/context/FeatureModulesContext', () => ({
+  useFeatureModules: () => ({ isEnabled: () => true, isSettingsTabEnabled: () => true }),
+}))
 vi.mock('@/context/NotificationContext', () => ({
   useNotifications: () => notif,
 }))
@@ -35,11 +39,6 @@ vi.mock('@/hooks/useConfirmDialog', () => ({
 vi.mock('@/components/shared/ConfirmDialog', () => ({
   ConfirmDialogHost: () => null,
 }))
-vi.mock('react-router-dom', () => ({
-  useNavigate: () => vi.fn(),
-  Link: () => null,
-}))
-
 const UP_TO_DATE = {
   updates_available: false,
   commits_behind: 0,
@@ -59,15 +58,38 @@ afterEach(() => {
 })
 
 describe('UpdatesTab re-check', () => {
+  it('distinguishes a failed server preview from zero pending steps and clears the alert on retry', async () => {
+    api.getServerConfigPreview.mockRejectedValueOnce(new api.ApiError('502'))
+    render(
+      <MemoryRouter>
+        <UpdatesTab />
+      </MemoryRouter>,
+    )
+    const alert = await screen.findByRole('alert')
+    expect(alert.querySelector('a')?.getAttribute('href')).toBe('/settings/tests?tab=server')
+    fireEvent.click(screen.getByRole('button'))
+    await waitFor(() => expect(api.getServerConfigPreview).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(api.applySystemUpdate).not.toHaveBeenCalled()
+  })
+
   it('initial load uses the cached status call', async () => {
-    render(<UpdatesTab />)
+    render(
+      <MemoryRouter>
+        <UpdatesTab />
+      </MemoryRouter>,
+    )
 
     await waitFor(() => expect(api.checkSystemUpdates).toHaveBeenCalledTimes(1))
     expect(api.checkSystemUpdates.mock.calls[0]).toEqual([false])
   })
 
   it('the "Проверить снова" button forces a fresh git check', async () => {
-    render(<UpdatesTab />)
+    render(
+      <MemoryRouter>
+        <UpdatesTab />
+      </MemoryRouter>,
+    )
     await waitFor(() => expect(api.checkSystemUpdates).toHaveBeenCalledTimes(1))
 
     fireEvent.click(screen.getByRole('button', { name: /Проверить снова/ }))
@@ -79,7 +101,11 @@ describe('UpdatesTab re-check', () => {
 
   it('a failed check is not shown as an up-to-date version', async () => {
     api.checkSystemUpdates.mockRejectedValue(new api.ApiError('Сеть недоступна'))
-    render(<UpdatesTab />)
+    render(
+      <MemoryRouter>
+        <UpdatesTab />
+      </MemoryRouter>,
+    )
 
     expect(await screen.findByText('Сеть недоступна')).toBeTruthy()
     expect(screen.queryByText('Актуальная версия')).toBeNull()
@@ -87,7 +113,11 @@ describe('UpdatesTab re-check', () => {
 
   it('offers to finish an update that broke after the code was switched', async () => {
     api.checkSystemUpdates.mockResolvedValue({ ...UP_TO_DATE, update_incomplete: true })
-    render(<UpdatesTab />)
+    render(
+      <MemoryRouter>
+        <UpdatesTab />
+      </MemoryRouter>,
+    )
 
     expect(await screen.findByRole('button', { name: 'Завершить обновление' })).toBeTruthy()
     expect(screen.queryByText('Актуальная версия')).toBeNull()

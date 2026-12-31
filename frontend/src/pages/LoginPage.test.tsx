@@ -168,11 +168,16 @@ describe('LoginPage: шаг 2FA и истёкший временный токе�
     auth.login.mockResolvedValue(totpChallenge)
     const container = renderAndSubmit()
 
-    await screen.findByLabelText('Код из приложения или резервный')
-    fireEvent.change(screen.getByLabelText('Логин'), { target: { value: '' } })
-    fireEvent.change(screen.getByLabelText('Пароль'), { target: { value: '' } })
+    const code = await screen.findByLabelText('Код из приложения или резервный')
+    expect(container.querySelector('[autocomplete="current-password"]')).toBeNull()
+    fireEvent.change(code, { target: { value: '123456' } })
     const form = container.querySelector('form') as HTMLFormElement
     expect(form.checkValidity()).toBe(true)
+    api.login2FA.mockResolvedValue({ access_token: 'verified' })
+    fireEvent.submit(form)
+    await waitFor(() => expect(auth.setToken).toHaveBeenCalledWith('verified'))
+    expect(api.login2FA).toHaveBeenCalledWith('tmp', '123456')
+    expect(auth.login).toHaveBeenCalledTimes(1)
   })
 })
 

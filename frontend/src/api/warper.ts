@@ -309,3 +309,11 @@ export function openWarperUpdateStream(
     },
   })
 }
+
+/** Route through the active adapter. Connection credentials never enter a URL. */
+export function warperExitAction<T = unknown>(action: string, payload: Record<string, unknown> = {}) {
+  return apiFetch<{ data: T; message: string; node_id: number }>(
+    '/warper/exits/' + encodeURIComponent(action),
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
+}

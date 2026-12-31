@@ -93,7 +93,7 @@ export default function RuntimeBackupsPanel({
       )}
 
       {expanded && (
-        <div className="mt-3 rounded-md border overflow-hidden">
+        <div className="rt-backups mt-3 rounded-md border overflow-hidden">
           <Table>
             <TableHeader>
               <TableRow>

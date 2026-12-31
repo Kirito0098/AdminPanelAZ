@@ -7,23 +7,18 @@ interface WarperSectionProps {
   children: React.ReactNode
 }
 
-export default function WarperSection({
-  title,
-  icon: Icon,
-  description,
-  children,
-}: WarperSectionProps) {
+export default function WarperSection({ title, icon: Icon, description, children }: WarperSectionProps) {
   return (
-    <section className="rounded-lg border bg-card/50 p-4">
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+    <section className="wp-card">
+      <div className="wp-heading">
         <div className="min-w-0">
           <h3 className="flex items-center gap-2 text-sm font-semibold">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+            <span className="flex shrink-0 items-center text-primary">
               <Icon className="h-4 w-4" />
             </span>
             {title}
           </h3>
-          {description && <p className="mt-1 pl-9 text-xs text-muted-foreground">{description}</p>}
+          {description && <p className="mt-1 pl-6 text-xs text-muted-foreground">{description}</p>}
         </div>
       </div>
       {children}

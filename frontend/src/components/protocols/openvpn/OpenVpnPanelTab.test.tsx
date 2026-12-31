@@ -19,6 +19,9 @@ vi.mock('./DnsServersCard', () => ({ default: () => null }))
 vi.mock('./OpenVpnTuningCard', () => ({ default: () => null }))
 vi.mock('./OpenVpnBufferGuardCard', () => ({ default: () => null }))
 
+import { MemoryRouter } from 'react-router-dom'
+vi.mock('@/context/NodeContext', () => ({ useNode: () => ({ activeNode: { id: 7 }, syncGroups: [] }) }))
+vi.mock('@/context/FeatureModulesContext', () => ({ useFeatureModules: () => ({ isEnabled: () => true }) }))
 import OpenVpnPanelTab from './OpenVpnPanelTab'
 
 afterEach(cleanup)
@@ -26,7 +29,11 @@ afterEach(cleanup)
 it('пропавший multihome возвращается только после подтверждения: это перезапуск OpenVPN', async () => {
   api.getNodeOpenVpnMultihome.mockResolvedValue({ enabled: true, on_disk: false, warnings: [] })
   api.putNodeOpenVpnMultihome.mockResolvedValue({ enabled: true, on_disk: true, warnings: [] })
-  render(<OpenVpnPanelTab activeNodeId={7} />)
+  render(
+    <MemoryRouter>
+      <OpenVpnPanelTab activeNodeId={7} />
+    </MemoryRouter>,
+  )
 
   fireEvent.click(await screen.findByRole('button', { name: 'Восстановить' }))
   const dialog = await screen.findByRole('dialog')

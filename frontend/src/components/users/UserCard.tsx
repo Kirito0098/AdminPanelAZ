@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useMatch, useSearchParams } from 'react-router-dom'
 import {
   Activity,
   CalendarClock,
@@ -66,6 +66,8 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
     onDirtyChange?.(planDirty)
     return () => onDirtyChange?.(false)
   }, [planDirty, onDirtyChange])
+  const { state } = useLocation()
+  const profileRoute = useMatch('/users/:userId')
   const [searchParams, setSearchParams] = useSearchParams()
 
   const allowedTabs = useMemo(() => {
@@ -78,7 +80,7 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
 
   // Deep-link ?tab=traffic — чтобы ссылкой можно было открыть нужную вкладку.
   const [activeTab, setActiveTab] = useState<string>(() => {
-    const requested = searchParams.get('tab')
+    const requested = profileRoute && searchParams.get('tab')
     return requested && allowedTabs.has(requested) ? requested : 'access'
   })
 
@@ -105,14 +107,12 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
 
   const handleTabChange = (value: string) => {
     setActiveTab(value)
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev)
-        next.set('tab', value)
-        return next
-      },
-      { replace: true },
-    )
+    // Во встроенном профиле параметр tab принадлежит родительской странице.
+    if (profileRoute) {
+      const next = new URLSearchParams(searchParams)
+      next.set('tab', value)
+      setSearchParams(next, { replace: true, state })
+    }
     // Возвращаем прокрутку диалога наверх, чтобы вкладка открывалась с заголовка.
     rootRef.current?.parentElement?.scrollTo({ top: 0 })
   }
@@ -193,7 +193,9 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
               <span aria-hidden>·</span>
               <span>узлов: {user.node_ids.length}</span>
               <span aria-hidden>·</span>
-              <span>конфигов: {configCount}</span>
+              <span>имён: {configCount}</span>
+              <span aria-hidden>·</span>
+              <span>выдано: {card.configs.reduce((sum, group) => sum + group.nodes.length, 0)}</span>
               {baseName ? (
                 <>
                   <span aria-hidden>·</span>
@@ -250,7 +252,7 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
           </UserMetric>
           <UserMetric
             icon={KeyRound}
-            label="Конфиги"
+            label="Имена конфигов"
             value={
               quota == null
                 ? `${configCount} / общий`

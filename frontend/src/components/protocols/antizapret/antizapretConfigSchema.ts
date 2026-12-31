@@ -6,6 +6,7 @@ import {
   Cable,
   Cloud,
   ListFilter,
+  Globe,
   Network,
   Route,
   Settings2,
@@ -21,24 +22,7 @@ interface ConfigSection {
 
 export type GroupedSection = ConfigSection & { fields: AntizapretSettingField[] };
 
-/** Строки сетки: левый и правый блок на одной линии. */
-export const FIELD_LAYOUT: ReadonlyArray<{ left?: string; right?: string }> = [
-  { left: "Маршрутизация трафика", right: "Безопасность сервера" },
-  { left: "Резервные порты", right: "Cloudflare WARP" },
-  { left: "Очистка списков", right: "AdBlock" },
-];
-export const LAYOUT_BOTTOM = ["Адреса подключения"] as const;
-
-export const PLACED_SECTIONS = new Set<string>([
-  ...FIELD_LAYOUT.flatMap((row) =>
-    [row.left, row.right].filter((title): title is string => Boolean(title)),
-  ),
-  ...LAYOUT_BOTTOM,
-]);
-
-const FIELD_DISPLAY: Partial<
-  Record<string, { title: string; description: string }>
-> = {
+const FIELD_DISPLAY: Partial<Record<string, { title: string; description: string }>> = {
   openvpn_host: {
     title: "OpenVPN",
     description:
@@ -66,6 +50,19 @@ const FIELD_SECTIONS: ConfigSection[] = [
     ],
   },
   {
+    title: "Хостинги и CDN",
+    description: "Разработчик AntiZapret-VPN больше не поддерживает встроенные списки.",
+    icon: Globe,
+    keys: [
+      "amazon_include",
+      "hetzner_include",
+      "digitalocean_include",
+      "ovh_include",
+      "google_include",
+      "akamai_include",
+    ],
+  },
+  {
     title: "Безопасность сервера",
     description:
       "Защита VPN-сервера от атак и злоупотреблений. Применяется сразу — служба antizapret перезапускается",
@@ -82,8 +79,7 @@ const FIELD_SECTIONS: ConfigSection[] = [
   },
   {
     title: "Резервные порты",
-    description:
-      `Альтернативные порты ${protocolLabel("openvpn")} и ${protocolLabel("wireguard")} для обхода блокировок`,
+    description: `Альтернативные порты ${protocolLabel("openvpn")} и ${protocolLabel("wireguard")} для обхода блокировок`,
     icon: Network,
     keys: ["OPENVPN_BACKUP_TCP", "OPENVPN_BACKUP_UDP", "WIREGUARD_BACKUP"],
   },
@@ -143,10 +139,7 @@ export function isFlagOn(value: string | undefined): boolean {
 }
 
 /** Choice-поля WARP: «1» (None) — выключено, остальные значения — включено. */
-export function isFieldOn(
-  field: AntizapretSettingField,
-  value: string | undefined,
-): boolean {
+export function isFieldOn(field: AntizapretSettingField, value: string | undefined): boolean {
   if (field.type === "choice") return Boolean(value) && value !== "1";
   return field.type === "flag" && isFlagOn(value);
 }
@@ -179,9 +172,7 @@ export function groupSchema(schema: AntizapretSettingField[]): GroupedSection[] 
   return sections;
 }
 
-export function indexSectionsByTitle(
-  sections: GroupedSection[],
-): Map<string, GroupedSection> {
+export function indexSectionsByTitle(sections: GroupedSection[]): Map<string, GroupedSection> {
   return new Map(sections.map((section) => [section.title, section]));
 }
 

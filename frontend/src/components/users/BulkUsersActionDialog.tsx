@@ -30,12 +30,7 @@ interface BulkUsersActionDialogProps {
   onDone: () => void
 }
 
-export default function BulkUsersActionDialog({
-  open,
-  onOpenChange,
-  targets,
-  onDone,
-}: BulkUsersActionDialogProps) {
+export default function BulkUsersActionDialog({ open, onOpenChange, targets, onDone }: BulkUsersActionDialogProps) {
   const { error: notifyError, success } = useNotifications()
   const [action, setAction] = useState<BulkUsersAction>('extend')
   const [days, setDays] = useState('30')
@@ -54,6 +49,7 @@ export default function BulkUsersActionDialog({
     if (open && !wasOpen.current) {
       setChosen(targets)
       setAction('extend')
+      setDays('30')
       setDeletePhrase('')
       setResult(null)
       setSubmitting(false)
@@ -61,14 +57,14 @@ export default function BulkUsersActionDialog({
     wasOpen.current = open
   }, [open, targets])
 
+  const badDays = action === 'extend' && (!/^[0-9]+$/.test(days) || Number(days) < 1 || Number(days) > 3650)
   const limitParse = parseTrafficLimitGb(limitGb)
   const limitInvalid = action === 'set_traffic_limit' && limitParse.kind === 'invalid'
-  const deleteBlocked =
-    action === 'delete' && (result !== null || deletePhrase.trim() !== DELETE_PHRASE)
+  const deleteBlocked = action === 'delete' && (result !== null || deletePhrase.trim() !== DELETE_PHRASE)
 
   const buildRequest = (): BulkUsersRequest => {
     const base: BulkUsersRequest = { action, user_ids: targetIds }
-    if (action === 'extend') base.days = Number.parseInt(days, 10) || 30
+    if (action === 'extend') base.days = Number(days)
     if (action === 'suspend') {
       base.reason = reason.trim() || null
       base.show_reason = showReason
@@ -86,7 +82,7 @@ export default function BulkUsersActionDialog({
   }
 
   const handleSubmit = async () => {
-    if (targetIds.length === 0 || limitInvalid || deleteBlocked) return
+    if (badDays || submitting || result || targetIds.length === 0 || limitInvalid || deleteBlocked) return
     setSubmitting(true)
     try {
       const res = await bulkUsers(buildRequest())
@@ -104,6 +100,7 @@ export default function BulkUsersActionDialog({
 
   return (
     <AppDialog
+      className="ru-dialog"
       open={open}
       onOpenChange={onOpenChange}
       title="Массовые действия"
@@ -115,110 +112,113 @@ export default function BulkUsersActionDialog({
         <p className="max-h-24 overflow-y-auto rounded-lg border bg-muted/20 p-2 text-xs [overflow-wrap:anywhere]">
           {chosen.map((u) => u.username).join(', ')}
         </p>
-        <div className="space-y-1.5">
-          <Label htmlFor="bulkAction">Действие</Label>
-          <select
-            id="bulkAction"
-            value={action}
-            onChange={(e) => setAction(e.target.value as BulkUsersAction)}
-            className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-          >
-            {ACTIONS.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.label} — {a.hint}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {action === 'extend' && (
-          <div className="space-y-1.5">
-            <Label htmlFor="bulkDays">Дней</Label>
-            <Input
-              id="bulkDays"
-              type="number"
-              min={1}
-              value={days}
-              onChange={(e) => setDays(e.target.value)}
-              className="h-9 w-32"
-            />
-            <p className="text-xs text-muted-foreground">Бессрочные абоненты останутся бессрочными.</p>
-          </div>
-        )}
-
-        {action === 'suspend' && (
-          <div className="space-y-2">
+        {!result && (
+          <fieldset className="space-y-4 min-w-0" disabled={submitting}>
             <div className="space-y-1.5">
-              <Label htmlFor="bulkReason">Причина (необязательно)</Label>
-              <Input
-                id="bulkReason"
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                className="h-9"
-              />
+              <Label htmlFor="bulkAction">Действие</Label>
+              <select
+                id="bulkAction"
+                value={action}
+                onChange={(e) => setAction(e.target.value as BulkUsersAction)}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+              >
+                {ACTIONS.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.label} — {a.hint}
+                  </option>
+                ))}
+              </select>
             </div>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox checked={showReason} onCheckedChange={(v) => setShowReason(v === true)} />
-              Показывать причину абоненту
-            </label>
-          </div>
-        )}
 
-        {(action === 'suspend' || action === 'resume') && (
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox
-              checked={notifyTelegram}
-              onCheckedChange={(v) => setNotifyTelegram(v === true)}
-            />
-            Уведомить в Telegram
-          </label>
-        )}
-
-        {action === 'set_traffic_limit' && (
-          <div className="space-y-1.5">
-            <Label htmlFor="bulkLimit">Лимит, ГБ (пусто — снять)</Label>
-            <Input
-              id="bulkLimit"
-              inputMode="decimal"
-              value={limitGb}
-              onChange={(e) => setLimitGb(e.target.value)}
-              placeholder="100"
-              className="h-9 w-32"
-            />
-            {limitInvalid && (
-              <p className="text-xs text-destructive">
-                Укажите положительное число ГБ, например 100. Пустое поле снимает лимит.
-              </p>
+            {action === 'extend' && (
+              <div className="space-y-1.5">
+                <Label htmlFor="bulkDays">Дней</Label>
+                <Input
+                  id="bulkDays"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  aria-invalid={badDays}
+                  aria-describedby="bulk-days-note"
+                  value={days}
+                  onChange={(e) => setDays(e.target.value)}
+                  className="h-9 w-32"
+                />
+                <p
+                  id="bulk-days-note"
+                  className={badDays ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}
+                >
+                  {badDays ? 'Введите целое число от 1 до 3650.' : 'Бессрочные абоненты останутся бессрочными.'}
+                </p>
+              </div>
             )}
-          </div>
-        )}
 
-        {action === 'delete' && (
-          <div className="space-y-2">
-            <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
-              Удаление необратимо: {targetIds.length} {pluralRu(targetIds.length, ['абонент', 'абонента', 'абонентов'])}.
-              Конфиги по плану будут удалены, конфиги вне плана перейдут вам заблокированными.
-            </p>
-            <Label htmlFor="bulkDeletePhrase">Введите «{DELETE_PHRASE}» для подтверждения</Label>
-            <Input
-              id="bulkDeletePhrase"
-              value={deletePhrase}
-              onChange={(e) => setDeletePhrase(e.target.value)}
-              autoComplete="off"
-              className="h-9"
-            />
-          </div>
-        )}
+            {action === 'suspend' && (
+              <div className="space-y-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="bulkReason">Причина (необязательно)</Label>
+                  <Input id="bulkReason" value={reason} onChange={(e) => setReason(e.target.value)} className="h-9" />
+                </div>
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={showReason} onCheckedChange={(v) => setShowReason(v === true)} />
+                  Показывать причину абоненту
+                </label>
+              </div>
+            )}
 
+            {(action === 'suspend' || action === 'resume') && (
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox checked={notifyTelegram} onCheckedChange={(v) => setNotifyTelegram(v === true)} />
+                Уведомить в Telegram
+              </label>
+            )}
+
+            {action === 'set_traffic_limit' && (
+              <div className="space-y-1.5">
+                <Label htmlFor="bulkLimit">Лимит, ГБ (пусто — снять)</Label>
+                <Input
+                  id="bulkLimit"
+                  inputMode="decimal"
+                  value={limitGb}
+                  onChange={(e) => setLimitGb(e.target.value)}
+                  placeholder="100"
+                  className="h-9 w-32"
+                />
+                {limitInvalid && (
+                  <p className="text-xs text-destructive">
+                    Укажите положительное число ГБ, например 100. Пустое поле снимает лимит.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {action === 'delete' && (
+              <div className="space-y-2">
+                <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
+                  Будут удалены учётные записи. Выбрано {targetIds.length}{' '}
+                  {pluralRu(targetIds.length, ['абонент', 'абонента', 'абонентов'])}.
+                  Без плана панель удалит конфиги абонента с узлов. При наличии плана удалит конфиги по плану,
+                  а остальные передаст вам заблокированными.
+                </p>
+                <Label htmlFor="bulkDeletePhrase">Введите «{DELETE_PHRASE}» для подтверждения</Label>
+                <Input
+                  id="bulkDeletePhrase"
+                  value={deletePhrase}
+                  onChange={(e) => setDeletePhrase(e.target.value)}
+                  autoComplete="off"
+                  className="h-9"
+                />
+              </div>
+            )}
+          </fieldset>
+        )}{' '}
         {result && (
           <div className="rounded-lg border bg-muted/20 p-2 text-sm">
             <p>
               Успешно: {result.succeeded} · Ошибок: {result.failed.length}
             </p>
-            {result.notified && result.notify_task_id && (
-              <p className="mt-1 text-xs text-muted-foreground">
-                Telegram-уведомления отправляются в фоне
-              </p>
+            {result.notified > 0 && result.notify_task_id && (
+              <p className="mt-1 text-xs text-muted-foreground">Telegram-уведомления отправляются в фоне</p>
             )}
             {result.failed.length > 0 && (
               <ul className="mt-1 max-h-32 space-y-0.5 overflow-y-auto text-xs text-destructive">
@@ -238,25 +238,42 @@ export default function BulkUsersActionDialog({
             )}
           </div>
         )}
-
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
-            Отмена
-          </Button>
-          <Button
-            type="button"
-            variant={action === 'delete' ? 'destructive' : 'default'}
-            onClick={() => void handleSubmit()}
-            disabled={submitting || targetIds.length === 0 || limitInvalid || deleteBlocked}
-          >
-            {submitting ? 'Выполнение…' : `${ACTIONS.find((a) => a.id === action)?.label}: ${targetIds.length}`}
-          </Button>
-        </div>
-        {targetIds.length === 0 && (
-          <p className="text-xs text-muted-foreground">
-            Отметьте абонентов галочками.
-          </p>
+        {result ? (
+          <div className="flex flex-wrap justify-end gap-2">
+            {!!result.failed.length && (
+              <Button
+                variant="outline"
+                type="button"
+                onClick={() => {
+                  const failedIds = new Set(result.failed.map((f) => f.user_id))
+                  setChosen(chosen.filter((u) => failedIds.has(u.id)))
+                  setResult(null)
+                  setDeletePhrase('')
+                }}
+              >
+                Только с ошибками · {result.failed.length}
+              </Button>
+            )}
+            <Button type="button" onClick={() => onOpenChange(false)}>
+              Готово
+            </Button>
+          </div>
+        ) : (
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
+              Отмена
+            </Button>
+            <Button
+              type="button"
+              variant={action === 'delete' ? 'destructive' : 'default'}
+              onClick={() => void handleSubmit()}
+              disabled={submitting || badDays || targetIds.length === 0 || limitInvalid || deleteBlocked}
+            >
+              {submitting ? 'Выполнение…' : `${ACTIONS.find((a) => a.id === action)?.label}: ${targetIds.length}`}
+            </Button>
+          </div>
         )}
+        {targetIds.length === 0 && <p className="text-xs text-muted-foreground">Отметьте абонентов галочками.</p>}
       </div>
     </AppDialog>
   )

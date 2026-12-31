@@ -125,6 +125,9 @@ export function useTelegramSettings() {
     }
   }, [applyUsers])
 
+  const [revision, reset] = useState(0)
+  const [relayDraft, setRelayDraft] = useState(false)
+  const [limitDraft, setLimitDraft] = useState(false)
   const loadSettings = useCallback(
     async (options: { keepBotForm?: boolean } = {}) => {
       const [tgResult, notifyResult] = await Promise.allSettled([
@@ -133,7 +136,14 @@ export function useTelegramSettings() {
       ])
       if (tgResult.status === 'fulfilled') {
         setSettings(tgResult.value)
-        if (!options.keepBotForm) applyBotForm(tgResult.value)
+        if (!options.keepBotForm) {
+          applyBotForm(tgResult.value)
+          setBotToken('')
+          setOidcClientSecret('')
+          setRelayDraft(false)
+          setLimitDraft(false)
+          reset((r) => r + 1)
+        }
         applyDeliveryForm(tgResult.value)
       }
       if (notifyResult.status === 'fulfilled') applyNotifyForm(notifyResult.value)
@@ -188,21 +198,14 @@ export function useTelegramSettings() {
     [linkedAdmins, linkedUsersLoaded],
   )
   const recipientsAll = notifyRecipientsAll
-  const notifyRecipients = notifyRecipientsSummary(
-    notifyRecipientIds,
-    linkedAdminIds,
-    notifyRecipientsAll,
-  )
+  const notifyRecipients = notifyRecipientsSummary(notifyRecipientIds, linkedAdminIds, notifyRecipientsAll)
   const hasNotifyRecipients = notifyRecipients.hasRecipients
   const notifyAllAdmins = notifyRecipients.usesAllAdmins
   const hasBackupRecipients = chatIds.length > 0
-  const setNotifyRecipientIds = useCallback(
-    (ids: number[] | ((prev: number[]) => number[])) => {
-      setNotifyRecipientsAll(false)
-      setNotifyRecipientIdsState(ids)
-    },
-    [],
-  )
+  const setNotifyRecipientIds = useCallback((ids: number[] | ((prev: number[]) => number[])) => {
+    setNotifyRecipientsAll(false)
+    setNotifyRecipientIdsState(ids)
+  }, [])
   const selectAllNotifyRecipients = useCallback(() => {
     setNotifyRecipientIdsState([])
     setNotifyRecipientsAll(true)
@@ -218,44 +221,38 @@ export function useTelegramSettings() {
     }
     return nodeOfflineGraceMinutes.trim() !== graceSecondsToMinutes(adminNotify.node_offline_grace_seconds)
   }, [adminNotify, notifyRecipientsAll, notifyRecipientIds, eventToggles, nodeOfflineGraceMinutes])
-  const hasUnsavedChanges = useMemo(() => {
-    if (notifySettingsDirty || botToken || oidcClientSecret) return true
-    if (!settings) return false
-    const savedIds = savedChatIds(settings)
-    return (
-      botUsername !== settings.bot_username ||
-      authMaxAge !== String(settings.auth_max_age_seconds || 300) ||
-      authMethod !== normalizeAuthMethod(settings.auth_method) ||
-      oidcClientId !== (settings.oidc_client_id || '') ||
-      pendingRequestCap !== (settings.pending_request_cap ?? 50) ||
-      notifyEnabled !== settings.notify_enabled ||
-      notifyOnBackup !== settings.notify_on_backup ||
-      savedIds.length !== chatIds.length ||
-      savedIds.some((id, index) => id !== chatIds[index])
-    )
-  }, [
-    notifySettingsDirty,
-    botToken,
-    oidcClientSecret,
-    settings,
-    botUsername,
-    authMaxAge,
-    authMethod,
-    oidcClientId,
-    pendingRequestCap,
-    notifyEnabled,
-    notifyOnBackup,
-    chatIds,
-  ])
+  const dirty = {
+    miniapp: false,
+    relay: relayDraft,
+    interactive:
+      relayDraft || limitDraft || !!(settings && pendingRequestCap !== (settings.pending_request_cap ?? 50)),
+    bot: !!(
+      settings &&
+      (botToken ||
+        oidcClientSecret ||
+        botUsername !== settings.bot_username ||
+        authMethod !== normalizeAuthMethod(settings.auth_method) ||
+        oidcClientId !== (settings.oidc_client_id || '') ||
+        authMaxAge !== String(settings.auth_max_age_seconds || 300))
+    ),
+    notify: !!(
+      settings &&
+      (notifySettingsDirty ||
+        notifyEnabled !== settings.notify_enabled ||
+        notifyOnBackup !== settings.notify_on_backup ||
+        JSON.stringify(chatIds) !== JSON.stringify(savedChatIds(settings)))
+    ),
+  }
+  const hasUnsavedChanges = dirty.bot || dirty.interactive || dirty.notify
   // Карточки и предупреждения показывают то, что уже действует, а не выбранное в форме.
   const savedNotifyEnabled = Boolean(settings?.notify_enabled)
   const savedNotifyOnBackup = Boolean(settings?.notify_on_backup)
   useUnsavedGuard(hasUnsavedChanges)
   const notifyTestBlocked = useCallback(() => {
-    if (!notifySettingsDirty) return false
+    if (!dirty.notify) return false
     notifyError('Сначала сохраните настройки уведомлений — тест отправится сохранённым получателям')
     return true
-  }, [notifySettingsDirty, notifyError])
+  }, [dirty.notify, notifyError])
 
   const handleSaveBot = async (e: FormEvent) => {
     e.preventDefault()
@@ -269,8 +266,6 @@ export function useTelegramSettings() {
         auth_max_age_seconds: authMethod === 'legacy' && Number.isFinite(maxAge) ? maxAge : undefined,
         oidc_client_id: authMethod === 'oidc' ? oidcClientId.trim() || undefined : undefined,
         oidc_client_secret: authMethod === 'oidc' && oidcClientSecret ? oidcClientSecret : undefined,
-        accept_access_requests: acceptAccessRequests,
-        pending_request_cap: pendingRequestCap,
       })
       setSettings(updated)
       setBotUsername(updated.bot_username)
@@ -279,8 +274,6 @@ export function useTelegramSettings() {
       setOidcClientId(updated.oidc_client_id || '')
       setOidcClientSecret('')
       setBotToken('')
-      setAcceptAccessRequests(Boolean(updated.accept_access_requests))
-      setPendingRequestCap(updated.pending_request_cap ?? 50)
       if (updated.webhook_error) notifyError(updated.webhook_error)
       else success('Настройки бота сохранены')
     } catch (err) {
@@ -308,7 +301,8 @@ export function useTelegramSettings() {
     try {
       const graceMinutes = Math.max(1, Math.min(1440, Number.parseInt(nodeOfflineGraceMinutes, 10) || 3))
       const graceChanged =
-        !adminNotify || nodeOfflineGraceMinutes.trim() !== graceSecondsToMinutes(adminNotify.node_offline_grace_seconds)
+        !adminNotify ||
+        nodeOfflineGraceMinutes.trim() !== graceSecondsToMinutes(adminNotify.node_offline_grace_seconds)
       const serverChatIds = settings ? savedChatIds(settings) : []
       const tgPatch: Parameters<typeof updateTelegramSettings>[0] = {}
       if (!settings || notifyEnabled !== settings.notify_enabled) {
@@ -567,6 +561,14 @@ export function useTelegramSettings() {
     load,
     loadUsers,
     hasUnsavedChanges,
+    dirty,
+    resetDelivery: () => {
+      if (settings) applyDeliveryForm(settings)
+      if (adminNotify) applyNotifyForm(adminNotify)
+    },
+    revision,
+    setRelayDraft,
+    setLimitDraft,
     savedNotifyEnabled,
     savedNotifyOnBackup,
     loginConfigured,

@@ -44,7 +44,10 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('BulkUsersActionDialog: снимок выборки', () => {
-  it('повторное применение после очистки выбора шлёт исходных абонентов, а не весь фильтр', async () => {
+  it('после частичного успеха разрешает повторить только для неуспешных записей исходной выборки', async () => {
+    usersApi.bulkUsers.mockResolvedValueOnce({
+      ...okResult, succeeded: 1, failed: [{ user_id: 2, username: 'u2', error: 'failed' }],
+    })
     const onDone = vi.fn()
     const view = render(
       <BulkUsersActionDialog open onOpenChange={vi.fn()} targets={users([1, 2])} onDone={onDone} />,
@@ -58,18 +61,19 @@ describe('BulkUsersActionDialog: снимок выборки', () => {
       user_ids: [1, 2],
     })
     expect(onDone).toHaveBeenCalledTimes(1)
-    expect(await screen.findByText(/Успешно: 2/)).toBeTruthy()
+    expect(await screen.findByText(/failed/)).toBeTruthy()
 
     view.rerender(
       <BulkUsersActionDialog open onOpenChange={vi.fn()} targets={users([1, 2, 3, 4])} onDone={onDone} />,
     )
 
-    expect(screen.getByText('Абонентов в выборке: 2')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /: \d+$/ }))
+    expect(screen.queryByRole('button', { name: /: \d+$/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /· 1$/ }))
+    fireEvent.click(screen.getByRole('button', { name: /: 1$/ }))
     await waitFor(() => expect(usersApi.bulkUsers).toHaveBeenCalledTimes(2))
     expect(usersApi.bulkUsers.mock.calls[1][0]).toMatchObject({
       action: 'extend',
-      user_ids: [1, 2],
+      user_ids: [2],
     })
   })
 })

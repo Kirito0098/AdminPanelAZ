@@ -343,28 +343,31 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
 
   return (
     <div className="space-y-6">
-      <StatusPanel title="Анализ лога DPI checker" icon={FlaskConical}>
-        <div className="space-y-2 text-sm text-muted-foreground">
-          <p>
-            Вставьте лог с{' '}
-            <a
-              href={DPI_CHECKER_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline"
-            >
-              TCP 16-20 checker
-              <ExternalLink size={12} />
-            </a>
-            . Рекомендации рассчитаны для <strong className="font-medium text-foreground">выборочной</strong>{' '}
-            маршрутизации CIDR — checker нужно запускать <strong className="font-medium text-foreground">без VPN</strong>.
-          </p>
-          <p>
-            «Обнаружено» означает таймаут POST ~64 KB, а не «сайт не открывается». Для каждого списка показываем
-            узел проверки и hostname.
-          </p>
-        </div>
-      </StatusPanel>
+      <details className="rt-extra">
+        <summary>Формат лога и обозначения DPI checker</summary>
+        <StatusPanel title="Анализ лога DPI checker" icon={FlaskConical}>
+          <div className="space-y-2 text-sm text-muted-foreground">
+            <p>
+              Вставьте лог с{' '}
+              <a
+                href={DPI_CHECKER_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline"
+              >
+                TCP 16-20 checker
+                <ExternalLink size={12} />
+              </a>
+              . Рекомендации рассчитаны для <strong className="font-medium text-foreground">выборочной</strong>{' '}
+              маршрутизации CIDR — checker нужно запускать <strong className="font-medium text-foreground">без VPN</strong>.
+            </p>
+            <p>
+              «Обнаружено» означает таймаут POST ~64 KB, а не «сайт не открывается». Для каждого списка показываем
+              узел проверки и hostname.
+            </p>
+          </div>
+        </StatusPanel>
+      </details>
 
       <div className="rounded-xl border bg-card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

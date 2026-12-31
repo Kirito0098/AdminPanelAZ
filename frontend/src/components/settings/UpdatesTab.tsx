@@ -1,17 +1,17 @@
+import './RelayOperations.css'
 import { pluralRu } from '@/lib/plural'
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useFeatureModules } from '@/context/FeatureModulesContext'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
+import { Link } from 'react-router-dom'
+import { CheckCircle2, Download, GitCommit, Package, RefreshCw, Rocket, Server, Sparkles } from 'lucide-react'
 import {
-  CheckCircle2,
-  Download,
-  GitCommit,
-  Package,
-  RefreshCw,
-  Rocket,
-  Server,
-  Sparkles,
-} from 'lucide-react'
-import { ApiError, applySystemUpdate, checkSystemUpdates, getLatestChangelog, getServerConfigPreview } from '@/api/client'
+  ApiError,
+  applySystemUpdate,
+  checkSystemUpdates,
+  getLatestChangelog,
+  getServerConfigPreview,
+} from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import {
@@ -127,36 +127,46 @@ export default function UpdatesTab() {
   const [updating, setUpdating] = useState(false)
   const [changelogOpen, setChangelogOpen] = useState(false)
   const [pendingChangelogOpen, setPendingChangelogOpen] = useState(false)
-  const [serverPending, setServerPending] = useState(0)
-  const navigate = useNavigate()
+  const { isEnabled, isSettingsTabEnabled } = useFeatureModules()
+  const diagnostics = isSettingsTabEnabled('tests') && isEnabled('system_updates')
+  const requests = useLatestRequest(diagnostics)
+  const [serverPending, setServerPending] = useState<number | 'unknown' | null>(null)
 
   const load = async (force = false) => {
+    const current = requests.begin()
+    setServerPending(null)
     setLoading(true)
     try {
       const [updates, changelogResp] = await Promise.all([
         checkSystemUpdates(force),
         getLatestChangelog().catch(() => null),
       ])
+      if (!current()) return
       setInfo(updates)
       setCheckError(updates.error || null)
       setChangelog(changelogResp)
-      if (!updates.updates_available) {
-        getServerConfigPreview()
-          .then((preview) => setServerPending(preview.pending))
-          .catch(() => setServerPending(0))
+      if (diagnostics && !updates.updates_available && !updates.update_incomplete) {
+        void getServerConfigPreview()
+          .then(({ pending }) => {
+            if (current()) setServerPending(Number.isInteger(pending) && pending >= 0 ? pending : 'unknown')
+          })
+          .catch(() => {
+            if (current()) setServerPending('unknown')
+          })
       }
     } catch (err) {
+      if (!current()) return
       const message = err instanceof ApiError ? err.message : 'Ошибка проверки обновлений'
       setCheckError(message)
       notifyError(message)
     } finally {
-      setLoading(false)
+      if (current()) setLoading(false)
     }
   }
 
   useEffect(() => {
-    load()
-  }, [])
+    void load()
+  }, [diagnostics])
 
   const handleUpdate = () => {
     const artifactMissing = Boolean(canApply && info?.frontend_artifact_ready === false)
@@ -244,32 +254,31 @@ export default function UpdatesTab() {
   const latestRelease = changelog?.latest_release
   const pendingRelease = changelog?.pending
   const showPendingUnreleased =
-    hasUpdate &&
-    pendingRelease?.sections?.length &&
-    pendingRelease.version.toLowerCase() === 'unreleased'
-  const changelogSourceLabel =
-    changelog?.source === 'git' ? 'с origin/main на GitHub' : 'с GitHub (raw)'
+    hasUpdate && pendingRelease?.sections?.length && pendingRelease.version.toLowerCase() === 'unreleased'
+  const changelogSourceLabel = changelog?.source === 'git' ? 'с origin/main на GitHub' : 'с GitHub (raw)'
   const statusBadge = incomplete
     ? { variant: 'destructive' as const, label: 'Обновление не завершено' }
     : hasUpdate
-    ? { variant: 'warning' as const, label: 'Доступно обновление' }
-    : checkError
-      ? { variant: 'destructive' as const, label: 'Ошибка проверки' }
-      : { variant: 'success' as const, label: 'Актуальная версия' }
+      ? { variant: 'warning' as const, label: 'Доступно обновление' }
+      : checkError
+        ? { variant: 'destructive' as const, label: 'Ошибка проверки' }
+        : { variant: 'success' as const, label: 'Актуальная версия' }
   const statusDescription = incomplete
     ? 'Прошлое обновление оборвалось: код уже новый, а зависимости или интерфейс — нет. Завершите его до перезапуска панели.'
     : hasUpdate
-    ? 'Новая версия готова к установке. Процесс может занять до 15–20 минут и завершится перезапуском панели.'
-    : checkError
-      ? 'Проверьте подключение к GitHub и доступ к репозиторию на сервере.'
-      : 'Установлена последняя версия с сервера разработчиков. Проверяйте обновления периодически.'
+      ? 'Новая версия готова к установке. Процесс может занять до 15–20 минут и завершится перезапуском панели.'
+      : checkError
+        ? 'Проверьте подключение к GitHub и доступ к репозиторию на сервере.'
+        : 'Установлена последняя версия с сервера разработчиков. Проверяйте обновления периодически.'
 
   return (
-    <div className="space-y-4">
+    <div className="ro-ops space-y-4">
       <ConfirmDialogHost dialogProps={dialogProps} />
       <InlineProgressBar active={updating} label="Применение обновления..." />
 
       <SettingsToolbar
+        title="Версия панели"
+        meta={statusDescription}
         actions={
           <>
             <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
@@ -287,10 +296,8 @@ export default function UpdatesTab() {
         }
       />
 
-      <p className="text-sm text-muted-foreground">{statusDescription}</p>
-
       {info ? (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="ro-stats">
           <SettingsStatCard
             label="Установлено"
             value={changelog?.installed_version ? `v${changelog.installed_version}` : shortHash(info.local_hash)}
@@ -311,36 +318,51 @@ export default function UpdatesTab() {
           />
           <SettingsStatCard
             label="Статус"
-            value={<Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>}
-            hint={incomplete ? 'можно завершить ниже' : hasUpdate ? 'обновление готово к установке' : checkError ? 'проверка не удалась' : 'обновлений нет'}
+            value={<span className="text-sm">{statusBadge.label}</span>}
+            hint={
+              incomplete
+                ? 'можно завершить ниже'
+                : hasUpdate
+                  ? 'обновление готово к установке'
+                  : checkError
+                    ? 'проверка не удалась'
+                    : 'обновлений нет'
+            }
           />
         </div>
       ) : null}
 
-            <SettingsAlert variant="info" title="Что меняет обновление панели">
-              <p>
-                Обновление панели меняет только код, зависимости и интерфейс. Nginx, сайты на других
-                доменах/поддоменах, пакеты и firewall не трогаются — для них откройте «Проверка работы →
-                Настройки сервера».
-              </p>
-              <Button
-                size="sm"
-                variant="outline"
-                className="mt-3"
-                onClick={() => navigate('/settings/tests?tab=server')}
-              >
-                Настройки сервера
-              </Button>
-            </SettingsAlert>
+      <div className="ro-note">
+        <p>
+          Обновятся код, зависимости и интерфейс панели. Nginx, сайты, системные пакеты и сетевые правила настраиваются
+          отдельно.
+        </p>
+        {diagnostics && (serverPending === null || serverPending === 0) && (
+          <Link to="/settings/tests?tab=server">Настройки сервера →</Link>
+        )}
+      </div>
 
-      {!canApply && serverPending > 0 ? (
-        <SettingsAlert variant="warning" title={`Осталось обновить настройки сервера: ${serverPending}`}>
-          <p>Обновление через панель не меняет nginx, системные пакеты и команду adminpanelaz. Это можно сделать отсюда.</p>
-          <Button size="sm" variant="outline" className="mt-3" onClick={() => navigate('/settings/tests?tab=server')}>
-            Открыть
-          </Button>
-        </SettingsAlert>
-      ) : null}
+      {diagnostics && !canApply && serverPending !== null && serverPending !== 0 && (
+        <div role={serverPending === 'unknown' ? 'alert' : 'status'}>
+          <SettingsAlert
+            variant="warning"
+            title={
+              serverPending === 'unknown'
+                ? 'Состояние настроек сервера неизвестно'
+                : 'Осталось обновить настройки сервера · ' + serverPending
+            }
+          >
+            <p>
+              {serverPending === 'unknown'
+                ? 'Панель не смогла проверить настройки сервера. Повторите проверку или откройте диагностику.'
+                : 'Проверьте список изменений в диагностике перед применением.'}
+            </p>
+            <Button size="sm" variant="outline" className="mt-3" asChild>
+              <Link to="/settings/tests?tab=server">Открыть диагностику</Link>
+            </Button>
+          </SettingsAlert>
+        </div>
+      )}
 
       {checkError && (
         <SettingsAlert variant="danger" title="Ошибка проверки">
@@ -404,9 +426,7 @@ export default function UpdatesTab() {
             {info?.frontend_artifact_ready === false ? (
               <SettingsAlert variant="danger" title="Готовой сборки интерфейса нет">
                 {info.frontend_artifact_reason || 'Сборки для нового коммита ещё нет на GitHub.'}{' '}
-                {info.local_build_risky
-                  ? 'На сервере мало RAM/swap: сборка на сервере может упасть. '
-                  : ''}
+                {info.local_build_risky ? 'На сервере мало RAM/swap: сборка на сервере может упасть. ' : ''}
                 Лучше дождаться публикации сборки CI (2–5 минут) и нажать «Проверить снова».
               </SettingsAlert>
             ) : null}
@@ -421,13 +441,11 @@ export default function UpdatesTab() {
               <Link to="/settings/backup" className="font-medium text-primary underline-offset-4 hover:underline">
                 резервную копию
               </Link>{' '}
-              базы и настроек, а при нехватке места или ошибке pip
-              обновление не начнётся. Панель ненадолго перезапустится — дождитесь завершения процесса.
+              базы и настроек, а при нехватке места или ошибке pip обновление не начнётся. Панель ненадолго
+              перезапустится — дождитесь завершения процесса.
             </SettingsAlert>
             <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-xs text-muted-foreground">
-                Прогресс отображается в строке состояния вверху страницы
-              </p>
+              <p className="text-xs text-muted-foreground">Прогресс отображается в строке состояния вверху страницы</p>
               <Button
                 variant="destructive"
                 size="lg"

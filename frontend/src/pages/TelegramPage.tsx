@@ -1,3 +1,5 @@
+import { useEffect } from 'react'
+import '@/components/telegram/telegram.css'
 import { Bell, Bot, Route, Send, Smartphone, WifiOff } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Navigate } from 'react-router-dom'
@@ -6,7 +8,6 @@ import TelegramDisableSection from '@/components/telegram/TelegramDisableSection
 import TelegramHero from '@/components/telegram/TelegramHero'
 import TelegramOverviewCards from '@/components/telegram/TelegramOverviewCards'
 import TelegramSettingsPanel from '@/components/telegram/TelegramSettingsPanel'
-import { TELEGRAM_TAB_META } from '@/components/telegram/telegramLabels'
 import { useTelegramSettings, type TelegramSection } from '@/components/telegram/useTelegramSettings'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Button } from '@/components/ui/button'
@@ -35,15 +36,30 @@ export default function TelegramPage() {
 
 function TelegramPageContent() {
   // Неизвестное значение (в том числе старый алиас `?tab=auth`) даёт `bot`.
-  const [tab, navigateTab] = usePageTab<TelegramSection>({ tabs: TAB_IDS, fallback: 'bot' })
+  const [requested, navigateTab] = usePageTab<TelegramSection>({ tabs: TAB_IDS, fallback: 'bot' })
   const tg = useTelegramSettings()
 
-  const activeTabMeta = TELEGRAM_TAB_META[tab]
+  const tab = requested === 'relay' ? 'interactive' : requested
+  const showRelay = () => document.getElementById('tg-connection')?.scrollIntoView?.({ block: 'center' })
+  useEffect(() => {
+    if (requested === 'relay' && !tg.loading) showRelay()
+  }, [requested, tg.loading])
+  const visit = (next: TelegramSection) => {
+    if (next === 'relay' && requested === 'relay') showRelay()
+    else navigateTab(next)
+  }
+  const names = {
+    relay: 'Связь',
+    bot: 'Бот и вход',
+    miniapp: 'Mini App',
+    interactive: 'Команды и связь',
+    notify: 'Уведомления',
+  }
 
   // Ошибка загрузки не должна выглядеть как «Не настроен»: показываем причину и повтор.
   if (tg.loadError && !tg.settings) {
     return (
-      <div className="space-y-5">
+      <div className="tg-page space-y-4">
         <TelegramHero tg={tg} />
         <Card>
           <CardContent>
@@ -65,7 +81,7 @@ function TelegramPageContent() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="tg-page space-y-4">
       <TelegramHero tg={tg} />
 
       {tg.loadError && tg.settings && (
@@ -77,7 +93,7 @@ function TelegramPageContent() {
               variant="outline"
               size="sm"
               onClick={() => void tg.load()}
-              disabled={tg.loading}
+              disabled={tg.loading || tg.hasUnsavedChanges}
             >
               Повторить
             </Button>
@@ -85,37 +101,63 @@ function TelegramPageContent() {
         </SettingsAlert>
       )}
 
-      <TelegramOverviewCards tg={tg} loading={tg.loading} onNavigate={navigateTab} />
+      <TelegramOverviewCards tg={tg} loading={tg.loading} onNavigate={visit} />
 
       <TelegramAlerts tg={tg} />
 
-      <Tabs value={tab} onValueChange={(value) => navigateTab(value as TelegramSection)} className="space-y-4">
+      <Tabs
+        value={tab}
+        onValueChange={(value) => navigateTab(value as TelegramSection)}
+        className="space-y-4"
+      >
         <div className="space-y-2">
-          <TabsList className="flex h-auto flex-wrap gap-1 bg-muted/50 p-1">
-            {TELEGRAM_TABS.map((item) => {
-              const meta = TELEGRAM_TAB_META[item.id]
+          <TabsList className="tg-tabs">
+            {TELEGRAM_TABS.filter((item) => item.id !== 'relay').map((item) => {
               return (
-                <TabsTrigger key={item.id} value={item.id} className="gap-1.5">
+                <TabsTrigger
+                  key={item.id}
+                  value={item.id}
+                  className="gap-1.5"
+                  data-dirty={tg.dirty[item.id] || undefined}
+                >
                   <item.icon size={14} />
-                  <span className="hidden sm:inline">{meta.label}</span>
-                  <span className="sm:hidden">{meta.shortLabel}</span>
+                  <span className="hidden sm:inline">{names[item.id]}</span>
+                  <span className="sm:hidden">
+                    {
+                      {
+                        bot: 'Бот',
+                        miniapp: 'Mini App',
+                        interactive: 'Команды',
+                        relay: 'Узел',
+                        notify: 'События',
+                      }[item.id]
+                    }
+                  </span>
                 </TabsTrigger>
               )
             })}
           </TabsList>
-          {activeTabMeta && (
-            <p className="px-1 text-xs text-muted-foreground">{activeTabMeta.description}</p>
-          )}
         </div>
 
-        {TELEGRAM_TABS.map((item) => (
-          <TabsContent key={item.id} value={item.id} className="mt-0">
-            <TelegramSettingsPanel tg={tg} activeTab={item.id} onNavigate={navigateTab} />
+        {TELEGRAM_TABS.filter((item) => item.id !== 'relay').map((item) => (
+          <TabsContent
+            forceMount
+            hidden={tab !== item.id}
+            key={item.id + tg.revision}
+            value={item.id}
+            className="mt-0"
+          >
+            <TelegramSettingsPanel tg={tg} activeTab={item.id} />
           </TabsContent>
         ))}
       </Tabs>
 
-      <TelegramDisableSection />
+      {tab === 'bot' && (
+        <details className="tg-disable">
+          <summary>Управление модулем</summary>
+          <TelegramDisableSection />
+        </details>
+      )}
     </div>
   )
 }

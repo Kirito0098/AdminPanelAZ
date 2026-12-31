@@ -182,6 +182,7 @@ export async function applyScenarioPreset(preset: string) {
     requires_restart: boolean
     impact?: ScenarioPresetImpact
     workers_disabled?: string[]
+    toggles?: FeatureTogglesResponse
     presets: ScenarioPresetsResponse
   }>(`/feature-toggles/apply-preset?preset=${encodeURIComponent(preset)}`, {
     method: 'POST',

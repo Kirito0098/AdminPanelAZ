@@ -14,11 +14,7 @@ import UserSection from './UserSection'
 
 interface UserAccountSectionProps {
   user: UserProvisionSummary
-  onSave: (
-    id: number,
-    data: Partial<UserUpdatePayload>,
-    message?: string,
-  ) => boolean | void | Promise<boolean | void>
+  onSave: (id: number, data: Partial<UserUpdatePayload>, message?: string) => boolean | void | Promise<boolean | void>
   onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
 }
 
@@ -51,9 +47,7 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
     try {
       const data = await createUserTelegramLinkCode(user.id)
       setLinkCode(data.code)
-      success(
-        `Команда привязки: /link ${data.code} (действует ${Math.round(data.expires_in_seconds / 60)} мин.)`,
-      )
+      success(`Команда привязки: /link ${data.code} (действует ${Math.round(data.expires_in_seconds / 60)} мин.)`)
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Ошибка создания кода')
     } finally {
@@ -91,20 +85,11 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
   }
 
   return (
-    <div className="space-y-3">
-      <UserSection
-        icon={LogIn}
-        title="Вход в панель"
-        description="Доступ абонента к админ-панели — не влияет на конфиги и Telegram."
-      >
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/20 px-3 py-2.5">
-            <div className="space-y-0.5">
-              <Label htmlFor="accountPanelLogin">Разрешить вход в панель</Label>
-              <p className="text-xs text-muted-foreground">
-                Выкл. — абонент не сможет войти под своим логином
-              </p>
-            </div>
+    <div className="rp-layout rp-account">
+      <UserSection icon={LogIn} title="Вход в панель" description="Доступ к VPN и Telegram не изменится.">
+        <div className="rp-edit">
+          <div className="rp-allow">
+            <Label htmlFor="accountPanelLogin">Разрешить вход</Label>
             <Switch
               id="accountPanelLogin"
               checked={panelLogin}
@@ -115,47 +100,45 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
             />
           </div>
           {panelLogin ? (
-            <div className="space-y-1.5 rounded-lg border bg-muted/20 px-3 py-2.5">
-              <Label htmlFor="accountPassword">Сброс пароля</Label>
+            <div className="rp-password">
+              <Label htmlFor="accountPassword">Новый пароль</Label>
               <Input
                 id="accountPassword"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Новый пароль (минимум 4 символа)"
+                placeholder="Минимум 4 символа"
                 className="h-9"
               />
-              <p className="text-xs text-muted-foreground">
-                Оставьте пустым, чтобы не менять пароль
-              </p>
+              <p className="text-xs text-muted-foreground">Оставьте пустым, чтобы сохранить текущий пароль.</p>
             </div>
           ) : (
-            <p className="rounded-lg border border-dashed bg-muted/10 px-3 py-2.5 text-xs text-muted-foreground">
-              Вход в панель выключен — пароль не нужен. Включите вход, чтобы задать новый.
-            </p>
+            <p className="rp-off text-xs text-muted-foreground">Чтобы изменить пароль, разрешите вход в панель.</p>
           )}
-          <Button type="button" onClick={() => void handleSave()} disabled={!hasChanges} title={!hasChanges ? 'Нет изменений' : undefined}>
+          <Button
+            type="button"
+            onClick={() => void handleSave()}
+            disabled={!hasChanges}
+            title={!hasChanges ? 'Нет изменений' : undefined}
+          >
             Сохранить
           </Button>
         </div>
       </UserSection>
 
-      <UserSection
-        icon={StickyNote}
-        title="Заметка"
-        description="Внутренняя заметка администратора — видна только в панели."
-      >
-        <div className="space-y-2">
+      <UserSection icon={StickyNote} title="Заметка" description="Видна только администраторам панели.">
+        <div className="rp-edit">
           <textarea
+            aria-label="Заметка администратора"
             value={note}
             onChange={(e) => setNote(e.target.value)}
             rows={3}
             maxLength={2000}
-            placeholder="Например: оплатил до 1 декабря, VIP…"
+            placeholder="Добавьте заметку об абоненте…"
             className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
           />
-          <p className="text-xs text-muted-foreground">До 2000 символов</p>
-          <Button type="button" onClick={handleSaveNote}>
+          <p className="text-xs text-muted-foreground">{note.length} / 2000</p>
+          <Button type="button" disabled={note.trim() === (user.note ?? '').trim()} onClick={handleSaveNote}>
             Сохранить заметку
           </Button>
         </div>
@@ -178,30 +161,25 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
             </div>
           ) : null}
           <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            onClick={handleCreateLinkCode}
-            disabled={linkCodeLoading}
-            className="w-full sm:w-auto"
-          >
-            {linkCodeLoading ? (
-              'Создание…'
-            ) : (
-              <>
-                <Phone size={15} /> {user.telegram_id ? 'Перепривязать' : 'Получить код'}
-              </>
-            )}
-          </Button>
-          {user.telegram_id ? (
             <Button
               type="button"
-              variant="outline"
-              onClick={() => setUnlinkOpen(true)}
+              onClick={handleCreateLinkCode}
+              disabled={linkCodeLoading}
               className="w-full sm:w-auto"
             >
-              <Link2Off size={15} /> Отвязать
+              {linkCodeLoading ? (
+                'Создание…'
+              ) : (
+                <>
+                  <Phone size={15} /> {user.telegram_id ? 'Перепривязать' : 'Получить код'}
+                </>
+              )}
             </Button>
-          ) : null}
+            {user.telegram_id ? (
+              <Button type="button" variant="outline" onClick={() => setUnlinkOpen(true)} className="w-full sm:w-auto">
+                <Link2Off size={15} /> Отвязать
+              </Button>
+            ) : null}
           </div>
           {linkCode && (
             <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2.5">
@@ -237,12 +215,7 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
             : 'Абонент будет удалён без возможности восстановления. Что делать с конфигами на серверах — выберите при подтверждении.'
         }
       >
-        <Button
-          type="button"
-          variant="destructive"
-          onClick={openDelete}
-          className="w-full sm:w-auto"
-        >
+        <Button type="button" variant="destructive" onClick={openDelete} className="w-full sm:w-auto">
           <Trash2 size={15} />
           Удалить абонента
         </Button>
@@ -254,9 +227,8 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
         title="Отвязать Telegram?"
         description={
           <>
-            У аккаунта «<strong>{user.username}</strong>» отвяжется Telegram ID{' '}
-            <strong>{user.telegram_id}</strong>. Бот перестанет ему писать, вход через Telegram
-            пропадёт.
+            У аккаунта «<strong>{user.username}</strong>» отвяжется Telegram ID <strong>{user.telegram_id}</strong>. Бот
+            перестанет ему писать, вход через Telegram пропадёт.
           </>
         }
         confirmLabel="Отвязать"

@@ -1,12 +1,9 @@
-import { RefreshCw, Send } from 'lucide-react'
+import { RefreshCw, BookOpen } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Skeleton } from '@/components/ui/skeleton'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
-import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { DOCS } from '@/lib/docsUrls'
-import { cn } from '@/lib/utils'
 import type { TelegramSettingsHook } from './useTelegramSettings'
 
 interface TelegramHeroProps {
@@ -27,10 +24,14 @@ function overallStatus(tg: TelegramSettingsHook) {
     return { label: 'Узел не отвечает', variant: 'warning' as const, dot: 'bg-amber-500' }
   }
   if (tg.settings?.auth_method === 'none') {
-    return { label: 'Вход через Telegram выключен', variant: 'secondary' as const, dot: 'bg-muted-foreground' }
+    return {
+      label: 'Вход через Telegram выключен',
+      variant: 'secondary' as const,
+      dot: 'bg-muted-foreground',
+    }
   }
   if (tg.loginConfigured) {
-    return { label: 'Всё работает', variant: 'success' as const, dot: 'bg-emerald-500' }
+    return { label: 'Настроен', variant: 'success' as const, dot: 'bg-emerald-500' }
   }
   return { label: 'Настройка не завершена', variant: 'warning' as const, dot: 'bg-amber-500' }
 }
@@ -38,7 +39,6 @@ function overallStatus(tg: TelegramSettingsHook) {
 export default function TelegramHero({ tg }: TelegramHeroProps) {
   const { confirm, dialogProps } = useConfirmDialog()
   const status = overallStatus(tg)
-  const botLabel = tg.botUsername ? `@${tg.botUsername.replace(/^@/, '')}` : null
 
   const refresh = () => {
     if (!tg.hasUnsavedChanges) {
@@ -55,52 +55,28 @@ export default function TelegramHero({ tg }: TelegramHeroProps) {
   }
 
   return (
-    <PageSectionHeader
-      card
-      icon={Send}
-      title="Telegram"
-      iconClassName="bg-sky-500/10 text-sky-600 dark:text-sky-400"
-      titleAddon={
-        tg.loading ? (
-          <Skeleton className="h-6 w-24 rounded-full" />
-        ) : (
-          <Badge variant={status.variant} className="gap-1.5">
-            <span
-              className={cn(
-                'h-2 w-2 rounded-full',
-                status.dot,
-                status.variant === 'success' && 'animate-pulse',
-              )}
-            />
-            {status.label}
-          </Badge>
-        )
-      }
-      description={
-        botLabel ? (
-          <>
-            Ваш бот: <span className="font-mono text-foreground">{botLabel}</span>
-            {tg.settings?.bot_token_set && (
-              <span className="text-muted-foreground">
-                {' '}
-                · {tg.relayEnabled ? 'связь с Telegram через узел' : 'подключён к панели'}
-              </span>
-            )}
-          </>
-        ) : (
-          'Вход через Telegram, мобильное приложение и уведомления о событиях'
-        )
-      }
-      docsHref={DOCS.telegram}
-      actions={
-        <>
-          <ConfirmDialogHost dialogProps={dialogProps} />
-          <Button variant="outline" size="sm" onClick={refresh} disabled={tg.loading}>
-            <RefreshCw className={cn('mr-1.5 h-4 w-4', tg.loading && 'animate-spin')} />
-            {tg.loadError ? 'Повторить' : 'Обновить'}
-          </Button>
-        </>
-      }
-    />
+    <header className="tg-head">
+      <div>
+        <div className="flex items-center gap-3">
+          <h1>Telegram</h1>
+          {!tg.loading && <Badge variant={status.variant}>{status.label}</Badge>}
+        </div>
+        <p>
+          {tg.settings?.bot_username ? '@' + tg.settings.bot_username.replace(/^@/, '') + ' · ' : ''}Общие
+          настройки панели
+        </p>
+      </div>
+      <div className="tg-tools">
+        <a href={DOCS.telegram} target="_blank" rel="noreferrer">
+          <BookOpen size={15} />
+          Инструкция
+        </a>
+        <Button variant="outline" size="sm" onClick={refresh} disabled={tg.loading}>
+          <RefreshCw size={15} />
+          {tg.loadError ? 'Повторить' : 'Обновить'}
+        </Button>
+      </div>
+      <ConfirmDialogHost dialogProps={dialogProps} />
+    </header>
   )
 }

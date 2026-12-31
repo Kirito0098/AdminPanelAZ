@@ -57,7 +57,7 @@ export default function UsersBulkBar({
   const disabled = busy || selectedCount === 0
 
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 p-2">
+    <div className="ru-bulk flex flex-wrap items-center gap-2">
       <span className="text-xs text-muted-foreground" role="status">
         Выбрано: {selectedCount}
         {hiddenCount > 0 ? ` · сейчас не видно: ${hiddenCount}` : ''}

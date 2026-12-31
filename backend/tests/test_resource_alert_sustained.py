@@ -277,3 +277,13 @@ def test_panel_cpu_is_measured_once_per_process(monkeypatch):
 
     assert metrics["backend_cpu_percent"] == 40.0
     assert metrics["total_panel_memory_mb"] == 200
+
+
+def test_panel_snapshot_without_git_counts_only_own_backend(monkeypatch):
+    from app.services import node_update, panel_resource_collector as collector
+
+    monkeypatch.setattr(node_update, "resolve_repo_root", lambda: None)
+    monkeypatch.setattr(collector, "__file__", "/srv/relay/backend/app/services/panel_resource_collector.py")
+    cmd = "uvicorn app.main:app"
+    assert collector._classify_stack_process("uvicorn", cmd, "/srv/relay/backend") == "panel"
+    assert collector._classify_stack_process("uvicorn", cmd, "/srv/other/backend") is None

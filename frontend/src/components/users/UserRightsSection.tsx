@@ -143,7 +143,7 @@ export default function UserRightsSection({ user, onRefresh }: UserRightsSection
   }
 
   return (
-    <div className="space-y-4">
+    <div className="rp-layout rp-rights">
       <UserSection
         icon={Layers}
         title="Квота конфигов"

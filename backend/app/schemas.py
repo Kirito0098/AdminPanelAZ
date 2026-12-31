@@ -2532,6 +2532,13 @@ class WarperDoctorResponse(BaseModel):
     node_name: str | None = None
 
 
+class WarperExitResponse(BaseModel):
+    data: dict | list | str | None
+    message: str
+    node_id: int
+    node_name: str
+
+
 class WarperActionResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 

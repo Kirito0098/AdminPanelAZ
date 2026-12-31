@@ -18,6 +18,7 @@ import { createLatestRequest } from '@/lib/latestRequest'
 const READONLY_HINT = 'HA-реплика: файл провайдера можно изменить только на главном узле.'
 
 interface ProviderEditorDialogProps {
+  onSaved?: () => void
   filename: string | null
   providerName?: string
   open: boolean
@@ -25,6 +26,7 @@ interface ProviderEditorDialogProps {
 }
 
 export default function ProviderEditorDialog({
+  onSaved,
   filename,
   providerName,
   open,
@@ -77,6 +79,7 @@ export default function ProviderEditorDialog({
     try {
       const result = await saveRoutingProviderContent(filename, content)
       setCidrCount(result.cidr_count)
+      onSaved?.()
       success(`Файл ${providerName || filename} сохранён`)
       if (result.warnings?.length) {
         notifyWarning(result.warnings.join('; '))
@@ -153,7 +156,7 @@ export default function ProviderEditorDialog({
             <Textarea
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              className="min-h-[24rem] font-mono text-xs"
+              aria-label="Сети провайдера" className="min-h-[min(42dvh,24rem)] rounded-xl font-mono text-xs leading-6"
               spellCheck={false}
             />
           </>

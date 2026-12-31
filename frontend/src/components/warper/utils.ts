@@ -124,7 +124,7 @@ export function formatOutboundMode(mode: string | null | undefined): string {
   }
 }
 
-export type WarperTab = 'domains' | 'catalog' | 'ip-ranges' | 'monitoring' | 'settings'
+export type WarperTab = 'domains' | 'catalog' | 'ip-ranges' | 'exits' | 'monitoring' | 'settings'
 
 export type WarperOutboundMode = 'warp' | 'slave' | 'wg' | 'vless' | 'hy2' | 'openvpn'
 

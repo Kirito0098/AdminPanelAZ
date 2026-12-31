@@ -1,3 +1,4 @@
+import { Input } from '@/components/ui/input'
 import { RefreshCw, Route, Search } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { refreshAwg2ClientRoutes } from '@/api/client'
@@ -6,14 +7,7 @@ import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import Spinner from '@/components/ui/Spinner'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
@@ -28,12 +22,16 @@ interface RoutesTabProps {
   readonly?: boolean
 }
 
-function RouteBadges({ client }: { client: Awg2RouteClientResult }) {
+function RouteBadges({ client, preview }: { client: Awg2RouteClientResult; preview: boolean }) {
   if (client.error) {
-    return <Badge variant="destructive" title={client.error}>Ошибка</Badge>
+    return (
+      <Badge variant="destructive" title={client.error}>
+        Ошибка
+      </Badge>
+    )
   }
   if (client.changed) {
-    return <Badge variant="warning">Обновится</Badge>
+    return <Badge variant="warning">{preview ? 'Обновится' : 'Обновлён'}</Badge>
   }
   return <Badge variant="secondary">Актуален</Badge>
 }
@@ -45,6 +43,8 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
   const installed = Boolean(health?.installed)
 
   const [result, setResult] = useState<Awg2RoutesRefreshResponse | null>(null)
+  const [query, setQuery] = useState('')
+  const [onlyChanges, setOnlyChanges] = useState(false)
   const [appliedSummary, setAppliedSummary] = useState<Awg2RoutesRefreshResponse['summary'] | null>(null)
   const [haErrors, setHaErrors] = useState<Array<{ node_name?: string | null; error?: string | null }>>([])
   const [loading, setLoading] = useState(false)
@@ -115,14 +115,17 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
   const changed = result?.clients.filter((client) => client.changed).length ?? 0
   const failed = Number(summary?.failed ?? 0)
 
+  const visible =
+    result?.clients.filter(
+      (c) => (!onlyChanges || c.changed || c.error) && c.name.toLowerCase().includes(query.trim().toLowerCase()),
+    ) ?? []
   function askRefresh() {
     confirm({
       title: 'Обновить маршруты AWG 2.0?',
       description: (
         <>
-          Панель перезапишет строку <code>AllowedIPs</code> в {changed} из {summary?.total ?? 0} профилей
-          по текущему списку CIDR. Ключи, IP и параметры обфускации остаются прежними; профили полного
-          туннеля vpn не затрагиваются.
+          Панель перезапишет строку <code>AllowedIPs</code> в {changed} из {summary?.total ?? 0} профилей по текущему
+          списку CIDR. Ключи, IP и параметры обфускации остаются прежними; профили полного туннеля vpn не затрагиваются.
         </>
       ),
       confirmLabel: 'Обновить маршруты',
@@ -139,10 +142,10 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
             Маршруты клиентов {protocolLabel('amneziawg2')}
           </CardTitle>
           <CardDescription>
-            Overlay AZ-AWG2 зашивает CIDR-список в <code>AllowedIPs</code> только при создании клиента,
-            поэтому после обновления списка AntiZapret существующие профили остаются со старыми
-            маршрутами. Пересчёт берёт <code>/etc/wireguard/ips</code> и подсеть/DNS из{' '}
-            <code>services.env</code>, меняет только строку <code>AllowedIPs</code> и заново выпускает
+            Overlay AZ-AWG2 зашивает CIDR-список в <code>AllowedIPs</code> только при создании клиента, поэтому после
+            обновления списка AntiZapret существующие профили остаются со старыми маршрутами. Пересчёт берёт{' '}
+            <code>/etc/wireguard/ips</code> и подсеть/DNS из <code>services.env</code>, меняет только строку{' '}
+            <code>AllowedIPs</code> и заново выпускает
             <code>.vpn</code>/QR.
           </CardDescription>
         </CardHeader>
@@ -180,14 +183,12 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
 
       {appliedSummary && (
         <SettingsAlert variant={Number(appliedSummary.failed ?? 0) > 0 ? 'warning' : 'info'} title="Готово">
-          Обновлено: {appliedSummary.updated} из {appliedSummary.total}, без изменений:{' '}
-          {appliedSummary.unchanged}, ошибок: {appliedSummary.failed}.
+          Обновлено: {appliedSummary.updated} из {appliedSummary.total}, без изменений: {appliedSummary.unchanged},
+          ошибок: {appliedSummary.failed}.
           {summary && (
             <>
               {' '}
-              Сейчас требуют повторного обновления: {summary.updated}
-              {' '}
-              из {summary.total}.
+              Сейчас требуют повторного обновления: {summary.updated} из {summary.total}.
             </>
           )}
         </SettingsAlert>
@@ -196,14 +197,29 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
       {!appliedSummary && summary && (
         <SettingsAlert variant={failed > 0 ? 'warning' : 'info'} title={result?.dry_run ? 'Предпросмотр' : 'Готово'}>
           {result?.dry_run ? 'Файлы профилей не изменялись. ' : ''}
-          Профилей: {summary.total}, {result?.dry_run ? 'требуют обновления' : 'обновлено'}: {summary.updated}, без изменений: {summary.unchanged}, ошибок:{' '}
-          {summary.failed}. Маршрутов в списке: {result?.routes?.length ?? 0}.
+          Профилей: {summary.total}, {result?.dry_run ? 'требуют обновления' : 'обновлено'}: {summary.updated}, без
+          изменений: {summary.unchanged}, ошибок: {summary.failed}. Маршрутов в списке: {result?.routes?.length ?? 0}.
         </SettingsAlert>
       )}
 
       {result && result.clients.length > 0 && (
         <Card>
           <CardContent className="pt-6">
+            <div className="mb-3 flex flex-wrap items-center gap-3">
+              <Input
+                type="search"
+                className="max-w-sm"
+                aria-label="Найти клиента"
+                placeholder="Имя клиента"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={onlyChanges} onChange={(e) => setOnlyChanges(e.target.checked)} />
+                Изменения и ошибки
+              </label>
+            </div>
+            {!visible.length && <p role="status">Клиенты не найдены</p>}
             <Table>
               <TableHeader>
                 <TableRow>
@@ -214,13 +230,24 @@ export default function RoutesTab({ health, readonly = false }: RoutesTabProps) 
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {result.clients.map((client) => (
+                {visible.map((client) => (
                   <TableRow key={`${client.tunnel ?? 'antizapret'}-${client.name}`}>
-                    <TableCell className="font-medium">{client.name}</TableCell>
+                    <TableCell className="font-medium">
+                      {client.added.length || client.removed.length || client.error ? (
+                        <details>
+                          <summary className="cursor-pointer text-primary">{client.name}</summary>
+                          {client.error && <p className="text-destructive">{client.error}</p>}
+                          {client.added.length > 0 && <p>Добавлено · {client.added.join(', ')}</p>}
+                          {client.removed.length > 0 && <p>Удалено · {client.removed.join(', ')}</p>}
+                        </details>
+                      ) : (
+                        client.name
+                      )}
+                    </TableCell>
                     <TableCell className="text-right text-emerald-600">+{client.added.length}</TableCell>
                     <TableCell className="text-right text-amber-600">−{client.removed.length}</TableCell>
                     <TableCell>
-                      <RouteBadges client={client} />
+                      <RouteBadges client={client} preview={!!result.dry_run} />
                     </TableCell>
                   </TableRow>
                 ))}

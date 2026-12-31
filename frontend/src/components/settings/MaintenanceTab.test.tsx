@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { MemoryRouter } from 'react-router-dom'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MaintenanceTab, { validateRetention } from './MaintenanceTab'
@@ -6,6 +7,7 @@ import type { Node, RetentionSettings, ServerRebootPendingItem } from '@/types'
 
 const api = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {},
+  purgeChatAttachments: vi.fn(),
   cancelServerReboot: vi.fn(),
   getGeoIpStatus: vi.fn(async () => null),
   getNodes: vi.fn(async () => [] as Node[]),
@@ -17,12 +19,10 @@ const api = vi.hoisted(() => ({
   scheduleServerReboot: vi.fn(),
   updateRetentionSettings: vi.fn(),
 }))
-const maintenance = vi.hoisted(() => ({ purgeChatAttachments: vi.fn() }))
 const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
 const interval = vi.hoisted(() => ({ mock: vi.fn() }))
 
 vi.mock('@/api/client', () => api)
-vi.mock('@/api/maintenance', () => maintenance)
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
 vi.mock('@/context/NodeContext', () => ({ useNode: () => ({ activeNode: null }) }))
 vi.mock('@/context/ProgressContext', () => ({
@@ -87,15 +87,15 @@ describe('MaintenanceTab pending reboots', () => {
     api.getPendingServerReboots
       .mockRejectedValueOnce(new Error('503'))
       .mockResolvedValueOnce({ items: [rebootA] } as never)
-    render(<MaintenanceTab settings={null} />)
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=reboot']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
 
     await waitFor(() => expect(api.getPendingServerReboots).toHaveBeenCalledTimes(1))
     const calls = interval.mock.mock.calls
-    const pollCall = calls[calls.length - 1] as [
-      () => void,
-      number,
-      { enabled?: boolean },
-    ]
+    const pollCall = calls[calls.length - 1] as [() => void, number, { enabled?: boolean }]
     expect(pollCall[2]?.enabled).toBe(true)
 
     await act(async () => {
@@ -113,7 +113,11 @@ describe('MaintenanceTab pending reboots', () => {
       { id: 2, name: 'Узел B', status: 'online', node_kind: 'vpn' },
     ] as never)
     api.cancelServerReboot.mockResolvedValue({ ...rebootB } as never)
-    render(<MaintenanceTab settings={null} />)
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=reboot']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
 
     expect(await screen.findAllByText('Перезагрузка ОС запланирована')).toHaveLength(2)
     const cancelButtons = screen.getAllByRole('button', { name: 'Отменить перезагрузку' })
@@ -122,18 +126,19 @@ describe('MaintenanceTab pending reboots', () => {
     fireEvent.click(cancelButtons[1])
 
     await waitFor(() => expect(api.cancelServerReboot).toHaveBeenCalledWith('reboot-b'))
-    await waitFor(() =>
-      expect(screen.getAllByRole('button', { name: 'Отменить перезагрузку' })).toHaveLength(1),
-    )
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Отменить перезагрузку' })).toHaveLength(1))
   })
 })
 
 describe('MaintenanceTab retention', () => {
   it('rolls the autopurge switch back when the patch is rejected', async () => {
     api.updateRetentionSettings.mockRejectedValue(new api.ApiError('422 Unprocessable Entity'))
-    render(<MaintenanceTab settings={null} />)
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=storage']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
 
-    fireEvent.click(await screen.findByText('Хранение и страны по IP'))
     const toggle = await screen.findByLabelText('Автоочистка по расписанию')
     fireEvent.click(toggle)
 
@@ -144,8 +149,11 @@ describe('MaintenanceTab retention', () => {
   it('the autopurge switch saves only itself and keeps the unsaved periods in the form', async () => {
     api.getRetentionSettings.mockResolvedValue({ ...snapshot, enabled: true })
     api.updateRetentionSettings.mockResolvedValue({ ...snapshot, enabled: false })
-    render(<MaintenanceTab settings={null} />)
-    fireEvent.click(await screen.findByText('Хранение и страны по IP'))
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=storage']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
     const toggle = await screen.findByLabelText('Автоочистка по расписанию')
 
     fireEvent.change(await screen.findByLabelText('Трафик, дн.'), { target: { value: '7' } })
@@ -170,8 +178,11 @@ describe('MaintenanceTab retention', () => {
       enabled: true,
       traffic_session_retention_days: 60,
     })
-    render(<MaintenanceTab settings={null} />)
-    fireEvent.click(await screen.findByText('Хранение и страны по IP'))
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=storage']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
 
     fireEvent.click(await screen.findByRole('button', { name: 'Экономия (трафик 14д)' }))
 
@@ -181,7 +192,11 @@ describe('MaintenanceTab retention', () => {
 
   it('shows a load error with retry instead of an empty node list', async () => {
     api.getNodes.mockRejectedValueOnce(new api.ApiError('503'))
-    render(<MaintenanceTab settings={null} />)
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=reboot']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
 
     expect(await screen.findByText('Не удалось загрузить узлы')).toBeTruthy()
     expect(screen.queryByText('VPN-узлы не найдены')).toBeNull()

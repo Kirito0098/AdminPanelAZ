@@ -165,3 +165,22 @@ describe('AlertRulesCard: порог', () => {
     expect(notif.error).toHaveBeenCalled()
   })
 })
+
+it('при редактировании отвязывает узел через PATCH и не создаёт дубликат', async () => {
+  api.getAlertRules.mockResolvedValueOnce([
+    makeRule({ metric: 'node_offline_seconds', node_id: 2, enabled: false }),
+  ])
+  api.updateAlertRule.mockResolvedValueOnce(makeRule({ enabled: false }))
+  render(<AlertRulesCard />)
+  fireEvent.click(await screen.findByRole('button', { name: /Изменить/ }))
+  fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'ovpn_online_total' } })
+  fireEvent.submit(screen.getByLabelText('Название').closest('form')!)
+  await waitFor(() =>
+    expect(api.updateAlertRule).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ metric: 'ovpn_online_total', node_id: null }),
+    ),
+  )
+  expect(api.updateAlertRule.mock.calls[0][1]).not.toHaveProperty('enabled')
+  expect(api.createAlertRule).not.toHaveBeenCalled()
+})

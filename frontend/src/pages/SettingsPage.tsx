@@ -1,13 +1,19 @@
+import { SettingsDesk, SettingsTitle } from '@/components/settings/SettingsDesk'
 import { FormEvent, useEffect, useMemo, useState } from 'react'
-import { Lock, Save, Settings, User as UserIcon } from 'lucide-react'
-import { Navigate, NavLink, useParams } from 'react-router-dom'
-import { ApiError, changePassword, createUser, getSettings, getUsers } from '@/api/client'
-import { deleteProvisionedUser } from '@/api/users'
+import { Lock, Settings } from 'lucide-react'
+import { Navigate, NavLink, useParams, useSearchParams } from 'react-router-dom'
+import {
+  ApiError,
+  changePassword,
+  createUser,
+  deleteProvisionedUser,
+  getSettings,
+  getUsers,
+} from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import EmptyState from '@/components/ui/EmptyState'
 import { Button } from '@/components/ui/button'
 import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
-import MobileSettingsSectionPicker from '@/components/settings/MobileSettingsSectionPicker'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { DOCS } from '@/lib/docsUrls'
 import { PANEL_USER_DELETE_CONFIG_WARNING, panelUserDeleteResultMessage } from '@/lib/panelUserDelete'
@@ -21,14 +27,11 @@ import MonitoringTab from '@/components/settings/MonitoringTab'
 import PersonalTab from '@/components/settings/PersonalTab'
 import SecurityTab from '@/components/settings/SecurityTab'
 import {
-  getSectionIcon,
   getVisibleNavGroups,
   isSectionAvailable,
   isValidSettingsSection,
   type SettingsSection,
 } from '@/components/settings/SettingsNav'
-import { SettingsSectionHeader } from '@/components/settings/SettingsChrome'
-import SettingsSectionBrowser from '@/components/settings/SettingsSectionBrowser'
 import { getSectionMeta } from '@/components/settings/settingsLabels'
 import PanelOpsTab from '@/components/settings/PanelOpsTab'
 import DiagnosticsTabs from '@/components/settings/DiagnosticsTabs'
@@ -36,7 +39,6 @@ import SupportTab from '@/components/settings/SupportTab'
 import UpdatesTab from '@/components/settings/UpdatesTab'
 import UsersTab from '@/components/settings/UsersTab'
 import VpnNetworkTab from '@/components/settings/VpnNetworkTab'
-import { NodeBadge } from '@/components/NodeSelector'
 import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
@@ -48,6 +50,8 @@ import type { AppSettings, User, UserRole } from '@/types'
 
 export default function SettingsPage() {
   const { section: sectionParam } = useParams<{ section?: string }>()
+  const [query] = useSearchParams()
+  const part = query.get('part')
   const { user } = useAuth()
   const { isSettingsTabEnabled, isEnabled } = useFeatureModules()
   const { activeNode, loading: nodeLoading } = useNode()
@@ -82,8 +86,9 @@ export default function SettingsPage() {
   // GET /settings reads active-node config files — only maintenance uses the parent payload.
   // Users are panel-wide. Personal and other tabs self-fetch; skip reloads on node switch.
   useEffect(() => {
-    if (activeSection !== 'maintenance' || nodeLoading) return
+    if (activeSection !== 'maintenance' || part === 'storage' || nodeLoading) return
     let cancelled = false
+    setSettings(null)
     const loadNodeSettings = async () => {
       startGlobal()
       try {
@@ -101,7 +106,7 @@ export default function SettingsPage() {
     return () => {
       cancelled = true
     }
-  }, [activeSection, nodeLoading, activeNode?.id, user?.role, startGlobal, doneGlobal, notifyError])
+  }, [activeSection, part, nodeLoading, activeNode?.id, user?.role, startGlobal, doneGlobal, notifyError])
 
   useEffect(() => {
     if (!isAdmin || activeSection !== 'users') return
@@ -244,18 +249,12 @@ export default function SettingsPage() {
     return (
       <div className="flex flex-col gap-6 orientation-compact-settings-page">
         <HaReplicaBanner />
-        <PageSectionHeader
-          icon={isAdmin ? Settings : UserIcon}
-          title={isAdmin ? 'Настройки' : 'Мой профиль'}
-          titleAddon={<NodeBadge name={activeNode?.name ?? settings?.node_name} status={activeNode?.status} />}
-          description={
-            isAdmin
-              ? 'Профиль, доступ, VPN и работа панели — выберите раздел'
-              : 'Тема, пароль, Telegram и дополнительная защита при входе'
-          }
-          docsHref={isAdmin ? DOCS.settings : DOCS.profile}
+        <SettingsDesk
+          key={user?.id}
+          groups={visibleGroups}
+          admin={isAdmin}
+          docs={isAdmin ? DOCS.settings : DOCS.profile}
         />
-        <SettingsSectionBrowser groups={visibleGroups} variant="hub" />
       </div>
     )
   }
@@ -296,9 +295,14 @@ export default function SettingsPage() {
           />
         )
       case 'security':
-        return <SecurityTab />
+        return <SecurityTab part={part} />
       case 'config_delivery':
-        return <ConfigDeliveryTab />
+        return (
+          <ConfigDeliveryTab
+            key={part === "routes" ? activeNode?.id : part}
+            part={isEnabled('openvpn') && (part === 'public' || part === 'routes') ? part : 'apps'}
+          />
+        )
       case 'maintenance':
         return <MaintenanceTab settings={settings} />
       case 'backup':
@@ -323,42 +327,11 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="flex flex-col gap-6 orientation-compact-settings-page">
+    <div className="sh-detail">
       <ConfirmDialogHost dialogProps={dialogProps} />
       <HaReplicaBanner />
-
-      <div className="flex items-center justify-between gap-3 lg:hidden">
-        <div className="min-w-0 flex-1">
-          <MobileSettingsSectionPicker value={section} />
-        </div>
-        <NavLink
-          to="/settings"
-          className="shrink-0 text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-        >
-          Все настройки
-        </NavLink>
-      </div>
-
-      <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
-        <aside className="hidden w-56 shrink-0 lg:sticky lg:top-[4.5rem] lg:block">
-          <SettingsSectionBrowser groups={visibleGroups} variant="nav" activeSection={section} />
-        </aside>
-
-        <div className="min-w-0 flex-1 space-y-4 orientation-compact-settings-section">
-          <SettingsSectionHeader
-            icon={getSectionIcon(section)}
-            title={sectionMeta.title}
-            description={sectionMeta.description}
-            hint={sectionMeta.hint}
-            docsHref={sectionMeta.docsHref}
-          />
-          <p className="flex items-start gap-1.5 px-1 text-[11px] text-muted-foreground">
-            <Save size={12} className="mt-0.5 shrink-0" aria-hidden />
-            <span>{sectionMeta.saveModeHint}</span>
-          </p>
-          {renderSection()}
-        </div>
-      </div>
+      <SettingsTitle groups={visibleGroups} section={section} meta={sectionMeta} />
+      <div className="min-w-0 space-y-4">{renderSection()}</div>
     </div>
   )
 }

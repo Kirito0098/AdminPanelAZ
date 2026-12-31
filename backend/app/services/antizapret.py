@@ -86,6 +86,18 @@ _NO_CERTIFICATE_MARKERS = (
 _WIREGUARD_CLIENT_MISSING_MARKERS = ("please check if client exists",)
 
 
+def checked_client_list(names: object) -> list[str]:
+    """Never treat an incomplete inventory as an empty one during HA sync."""
+    if not isinstance(names, list) or any(
+        not isinstance(name, str) or not CLIENT_NAME_RE.fullmatch(name) for name in names
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Узел вернул некорректный список VPN-клиентов. Проверьте конфигурацию VPN на узле.",
+        )
+    return names
+
+
 def apply_timeout_seconds() -> int:
     """doall.sh budget from ``ANTIZAPRET_APPLY_TIMEOUT_SECONDS`` (default 300)."""
     try:
@@ -269,6 +281,15 @@ class AntiZapretService:
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Ошибка AntiZapret: {output.strip() or 'неизвестная ошибка'}",
             )
+        # client.sh can exit 0 even if ls/grep failed inside a pipeline.
+        if args[0] in _CLIENT_SCRIPT_READ_COMMANDS:
+            if (result.stderr or "").strip():
+                logger.warning("client.sh %s failed to read VPN client inventory", args[0])
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Не удалось прочитать список VPN-клиентов. Проверьте установку AntiZapret на узле.",
+                )
+            return (result.stdout or "").strip()
         return output.strip()
 
     def validate_client_name(self, name: str) -> str:
@@ -459,7 +480,7 @@ class AntiZapretService:
             # The header has spaces; a client may be named OpenVPN-something.
             if line and not (line.startswith("OpenVPN") and " " in line) and line != "client names:":
                 clients.append(line)
-        return clients
+        return checked_client_list(clients)
 
     def add_wireguard_client(self, client_name: str) -> str:
         self.validate_client_name(client_name)
@@ -500,7 +521,7 @@ class AntiZapretService:
             # The header has spaces; a client may be named WireGuard-something.
             if line and not (line.startswith("WireGuard") and " " in line) and line != "client names:":
                 clients.append(line)
-        return clients
+        return checked_client_list(clients)
 
     def recreate_profiles(self) -> str:
         return self._run_client_script("7", timeout=300)

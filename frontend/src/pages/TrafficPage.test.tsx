@@ -74,7 +74,7 @@ vi.mock('@/context/AuthContext', () => ({
   useAuth: () => ({ user: auth.user }),
 }))
 vi.mock('@/context/NodeContext', () => ({
-  useNode: () => ({ activeNode: nodeCtx.activeNode, loading: nodeCtx.loading }),
+  useNode: () => ({ activeNode: nodeCtx.activeNode, nodes: [NODE_A, NODE_B], loading: nodeCtx.loading }),
 }))
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({ isEnabled: () => false }),
@@ -299,6 +299,26 @@ describe('TrafficPage смена активного узла', () => {
 
     expect(api.getTrafficOverview).toHaveBeenCalledTimes(1)
     expect(settingsApi.getRetentionSettings).toHaveBeenCalledTimes(retentionRequests)
+  })
+
+  it.each([
+    'node=2&protocol=openvpn',
+    'node=1&protocol=wireguard',
+  ])('не открывает трафик тёзки на другом узле или протоколе %s', async (target) => {
+    api.getTrafficChart.mockClear()
+    api.getClientPolicies.mockClear()
+    api.getTrafficOverview.mockResolvedValue(overviewFor(1, 'client-a'))
+    api.getTrafficActiveClients.mockResolvedValue({ active_clients: [], node_id: 1 })
+
+    render(
+      <MemoryRouter initialEntries={[`/monitoring?tab=traffic&client=client-a&${target}`]}>
+        <TrafficPage />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(api.getTrafficActiveClients).toHaveBeenCalled())
+    await screen.findByDisplayValue('client-a')
+    expect(api.getTrafficChart).not.toHaveBeenCalled()
+    expect(api.getClientPolicies).not.toHaveBeenCalled()
   })
 
   it('не показывает строки прежнего узла, если его ответ пришёл после ответа нового', async () => {

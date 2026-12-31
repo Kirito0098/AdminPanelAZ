@@ -35,6 +35,7 @@ vi.mock('@/components/dashboard/ConfigCard', async () => {
               {
                 type: 'button',
                 'aria-label': `select-${config.id}`,
+                'aria-pressed': props.selected,
                 onClick: () =>
                   (props.onSelectChange as ((checked: boolean) => void) | undefined)?.(
                     !props.selected,
@@ -80,6 +81,14 @@ function config(id: number, tags: ConfigTag[]): VpnConfig {
   } as VpnConfig
 }
 
+async function filterByTag(tag: ConfigTag) {
+  const toggle = screen.getAllByRole('button', { expanded: false })
+    .find((button) => button.getAttribute('aria-controls') === 'client-filters')
+  if (!toggle) throw new Error('Missing client filter toggle')
+  fireEvent.click(toggle)
+  fireEvent.click(await screen.findByRole('button', { name: tag.name, pressed: false }))
+}
+
 function baseProps() {
   return {
     policies: {},
@@ -119,17 +128,17 @@ describe('ConfigCardsSection теги', () => {
     )
 
     await screen.findByTestId('card-1')
-    fireEvent.click(await screen.findByRole('button', { name: 'vip' }))
+    await filterByTag(VIP)
     fireEvent.click(screen.getByRole('button', { name: 'select-1' }))
-    expect(screen.getByText(/Выбрано: 1/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'select-1', pressed: true })).toBeTruthy()
 
     view.rerender(
-      <ConfigCardsSection {...props} configs={[config(2, [])]} activeNodeId={2} />,
+      <ConfigCardsSection {...props} configs={[config(1, [])]} activeNodeId={2} />,
     )
 
     await waitFor(() => expect(api.getConfigTags).toHaveBeenCalledTimes(2))
-    expect(await screen.findByTestId('card-2')).toBeTruthy()
-    expect(screen.queryByText(/Выбрано: 1/)).toBeNull()
+    expect(await screen.findByRole('button', { name: 'select-1', pressed: false })).toBeTruthy()
+    expect(api.getOpenVpnGroup).toHaveBeenCalledTimes(2)
   })
 
   it('кнопка сброса очищает и фильтр тегов', async () => {
@@ -143,7 +152,7 @@ describe('ConfigCardsSection теги', () => {
     )
 
     expect(await screen.findByTestId('card-2')).toBeTruthy()
-    fireEvent.click(await screen.findByRole('button', { name: 'vip' }))
+    await filterByTag(VIP)
     expect(screen.queryByTestId('card-2')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Сбросить фильтры' }))

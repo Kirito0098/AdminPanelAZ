@@ -9,6 +9,8 @@ import type { VpnNetworkSettings } from '@/types'
 
 type SharedDomainPublishSectionProps = {
   domain: string
+  pathEnabled: boolean
+  onPathEnabledChange: (enabled: boolean) => void
   accessPath: string
   httpsPublicPort: string
   previewAccessUrl?: string
@@ -89,6 +91,8 @@ function IntegrateToggleRow({
 
 export default function SharedDomainPublishSection({
   domain,
+  pathEnabled,
+  onPathEnabledChange,
   accessPath,
   httpsPublicPort,
   previewAccessUrl,
@@ -113,73 +117,103 @@ export default function SharedDomainPublishSection({
             <Globe size={16} aria-hidden />
           </div>
           <div className="min-w-0 space-y-1">
-            <p className="text-sm font-semibold">Общий домен</p>
+            <p className="text-sm font-semibold">Адрес панели</p>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              Разместите панель по подпути рядом с другими проектами на том же домене.
+              Панель можно открыть прямо на домене или по отдельному пути рядом с существующим сайтом.
             </p>
           </div>
         </div>
         {settings.shared_domain_status_openvpn && (
-          <Badge variant="secondary" className="gap-1 border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300">
+          <Badge
+            variant="secondary"
+            className="gap-1 border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+          >
             <Activity size={12} />
             StatusOpenVPN обнаружен
           </Badge>
         )}
       </div>
 
-      <div className="space-y-2">
-        <Label htmlFor="vpn-access-path">Подпуть панели</Label>
-        <div
-          className={cn(
-            'flex h-10 items-stretch overflow-hidden rounded-lg border border-input bg-background shadow-sm',
-            'transition-shadow focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-background',
-            !host && 'opacity-80',
-          )}
+      <div className="pd-seg">
+        <button type="button" aria-pressed={!pathEnabled} onClick={() => onPathEnabledChange(false)}>
+          Только домен
+        </button>
+        <button
+          type="button"
+          aria-pressed={pathEnabled}
+          onClick={() => {
+            if (!pathEnabled) onPathEnabledChange(true)
+          }}
         >
-          <div className="flex max-w-[min(100%,14rem)] shrink-0 items-center gap-0 border-r border-border/60 bg-muted/20 px-3 sm:max-w-none">
-            <span className="truncate font-mono text-xs text-muted-foreground" title={origin}>
-              {origin}
-            </span>
-            <span className="font-mono text-xs text-muted-foreground/60">/</span>
-          </div>
-          <input
-            id="vpn-access-path"
-            type="text"
-            inputMode="text"
-            autoComplete="off"
-            spellCheck={false}
-            value={segment}
-            onChange={(e) => onAccessPathChange(e.target.value ? `/${pathSegment(e.target.value)}` : '')}
-            onBlur={onAccessPathBlur}
-            placeholder={host ? 'panel' : 'укажите домен выше'}
-            disabled={!host}
-            className="min-w-0 flex-1 bg-transparent px-3 font-mono text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
-          />
-        </div>
-        {host && hasPath && previewAccessUrl ? (
-          <p className="text-xs text-muted-foreground">
-            Полный адрес:{' '}
-            <code className="break-all font-mono text-primary">{previewAccessUrl}</code>
-          </p>
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            {host
-              ? 'Оставьте пустым для корня домена. Подпуть — дополнительная мера, не замена 2FA.'
-              : 'Сначала укажите домен в поле «Адрес сайта» — тогда можно задать подпуть.'}
-          </p>
-        )}
+          Домен с путём
+        </button>
       </div>
+      {!pathEnabled ? (
+        <div aria-live="polite" className="text-sm">
+          {host ? (
+            <>
+              <span className="text-muted-foreground">Панель откроется по адресу </span>
+              <code className="break-all text-primary">{origin}</code>
+            </>
+          ) : (
+            'Введите домен панели.'
+          )}
+          {(settings.shared_domain_status_openvpn || settings.shared_domain_foreign_vhost) && (
+            <p className="text-sm mt-2 text-amber-600 dark:text-amber-400">
+              На сервере обнаружен сайт. Для совместного использования одного домена выберите «Домен с путём».
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <Label htmlFor="vpn-access-path">Путь к панели</Label>
+          <div
+            className={cn(
+              'flex h-10 items-stretch overflow-hidden rounded-lg border border-input bg-background shadow-sm',
+              'transition-shadow focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-background',
+              !host && 'opacity-80',
+            )}
+          >
+            <div className="flex max-w-[55%] shrink-0 items-center gap-0 border-r border-border/60 bg-muted/20 px-3 sm:max-w-[65%]">
+              <span className="truncate font-mono text-xs text-muted-foreground" title={origin}>
+                {origin}
+              </span>
+              <span className="font-mono text-xs text-muted-foreground/60">/</span>
+            </div>
+            <input
+              id="vpn-access-path"
+              type="text"
+              inputMode="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={segment}
+              onChange={(e) => onAccessPathChange(e.target.value ? `/${pathSegment(e.target.value)}` : '')}
+              onBlur={onAccessPathBlur}
+              placeholder={host ? 'panel' : 'укажите домен выше'}
+              disabled={!host}
+              className="min-w-0 flex-1 bg-transparent px-3 font-mono text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
+            />
+          </div>
+          {host && hasPath && previewAccessUrl ? (
+            <p className="text-xs text-muted-foreground">
+              Полный адрес: <code className="break-all font-mono text-primary">{previewAccessUrl}</code>
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {host
+                ? 'Укажите путь, например /admin, или выберите «Только домен».'
+                : 'Сначала укажите домен в поле «Адрес сайта» — тогда можно задать подпуть.'}
+            </p>
+          )}
+        </div>
+      )}
 
       {settings.shared_domain_status_openvpn && hasPath && host && (
         <div className="space-y-2">
           <p className="text-xs font-medium text-muted-foreground">На домене будут работать параллельно</p>
           <div className="grid gap-2 sm:grid-cols-2">
             <PathCoexistenceRow path={`${origin}/status/`} label="StatusOpenVPN" tone="status" />
-            <PathCoexistenceRow
-              path={`${origin}/${segment}/`}
-              label="AdminPanelAZ"
-              tone="panel"
-            />
+            <PathCoexistenceRow path={`${origin}/${segment}/`} label="AdminPanelAZ" tone="panel" />
           </div>
         </div>
       )}

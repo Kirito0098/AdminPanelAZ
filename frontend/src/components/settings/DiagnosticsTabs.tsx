@@ -1,3 +1,4 @@
+import './RelayOperations.css'
 import { Activity, Server } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import RunbookTab from '@/components/settings/RunbookTab'
@@ -12,7 +13,12 @@ export default function DiagnosticsTabs() {
   const { isEnabled } = useFeatureModules()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  if (!isEnabled('system_updates')) return <RunbookTab />
+  if (!isEnabled('system_updates'))
+    return (
+      <div className="ro-ops">
+        <RunbookTab />
+      </div>
+    )
 
   const tab = searchParams.get('tab') === 'server' ? 'server' : 'run'
   const setTab = (value: string) =>
@@ -27,11 +33,11 @@ export default function DiagnosticsTabs() {
     )
 
   return (
-    <Tabs value={tab} onValueChange={setTab} className="space-y-4">
-      <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 rounded-lg bg-muted/50 p-1 sm:inline-flex sm:w-auto">
+    <Tabs value={tab} onValueChange={setTab} className="ro-ops space-y-4">
+      <TabsList className="ro-picks">
         <TabsTrigger value="run" className={TRIGGER_CLASS}>
           <Activity size={16} aria-hidden />
-          Диагностика запуска
+          Проверки
         </TabsTrigger>
         <TabsTrigger value="server" className={TRIGGER_CLASS}>
           <Server size={16} aria-hidden />

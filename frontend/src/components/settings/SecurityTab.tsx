@@ -1,9 +1,9 @@
+import './security.css'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   Ban,
   Clock,
-  Lock,
   LogOut,
   Monitor,
   Network,
@@ -43,7 +43,7 @@ import {
   SettingsCardHeader as CardHeader,
   SettingsCardTitle as CardTitle,
 } from '@/components/settings/SettingsCard'
-import { SettingsCollapsible, SettingsDangerZone, SettingsStatCard } from '@/components/settings/SettingsChrome'
+import { SettingsDangerZone } from '@/components/settings/SettingsChrome'
 import ToggleRow from '@/components/settings/ToggleRow'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import { Badge } from '@/components/ui/badge'
@@ -52,13 +52,7 @@ import Spinner from '@/components/ui/Spinner'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
@@ -69,13 +63,7 @@ import { webSessionRevokeConfirm } from '@/lib/webSessionConfirm'
 import type { ActiveWebSession, AuditStreamSettings, EventWebhookSettings, ScannerBan, SecuritySettings } from '@/types'
 import { allowlistSaveError, parseAllowlistInput } from './ipAllowlistUi'
 
-function ListRow({
-  children,
-  action,
-}: {
-  children: ReactNode
-  action?: ReactNode
-}) {
+function ListRow({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
     <li className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-card/50 px-3 py-2 transition-colors hover:bg-muted/30">
       <div className="min-w-0 flex-1">{children}</div>
@@ -122,37 +110,7 @@ function CardHead({
 }
 
 /** Visual group heading inside the section — the cards follow as siblings. */
-function SectionGroupHeading({
-  icon: Icon,
-  title,
-  description,
-}: {
-  icon: LucideIcon
-  title: string
-  description: string
-}) {
-  return (
-    <div className="flex items-start gap-3">
-      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-        <Icon size={18} aria-hidden />
-      </span>
-      <div className="min-w-0">
-        <h3 className="text-sm font-semibold tracking-tight">{title}</h3>
-        <p className="text-xs text-muted-foreground">{description}</p>
-      </div>
-    </div>
-  )
-}
-
-function PanelEmpty({
-  icon: Icon,
-  title,
-  description,
-}: {
-  icon: LucideIcon
-  title: string
-  description: string
-}) {
+function PanelEmpty({ icon: Icon, title, description }: { icon: LucideIcon; title: string; description: string }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-muted-foreground/20 bg-muted/10 px-4 py-8 text-center">
       <Icon className="mb-2 h-8 w-8 text-muted-foreground/70" />
@@ -166,15 +124,7 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.message : fallback
 }
 
-function BlockLoadError({
-  title,
-  message,
-  onRetry,
-}: {
-  title: string
-  message: string
-  onRetry: () => void
-}) {
+function BlockLoadError({ title, message, onRetry }: { title: string; message: string; onRetry: () => void }) {
   return (
     <div className="space-y-3">
       <SettingsAlert variant="danger" title={title}>
@@ -208,7 +158,11 @@ function UnsavedNote() {
   )
 }
 
-export default function SecurityTab() {
+export default function SecurityTab({ part: requested }: { part?: string | null }) {
+  const part =
+    requested && ['activity', 'protection', 'integrations', 'secrets'].includes(requested) ? requested : 'security'
+  const [query, setQuery] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
   const { success, error: notifyError } = useNotifications()
   const { confirm, close, dialogProps } = useConfirmDialog()
   const [settings, setSettings] = useState<SecuritySettings | null>(null)
@@ -245,7 +199,6 @@ export default function SecurityTab() {
   const [auditSyslogHost, setAuditSyslogHost] = useState('')
   const [savingAuditStream, setSavingAuditStream] = useState(false)
   const [testingAuditStream, setTestingAuditStream] = useState(false)
-  const [integrationsOpen, setIntegrationsOpen] = useState(false)
 
   const applyBans = useCallback((list: ScannerBan[]) => {
     const loadedAt = Date.now()
@@ -389,31 +342,21 @@ export default function SecurityTab() {
 
   const persistSettings = async (
     snapshot: { settings: SecuritySettings; allowedIps: string },
-    patch?: Partial<SecuritySettings>,
+    patch: Partial<SecuritySettings>,
     previousSettings?: SecuritySettings,
     confirmOwnLockout = false,
   ) => {
     setSaving(true)
     try {
       const updated = await updateSecuritySettings({
-        ...(patch ?? {
-          ip_restriction_enabled: snapshot.settings.ip_restriction_enabled,
-          allowed_ips: parseAllowlistInput(snapshot.allowedIps).entries,
-          whitelist_firewall: snapshot.settings.whitelist_firewall,
-          block_scanners: snapshot.settings.block_scanners,
-          scanner_max_attempts: snapshot.settings.scanner_max_attempts,
-          scanner_ban_seconds: snapshot.settings.scanner_ban_seconds,
-          scanner_window_seconds: snapshot.settings.scanner_window_seconds,
-          block_ip_blocked_dwell: snapshot.settings.block_ip_blocked_dwell,
-          ip_blocked_dwell_seconds: snapshot.settings.ip_blocked_dwell_seconds,
-        }),
+        ...patch,
         ...(confirmOwnLockout ? { confirm_own_lockout: true } : {}),
       })
       setSettings(updated)
-      if (!patch || patch.allowed_ips) {
+      if (patch.allowed_ips) {
         setAllowedIps(updated.allowed_ips.join(', '))
       }
-      if (!patch) setLimitsDraft({})
+      if (Object.keys(limitsDraft).some((key) => key in patch)) setLimitsDraft({})
       success('Настройки безопасности сохранены')
     } catch (err) {
       if (previousSettings) setSettings(previousSettings)
@@ -431,7 +374,7 @@ export default function SecurityTab() {
   const askAboutOwnLockout = (
     ip: string,
     snapshot: { settings: SecuritySettings; allowedIps: string },
-    patch?: Partial<SecuritySettings>,
+    patch: Partial<SecuritySettings>,
     previousSettings?: SecuritySettings,
   ) => {
     const withOwnIp = [...parseAllowlistInput(snapshot.allowedIps).entries, ip]
@@ -454,7 +397,7 @@ export default function SecurityTab() {
       onConfirm: () =>
         persistSettings(
           { ...snapshot, allowedIps: withOwnIp.join(', ') },
-          patch && { ...patch, allowed_ips: withOwnIp },
+          { ...patch, allowed_ips: withOwnIp },
           previousSettings,
         ),
     })
@@ -466,11 +409,12 @@ export default function SecurityTab() {
       notifyError(allowlistError)
       return
     }
-    void persistSettings({ settings: { ...settings, ...limitsDraft }, allowedIps })
+    const patch = part === 'protection' ? limitsDraft : { allowed_ips: allowlistParse.entries }
+    void persistSettings({ settings, allowedIps }, patch)
   }
 
   const saveWithSettingsPatch = (patch: Partial<SecuritySettings>) => {
-    if (!settings) return
+    if (saving || !settings) return
     const previous = settings
     const next = { ...settings, ...patch }
     // Выключение ограничения не отправляет список и не меняет периметр, поэтому его пропускаем.
@@ -548,7 +492,11 @@ export default function SecurityTab() {
       auditSyslogHost !== savedAudit.syslog_host ||
       Boolean(auditSecret) ||
       !sameJson(auditStream, savedAudit))
-  useUnsavedGuard(webhookDirty || auditDirty)
+  const addressesChanged = !!settings && allowedIps.trim() !== settings.allowed_ips.join(', ')
+  const thresholdsChanged = (Object.keys(limitsDraft) as (keyof SecuritySettings)[]).some(
+    (key) => limitsDraft[key] !== settings?.[key],
+  )
+  useUnsavedGuard(webhookDirty || auditDirty || addressesChanged || thresholdsChanged)
 
   const saveAuditStream = async (): Promise<boolean> => {
     if (!auditStream) return false
@@ -634,8 +582,7 @@ export default function SecurityTab() {
   }
 
   const scannerDetailsVisible =
-    settings?.block_scanners ||
-    Boolean(settings?.ip_restriction_enabled && settings?.block_ip_blocked_dwell)
+    settings?.block_scanners || Boolean(settings?.ip_restriction_enabled && settings?.block_ip_blocked_dwell)
 
   if (loading) {
     return <Spinner label="Загрузка настроек безопасности..." className="py-12" />
@@ -656,759 +603,806 @@ export default function SecurityTab() {
 
   if (!settings) return null
 
+  const term = query.trim().toLowerCase()
+  const matchingSessions = sessions.filter((session) =>
+    [session.username, session.remote_addr, session.user_agent].join(' ').toLowerCase().includes(term),
+  )
+  const matchingBans = bans.filter((ban) => ban.ip.toLowerCase().includes(term))
   const form = { ...settings, ...limitsDraft }
 
   return (
     <div className="space-y-4">
       <InlineProgressBar active={saving} label="Сохранение настроек..." />
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <SettingsStatCard
-          label="Web-сессии"
-          value={sessionsError ? '—' : sessions.length}
-          icon={Monitor}
-        />
-        <SettingsStatCard
-          label="Активные блокировки"
-          value={bansError ? '—' : bans.length}
-          icon={Ban}
-        />
-        <SettingsStatCard
-          label="IP-ограничение"
-          value={ipRestrictionActive ? 'Вкл' : 'Выкл'}
-          icon={Network}
-        />
-        <SettingsStatCard
-          label="Антисканер"
-          value={settings.block_scanners ? 'Вкл' : 'Выкл'}
-          icon={ShieldAlert}
-        />
-      </div>
-
       {settings.ip_restriction_ineffective && (
         <SettingsAlert variant="warning" title="Ограничение по IP не действует">
-          Переключатель включён, но список разрешённых адресов пуст — сейчас панель открыта всем. Добавьте хотя
-          бы один адрес и нажмите «Сохранить» или выключите ограничение.
+          Переключатель включён, но список разрешённых адресов пуст — сейчас панель открыта всем. Добавьте хотя бы один
+          адрес и нажмите «Сохранить» или выключите ограничение.
         </SettingsAlert>
       )}
 
-      <SectionGroupHeading
-        icon={Lock}
-        title="Доступ к панели"
-        description="Постоянный и временный список адресов, с которых открывается панель"
-      />
+      {part === 'security' && (
+        <div className="sc-body sc-security">
+          <div className="sc-summary">
+            <span data-on={ipRestrictionActive}>
+              {ipRestrictionActive ? 'Ограничение включено' : 'Ограничение выключено'}
+            </span>
+            <span>
+              Ваш IP <b>{clientIp || 'не определён'}</b>
+            </span>
+            {clientIp && !allowlistParse.entries.includes(clientIp) && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setAllowedIps([allowedIps.trim(), clientIp].filter(Boolean).join(', '))}
+              >
+                Добавить мой IP
+              </button>
+            )}
+          </div>
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-stretch">
-        <Card className="flex h-full min-w-0 flex-col">
-          <CardHead
-            icon={Network}
-            title="Кто может открыть панель"
-            description="Разрешите вход только с доверенных адресов — особенно если панель доступна из интернета"
-          />
-          <CardContent className="flex flex-1 flex-col space-y-3">
-            <ToggleRow
-              id="ip-restriction"
-              label="Разрешать вход только с указанных IP-адресов"
-              description="Остальные увидят страницу «Доступ ограничен». Список не действует на Mini App в Telegram (и для администратора), страницы клиентов, публичные ссылки и вебхук бота: их выключают отдельно, в «Модулях» и настройках Telegram"
-              checked={settings.ip_restriction_enabled}
-              onCheckedChange={toggleIpRestriction}
-            />
-
-            <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-4">
-              <Label htmlFor="allowed-ips">Разрешённые адреса</Label>
-              <Input
-                id="allowed-ips"
-                value={allowedIps}
-                onChange={(e) => setAllowedIps(e.target.value)}
-                placeholder="192.168.1.0/24, 10.0.0.1"
-                className="w-full font-mono text-sm"
+          <div className="sc-pair">
+            <Card className="flex h-full min-w-0 flex-col">
+              <CardHead
+                icon={Network}
+                title="Постоянный доступ"
+                description="Разрешите вход только с доверенных адресов — особенно если панель доступна из интернета"
               />
-              <p className="text-xs text-muted-foreground">
-                Несколько адресов через запятую, пробел или с новой строки. Подсеть:{' '}
-                <code className="text-foreground">192.168.1.0/24</code> — вся домашняя сеть.
-              </p>
-              {allowlistError ? (
-                <p className="text-xs text-destructive">{allowlistError}</p>
-              ) : (
-                !ipRestrictionActive && (
-                  <p className="text-xs text-muted-foreground">
-                    Адреса начнут действовать после включения ограничения.
-                  </p>
-                )
-              )}
-            </div>
-
-            {ipRestrictionActive && (
-              <>
+              <CardContent className="flex flex-1 flex-col space-y-3">
                 <ToggleRow
-                  id="whitelist-firewall"
-                  label="Дополнительная блокировка на уровне сервера"
-                  description={[
-                    'Закрывает порт панели для всех, кроме адресов из списка (только при прямом подключении без Nginx — HTTP или HTTPS на uvicorn). Вместе с панелью закроются Mini App, страницы клиентов, публичные ссылки и вебхук бота.',
-                    settings.whitelist_firewall_active && 'Сейчас включено.',
-                    !settings.whitelist_firewall_applicable &&
-                      'Недоступно: панель работает через Nginx или только на localhost.',
-                    !settings.firewall_tools_ready &&
-                      settings.whitelist_firewall_applicable &&
-                      `Требуются системные средства: ${settings.firewall_tools_detail}`,
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  checked={settings.whitelist_firewall}
-                  disabled={!settings.whitelist_firewall_applicable || !settings.firewall_tools_ready}
-                  onCheckedChange={(checked) => saveWithSettingsPatch({ whitelist_firewall: checked })}
+                  id="ip-restriction"
+                  disabled={saving}
+                  label="Разрешать вход только с указанных IP-адресов"
+                  description="Остальные увидят страницу «Доступ ограничен». Список не действует на Mini App в Telegram (и для администратора), страницы клиентов, публичные ссылки и вебхук бота: их выключают отдельно, в «Модулях» и настройках Telegram"
+                  checked={settings.ip_restriction_enabled}
+                  onCheckedChange={toggleIpRestriction}
                 />
 
+                <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-4">
+                  <Label htmlFor="allowed-ips">Разрешённые адреса</Label>
+                  <Input
+                    id="allowed-ips"
+                    disabled={saving}
+                    value={allowedIps}
+                    onChange={(e) => setAllowedIps(e.target.value)}
+                    placeholder="192.168.1.0/24, 10.0.0.1"
+                    className="w-full font-mono text-sm"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Несколько адресов через запятую, пробел или с новой строки. Подсеть:{' '}
+                    <code className="text-foreground">192.168.1.0/24</code> — вся домашняя сеть.
+                  </p>
+                  {allowlistError ? (
+                    <p className="text-xs text-destructive">{allowlistError}</p>
+                  ) : (
+                    !ipRestrictionActive && (
+                      <p className="text-xs text-muted-foreground">
+                        Адреса начнут действовать после включения ограничения.
+                      </p>
+                    )
+                  )}
+                </div>
+
+                {ipRestrictionActive && (
+                  <>
+                    <ToggleRow
+                      id="whitelist-firewall"
+                      label="Дополнительная блокировка на уровне сервера"
+                      description={[
+                        'Закрывает порт панели для всех, кроме адресов из списка (только при прямом подключении без Nginx — HTTP или HTTPS на uvicorn). Вместе с панелью закроются Mini App, страницы клиентов, публичные ссылки и вебхук бота.',
+                        settings.whitelist_firewall_active && 'Сейчас включено.',
+                        !settings.whitelist_firewall_applicable &&
+                          'Недоступно: панель работает через Nginx или только на localhost.',
+                        !settings.firewall_tools_ready &&
+                          settings.whitelist_firewall_applicable &&
+                          `Требуются системные средства: ${settings.firewall_tools_detail}`,
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                      checked={settings.whitelist_firewall}
+                      disabled={saving || !settings.whitelist_firewall_applicable || !settings.firewall_tools_ready}
+                      onCheckedChange={(checked) => saveWithSettingsPatch({ whitelist_firewall: checked })}
+                    />
+
+                    <div className="flex flex-col-reverse gap-2 border-t border-border/70 pt-3 sm:flex-row sm:justify-end">
+                      <Button
+                        onClick={save}
+                        disabled={saving || !addressesChanged || Boolean(allowlistError)}
+                        className="w-full sm:w-auto"
+                      >
+                        <Save size={16} />
+                        {saving ? 'Сохранение...' : 'Сохранить'}
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card className="flex h-full min-w-0 flex-col">
+              <CardHead
+                icon={Clock}
+                title="Временный доступ"
+                description="Разрешить вход с адреса на ограниченное время — без добавления в постоянный список"
+              />
+              <CardContent className="flex flex-1 flex-col space-y-3">
+                {!ipRestrictionActive ? (
+                  <div className="flex flex-1 items-start">
+                    <SettingsAlert variant="info" className="w-full">
+                      Включите ограничение по IP — тогда здесь можно выдать временный доступ.
+                    </SettingsAlert>
+                  </div>
+                ) : (
+                  <fieldset disabled={addingTemp} className="space-y-4">
+                    <div className="space-y-2">
+                      <Label>Срок доступа</Label>
+                      <div className="flex flex-wrap gap-2">
+                        {TEMP_HOURS.map((h) => (
+                          <button
+                            key={h}
+                            type="button"
+                            onClick={() => setTempHours(h)}
+                            className={cn(
+                              'rounded-lg border px-4 py-2 text-sm font-medium transition-all',
+                              tempHours === h
+                                ? 'border-primary/40 bg-primary/5 text-primary ring-1 ring-primary/20'
+                                : 'border-border/70 hover:border-muted-foreground/30 hover:bg-muted/50',
+                            )}
+                          >
+                            {h} ч.
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label htmlFor="temp-ip">IP-адрес (необязательно)</Label>
+                      <Input
+                        id="temp-ip"
+                        value={tempIpInput}
+                        onChange={(e) => setTempIpInput(e.target.value)}
+                        placeholder={clientIp ? `Пусто = ${clientIp}` : '192.168.1.100'}
+                        className="w-full font-mono"
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <Button
+                        type="button"
+                        className="flex-1"
+                        disabled={!clientIp}
+                        onClick={() => handleAddTempWhitelist(clientIp ?? undefined)}
+                      >
+                        <Plus size={16} />
+                        {addingTemp ? 'Добавление...' : 'Текущий IP'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="flex-1"
+                        disabled={!tempIpInput.trim()}
+                        onClick={() => handleAddTempWhitelist()}
+                      >
+                        Указанный IP
+                      </Button>
+                    </div>
+                  </fieldset>
+                )}
+
+                {settings.temp_whitelist.length > 0 && (
+                  <ul className="space-y-2 border-t border-border/70 pt-3">
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      Активные пропуска
+                    </p>
+                    {settings.temp_whitelist.map((entry) => (
+                      <ListRow
+                        key={entry.ip}
+                        action={
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                            disabled={!ipRestrictionActive || removingTempIp === entry.ip}
+                            onClick={() => handleRemoveTempWhitelist(entry.ip)}
+                            title="Удалить"
+                          >
+                            {removingTempIp === entry.ip ? '…' : <X size={14} />}
+                          </Button>
+                        }
+                      >
+                        <p className="truncate font-mono text-sm font-medium">{entry.ip}</p>
+                        <p className="text-xs text-muted-foreground">
+                          до {formatDateTime(entry.expires_at)} · {entry.hours} ч
+                        </p>
+                      </ListRow>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      )}
+      {part === 'protection' && (
+        <div className="sc-body sc-protection">
+          {allowlistError && (
+            <SettingsAlert variant="warning" title="Проверьте доступ по IP">
+              {allowlistError}
+            </SettingsAlert>
+          )}
+
+          <Card>
+            <CardHead
+              icon={ShieldAlert}
+              title="Защита от перебора и сканирования"
+              description="Временный запрет для адресов, которые продолжают обращаться к закрытой для них панели"
+            />
+            <CardContent className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <ToggleRow
+                  id="block-scanners"
+                  disabled={saving}
+                  label="Блокировать адреса, которые продолжают обращаться к закрытой панели"
+                  description={
+                    settings.ip_restriction_enabled
+                      ? 'Считаются обращения с адресов не из белого списка. Неверные пароли сюда не входят: для них есть лимит попыток и капча.'
+                      : 'Сейчас не действует: сначала включите ограничение по IP. Подбор пароля и без него сдерживают лимит попыток и капча.'
+                  }
+                  checked={settings.block_scanners}
+                  onCheckedChange={(checked) => saveWithSettingsPatch({ block_scanners: checked })}
+                />
+
+                {settings.ip_restriction_enabled && (
+                  <ToggleRow
+                    id="block-dwell"
+                    disabled={saving}
+                    label="Блокировать «зависших» на странице отказа"
+                    description="Адрес временно блокируется только для панели: SSH и VPN продолжают работать"
+                    checked={settings.block_ip_blocked_dwell}
+                    onCheckedChange={(checked) => saveWithSettingsPatch({ block_ip_blocked_dwell: checked })}
+                  />
+                )}
+              </div>
+
+              {settings.block_scanners && (
+                <div className="grid grid-cols-1 gap-3 rounded-lg border border-border/70 bg-muted/20 p-4 sm:grid-cols-2 md:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="scanner-max" className="text-xs">
+                      Отклонённых обращений
+                    </Label>
+                    <Input
+                      id="scanner-max"
+                      type="number"
+                      disabled={saving}
+                      min={1}
+                      max={20}
+                      value={form.scanner_max_attempts}
+                      onChange={(e) =>
+                        setLimitsDraft((prev) => ({ ...prev, scanner_max_attempts: Number(e.target.value) }))
+                      }
+                    />
+                    <p className="text-[11px] text-muted-foreground">До блокировки</p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="scanner-ban" className="text-xs">
+                      Блокировка, сек
+                    </Label>
+                    <Input
+                      id="scanner-ban"
+                      type="number"
+                      disabled={saving}
+                      min={60}
+                      max={86400}
+                      value={form.scanner_ban_seconds}
+                      onChange={(e) =>
+                        setLimitsDraft((prev) => ({ ...prev, scanner_ban_seconds: Number(e.target.value) }))
+                      }
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      {formatRemainingSeconds(form.scanner_ban_seconds)}
+                    </p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="scanner-window" className="text-xs">
+                      Окно, сек
+                    </Label>
+                    <Input
+                      id="scanner-window"
+                      type="number"
+                      disabled={saving}
+                      min={10}
+                      max={3600}
+                      value={form.scanner_window_seconds}
+                      onChange={(e) =>
+                        setLimitsDraft((prev) => ({ ...prev, scanner_window_seconds: Number(e.target.value) }))
+                      }
+                    />
+                    <p className="text-[11px] text-muted-foreground">Период подсчёта</p>
+                  </div>
+                </div>
+              )}
+
+              {settings.block_ip_blocked_dwell && settings.ip_restriction_enabled && (
+                <div className="max-w-sm space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-4">
+                  <Label htmlFor="dwell-seconds" className="text-xs">
+                    Макс. время на странице блокировки, сек
+                  </Label>
+                  <Input
+                    id="dwell-seconds"
+                    type="number"
+                    disabled={saving}
+                    min={30}
+                    max={3600}
+                    value={form.ip_blocked_dwell_seconds}
+                    onChange={(e) =>
+                      setLimitsDraft((prev) => ({ ...prev, ip_blocked_dwell_seconds: Number(e.target.value) }))
+                    }
+                  />
+                  <p className="text-[11px] text-muted-foreground">Сколько можно «висеть» на странице отказа</p>
+                </div>
+              )}
+
+              {scannerDetailsVisible && (
                 <div className="flex flex-col-reverse gap-2 border-t border-border/70 pt-3 sm:flex-row sm:justify-end">
-                  <Button onClick={save} disabled={saving || Boolean(allowlistError)} className="w-full sm:w-auto">
+                  <Button onClick={save} disabled={saving || !thresholdsChanged} className="w-full sm:w-auto">
                     <Save size={16} />
                     {saving ? 'Сохранение...' : 'Сохранить'}
                   </Button>
                 </div>
-              </>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card className="flex h-full min-w-0 flex-col">
-          <CardHead
-            icon={Clock}
-            title="Временный доступ по IP"
-            description="Разрешить вход с адреса на ограниченное время — без добавления в постоянный список"
-          />
-          <CardContent className="flex flex-1 flex-col space-y-3">
-            {!ipRestrictionActive ? (
-              <div className="flex flex-1 items-start">
-                <SettingsAlert variant="info" className="w-full">
-                  Включите ограничение по IP слева — тогда здесь можно выдать временный доступ.
-                </SettingsAlert>
-              </div>
-            ) : (
-              <fieldset disabled={addingTemp} className="space-y-4">
-                <div className="space-y-2">
-                  <Label>Срок доступа</Label>
-                  <div className="flex flex-wrap gap-2">
-                    {TEMP_HOURS.map((h) => (
-                      <button
-                        key={h}
-                        type="button"
-                        onClick={() => setTempHours(h)}
-                        className={cn(
-                          'rounded-lg border px-4 py-2 text-sm font-medium transition-all',
-                          tempHours === h
-                            ? 'border-primary/40 bg-primary/5 text-primary ring-1 ring-primary/20'
-                            : 'border-border/70 hover:border-muted-foreground/30 hover:bg-muted/50',
-                        )}
-                      >
-                        {h} ч.
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="temp-ip">IP-адрес (необязательно)</Label>
-                  <Input
-                    id="temp-ip"
-                    value={tempIpInput}
-                    onChange={(e) => setTempIpInput(e.target.value)}
-                    placeholder={clientIp ? `Пусто = ${clientIp}` : '192.168.1.100'}
-                    className="w-full font-mono"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <Button
-                    type="button"
-                    className="flex-1"
-                    disabled={!clientIp}
-                    onClick={() => handleAddTempWhitelist(clientIp ?? undefined)}
-                  >
-                    <Plus size={16} />
-                    {addingTemp ? 'Добавление...' : 'Текущий IP'}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="flex-1"
-                    disabled={!tempIpInput.trim()}
-                    onClick={() => handleAddTempWhitelist()}
-                  >
-                    Указанный IP
-                  </Button>
-                </div>
-              </fieldset>
-            )}
-
-            {settings.temp_whitelist.length > 0 && (
-              <ul className="space-y-2 border-t border-border/70 pt-3">
-                <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                  Активные пропуска
-                </p>
-                {settings.temp_whitelist.map((entry) => (
-                  <ListRow
-                    key={entry.ip}
-                    action={
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                        disabled={!ipRestrictionActive || removingTempIp === entry.ip}
-                        onClick={() => handleRemoveTempWhitelist(entry.ip)}
-                        title="Удалить"
-                      >
-                        {removingTempIp === entry.ip ? '…' : <X size={14} />}
-                      </Button>
-                    }
-                  >
-                    <p className="truncate font-mono text-sm font-medium">{entry.ip}</p>
-                    <p className="text-xs text-muted-foreground">
-                      до {formatDateTime(entry.expires_at)} · {entry.hours} ч
-                    </p>
-                  </ListRow>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      <SectionGroupHeading
-        icon={ShieldAlert}
-        title="Защита от перебора"
-        description="Автоблокировка сканеров и адресов, застрявших на странице отказа"
-      />
-
-      <Card>
-        <CardHead
-          icon={ShieldAlert}
-          title="Защита от перебора и сканирования"
-          description="Временный запрет для адресов, которые продолжают обращаться к закрытой для них панели"
-        />
-        <CardContent className="space-y-3">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <ToggleRow
-              id="block-scanners"
-              label="Блокировать адреса, которые продолжают обращаться к закрытой панели"
-              description={
-                settings.ip_restriction_enabled
-                  ? 'Считаются обращения с адресов не из белого списка. Неверные пароли сюда не входят: для них есть лимит попыток и капча.'
-                  : 'Сейчас не действует: сначала включите ограничение по IP. Подбор пароля и без него сдерживают лимит попыток и капча.'
-              }
-              checked={settings.block_scanners}
-              onCheckedChange={(checked) => saveWithSettingsPatch({ block_scanners: checked })}
-            />
-
-            {settings.ip_restriction_enabled && (
-              <ToggleRow
-                id="block-dwell"
-                label="Блокировать «зависших» на странице отказа"
-                description="Адрес временно блокируется только для панели: SSH и VPN продолжают работать"
-                checked={settings.block_ip_blocked_dwell}
-                onCheckedChange={(checked) => saveWithSettingsPatch({ block_ip_blocked_dwell: checked })}
-              />
-            )}
-          </div>
-
-          {settings.block_scanners && (
-            <div className="grid grid-cols-1 gap-3 rounded-lg border border-border/70 bg-muted/20 p-4 sm:grid-cols-2 md:grid-cols-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="scanner-max" className="text-xs">
-                  Отклонённых обращений
-                </Label>
-                <Input
-                  id="scanner-max"
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={form.scanner_max_attempts}
-                  onChange={(e) => setLimitsDraft((prev) => ({ ...prev, scanner_max_attempts: Number(e.target.value) }))}
-                />
-                <p className="text-[11px] text-muted-foreground">До блокировки</p>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="scanner-ban" className="text-xs">
-                  Блокировка, сек
-                </Label>
-                <Input
-                  id="scanner-ban"
-                  type="number"
-                  min={60}
-                  max={86400}
-                  value={form.scanner_ban_seconds}
-                  onChange={(e) => setLimitsDraft((prev) => ({ ...prev, scanner_ban_seconds: Number(e.target.value) }))}
-                />
-                <p className="text-[11px] text-muted-foreground">
-                  {formatRemainingSeconds(form.scanner_ban_seconds)}
-                </p>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="scanner-window" className="text-xs">
-                  Окно, сек
-                </Label>
-                <Input
-                  id="scanner-window"
-                  type="number"
-                  min={10}
-                  max={3600}
-                  value={form.scanner_window_seconds}
-                  onChange={(e) => setLimitsDraft((prev) => ({ ...prev, scanner_window_seconds: Number(e.target.value) }))}
-                />
-                <p className="text-[11px] text-muted-foreground">Период подсчёта</p>
-              </div>
-            </div>
-          )}
-
-          {settings.block_ip_blocked_dwell && settings.ip_restriction_enabled && (
-            <div className="max-w-sm space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-4">
-              <Label htmlFor="dwell-seconds" className="text-xs">
-                Макс. время на странице блокировки, сек
-              </Label>
-              <Input
-                id="dwell-seconds"
-                type="number"
-                min={30}
-                max={3600}
-                value={form.ip_blocked_dwell_seconds}
-                onChange={(e) => setLimitsDraft((prev) => ({ ...prev, ip_blocked_dwell_seconds: Number(e.target.value) }))}
-              />
-              <p className="text-[11px] text-muted-foreground">Сколько можно «висеть» на странице отказа</p>
-            </div>
-          )}
-
-          {scannerDetailsVisible && (
-            <div className="flex flex-col-reverse gap-2 border-t border-border/70 pt-3 sm:flex-row sm:justify-end">
-              <Button onClick={save} disabled={saving} className="w-full sm:w-auto">
-                <Save size={16} />
-                {saving ? 'Сохранение...' : 'Сохранить'}
-              </Button>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <SectionGroupHeading
-        icon={Monitor}
-        title="Активность и блокировки"
-        description="Открытые вкладки панели и адреса, которым сейчас закрыт вход"
-      />
-
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-stretch">
-        <Card className="flex h-full min-w-0 flex-col">
-          <CardHead
-            icon={Monitor}
-            title="Активные web-сессии"
-            description="Открытые вкладки. «Отозвать» сразу завершает сессию на сервере."
-            aside={
-              !sessionsError && sessions.length > 0 ? (
-                <Badge variant="secondary" className="shrink-0 tabular-nums">
-                  {sessions.length}
-                </Badge>
-              ) : null
-            }
-          />
-          <CardContent className="flex flex-1 flex-col">
-            {sessionsError ? (
-              <BlockLoadError
-                title="Не удалось загрузить активные сессии"
-                message={sessionsError}
-                onRetry={() => void loadSessions()}
-              />
-            ) : sessions.length === 0 ? (
-              <PanelEmpty
-                icon={Shield}
-                title="Нет активных сессий"
-                description="Сессии появятся после входа в панель"
-              />
-            ) : (
-              <ul className="space-y-2">
-                {sessions.map((s) => (
-                  <ListRow
-                    key={s.session_id}
-                    action={
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="gap-1.5"
-                        disabled={revokingSession === s.session_id}
-                        onClick={() => confirmRevokeSession(s)}
-                      >
-                        <LogOut size={14} />
-                        {revokingSession === s.session_id ? '…' : 'Отозвать'}
-                      </Button>
-                    }
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-medium">{s.username}</span>
-                      {s.is_current ? <Badge variant="default">вы</Badge> : null}
-                    </div>
-                    <p className="mt-0.5 font-mono text-xs text-muted-foreground">{s.remote_addr || '—'}</p>
-                    <p className="truncate text-xs text-muted-foreground" title={s.user_agent || ''}>
-                      {s.user_agent || '—'}
-                    </p>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      {LABEL_LAST_SEEN}: {formatDateTime(s.last_seen_at)}
-                    </p>
-                  </ListRow>
-                ))}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card className="flex h-full min-w-0 flex-col">
-          <CardHead
-            icon={Ban}
-            title="Активные блокировки"
-            description="Адреса, которые сейчас не могут подключиться к панели"
-            aside={
-              !bansError && bans.length > 0 ? (
-                <Badge variant="secondary" className="shrink-0 tabular-nums">
-                  {bans.length}
-                </Badge>
-              ) : null
-            }
-          />
-          <CardContent className="flex flex-1 flex-col space-y-3">
-            {bansError ? (
-              <BlockLoadError
-                title="Не удалось загрузить активные блокировки"
-                message={bansError}
-                onRetry={() => void loadBans()}
-              />
-            ) : bans.length === 0 ? (
-              <PanelEmpty
-                icon={ShieldOff}
-                title="Активных банов нет"
-                description="Заблокированные сканеры появятся здесь автоматически"
-              />
-            ) : (
-              <>
-                <ul className="space-y-2">
-                  {bans.map((b) => (
-                    <ListRow
-                      key={b.ip}
-                      action={
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="gap-1.5"
-                          onClick={() => handleUnban(b.ip)}
-                        >
-                          <Unlock size={14} />
-                          Разблок.
-                        </Button>
-                      }
-                    >
-                      <p className="truncate font-mono text-sm font-medium">{b.ip}</p>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs text-muted-foreground">
-                          {formatRemainingSeconds(
-                            Math.max(0, b.remaining_seconds - Math.floor((nowMs - bansLoadedAtMs) / 1000)),
-                          )}
-                        </span>
-                        <Badge variant={b.long_term ? 'destructive' : 'secondary'} className="text-[10px]">
-                          {b.strikes} попыток{b.long_term ? ' · долгий' : ''}
-                        </Badge>
-                      </div>
-                    </ListRow>
-                  ))}
-                </ul>
-                <SettingsDangerZone
-                  title="Снять все блокировки"
-                  description="Разблокирует сразу каждый адрес из списка — новый бан появится только после повторных попыток."
-                >
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={clearingBans}
-                    onClick={() => void handleClearBans()}
-                  >
-                    {clearingBans ? 'Снятие...' : 'Снять все'}
-                  </Button>
-                </SettingsDangerZone>
-              </>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      <SettingsCollapsible
-        open={integrationsOpen}
-        onOpenChange={setIntegrationsOpen}
-        title="Интеграции"
-        description="Уведомления и пересылка журнала во внешние системы"
-        icon={<Webhook size={16} />}
-      >
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-stretch">
-          <Card className="flex h-full min-w-0 flex-col">
-            <CardHead
-              icon={Webhook}
-              title="Уведомления"
-              description="События из журнала действий на внешний URL"
-            />
-            <CardContent className="flex flex-1 flex-col space-y-3">
-              {webhookError ? (
-                <BlockLoadError
-                  title="Не удалось загрузить настройки уведомлений"
-                  message={webhookError}
-                  onRetry={() => void loadWebhooks()}
-                />
-              ) : (
-                <>
-                  <ToggleRow
-                    id="webhook-enabled"
-                label="Отправлять события на внешний URL"
-                description="Интеграция с системами мониторинга и автоматизации"
-                checked={webhookSettings?.enabled ?? false}
-                onCheckedChange={(checked) =>
-                  setWebhookSettings((prev) => (prev ? { ...prev, enabled: checked } : prev))
-                }
-              />
-
-              {webhookSettings?.enabled && (
-                <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="webhook-url">Адрес для уведомлений</Label>
-                    <Input
-                      id="webhook-url"
-                      value={webhookUrl}
-                      onChange={(e) => setWebhookUrl(e.target.value)}
-                      placeholder="https://example.com/hooks/adminpanel"
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="webhook-secret">Секретный ключ</Label>
-                    <Input
-                      id="webhook-secret"
-                      type="password"
-                      value={webhookSecret}
-                      onChange={(e) => setWebhookSecret(e.target.value)}
-                      placeholder={webhookSettings?.secret_configured ? '••••••••' : 'не задан'}
-                    />
-                  </div>
-                  {webhookSettings.events?.length ? (
-                    <div className="space-y-2">
-                      <Label className="text-xs">События</Label>
-                      <div className="grid gap-1 sm:grid-cols-2">
-                        {webhookSettings.events.map((event) => (
-                          <label
-                            key={event.key}
-                            className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-card/50 px-2.5 py-2 text-sm transition-colors hover:bg-muted/50"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={event.enabled}
-                              onChange={(e) =>
-                                setWebhookSettings((prev) =>
-                                  prev
-                                    ? {
-                                        ...prev,
-                                        events: prev.events.map((item) =>
-                                          item.key === event.key ? { ...item, enabled: e.target.checked } : item,
-                                        ),
-                                      }
-                                    : prev,
-                                )
-                              }
-                              className="h-4 w-4 rounded border"
-                            />
-                            <span className="text-xs">{event.label}</span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-              )}
-              {webhookSettings && Boolean(webhookSettings.pending_count || webhookSettings.failed_count) && (
-                <SettingsAlert variant="warning" title="Не всё доставлено">
-                  В очереди: {webhookSettings.pending_count ?? 0} · не доставлено: {webhookSettings.failed_count ?? 0}
-                  {webhookSettings.last_error && (
-                    <span className="block break-words">Последняя ошибка: {webhookSettings.last_error}</span>
-                  )}
-                </SettingsAlert>
-              )}
-              {webhookDirty && <UnsavedNote />}
-              <Button
-                className="mt-auto w-full"
-                variant={webhookSettings?.enabled ? 'default' : 'outline'}
-                disabled={savingWebhooks || !webhookDirty}
-                onClick={async () => {
-                  setSavingWebhooks(true)
-                  try {
-                    const updated = await updateEventWebhookSettings({
-                      url: webhookUrl,
-                      secret: webhookSecret || undefined,
-                      enabled: webhookSettings?.enabled,
-                      events: webhookSettings?.events.map((e) => ({ key: e.key, enabled: e.enabled })),
-                    })
-                    setWebhookSettings(updated)
-                    setWebhookUrl(updated.url)
-                    setSavedWebhook(updated)
-                    setWebhookSecret('')
-                    success('Настройки уведомлений сохранены')
-                  } catch (err) {
-                    notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить настройки уведомлений')
-                  } finally {
-                    setSavingWebhooks(false)
-                  }
-                }}
-              >
-                    <Save size={16} />
-                    {savingWebhooks ? 'Сохранение…' : 'Сохранить'}
-                  </Button>
-                </>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card className="flex h-full min-w-0 flex-col">
-            <CardHead
-              icon={Shield}
-              title="Журнал во внешнюю систему"
-              description="SIEM, syslog или HTTP для продвинутых сценариев"
-            />
-            <CardContent className="flex flex-1 flex-col space-y-3">
-              {auditStreamError ? (
-                <BlockLoadError
-                  title="Не удалось загрузить настройки журнала"
-                  message={auditStreamError}
-                  onRetry={() => void loadAuditStream()}
-                />
-              ) : (
-                <>
-                  <ToggleRow
-                    id="audit-stream-enabled"
-                label="Пересылать журнал действий"
-                description="HTTP-эндпоинт или syslog для мониторинга безопасности"
-                checked={auditStream?.enabled ?? false}
-                onCheckedChange={(checked) =>
-                  setAuditStream((prev) => (prev ? { ...prev, enabled: checked } : prev))
-                }
-              />
-
-              {auditStream?.enabled && (
-                <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="audit-mode">Режим</Label>
-                      <Select
-                        value={auditStream.mode ?? 'http'}
-                        onValueChange={(value) =>
-                          setAuditStream((prev) =>
-                            prev ? { ...prev, mode: value as AuditStreamSettings['mode'] } : prev,
-                          )
-                        }
-                      >
-                        <SelectTrigger id="audit-mode">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="http">HTTP</SelectItem>
-                          <SelectItem value="syslog">Syslog</SelectItem>
-                          <SelectItem value="both">HTTP + Syslog</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="audit-format">Формат</Label>
-                      <Select
-                        value={auditStream.format ?? 'json'}
-                        onValueChange={(value) =>
-                          setAuditStream((prev) =>
-                            prev ? { ...prev, format: value as AuditStreamSettings['format'] } : prev,
-                          )
-                        }
-                      >
-                        <SelectTrigger id="audit-format">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="json">JSON</SelectItem>
-                          <SelectItem value="cef">CEF</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                  {(auditStream.mode === 'http' || auditStream.mode === 'both') && (
-                    <div className="space-y-3 rounded-lg border bg-card/50 p-3">
-                      <div className="space-y-2">
-                        <Label htmlFor="audit-http-url">HTTP URL</Label>
-                        <Input
-                          id="audit-http-url"
-                          value={auditHttpUrl}
-                          onChange={(e) => setAuditHttpUrl(e.target.value)}
-                          placeholder="https://siem.example.com/ingest"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="audit-http-secret">Ключ подписи (HMAC)</Label>
-                        <Input
-                          id="audit-http-secret"
-                          type="password"
-                          value={auditSecret}
-                          onChange={(e) => setAuditSecret(e.target.value)}
-                          placeholder={auditStream.secret_configured ? '••••••••' : ''}
-                        />
-                      </div>
-                    </div>
-                  )}
-                  {(auditStream.mode === 'syslog' || auditStream.mode === 'both') && (
-                    <div className="grid gap-3 rounded-lg border bg-card/50 p-3 sm:grid-cols-2">
-                      <div className="space-y-2">
-                        <Label htmlFor="audit-syslog-host">Хост syslog</Label>
-                        <Input
-                          id="audit-syslog-host"
-                          value={auditSyslogHost}
-                          onChange={(e) => setAuditSyslogHost(e.target.value)}
-                          placeholder="127.0.0.1"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="audit-syslog-port">Порт</Label>
-                        <Input
-                          id="audit-syslog-port"
-                          type="number"
-                          value={auditStream.syslog_port ?? 514}
-                          onChange={(e) =>
-                            setAuditStream((prev) =>
-                              prev ? { ...prev, syslog_port: Number(e.target.value) || 514 } : prev,
-                            )
-                          }
-                        />
-                      </div>
-                    </div>
-                  )}
-                  <Button
-                    variant="outline"
-                    className="w-full"
-                    disabled={testingAuditStream || savingAuditStream}
-                    onClick={() => void runAuditStreamTest()}
-                  >
-                    {testingAuditStream ? 'Тест…' : 'Тестовое событие'}
-                  </Button>
-                </div>
-              )}
-              {auditDirty && <UnsavedNote />}
-              <Button
-                className="mt-auto w-full"
-                variant={auditStream?.enabled ? 'default' : 'outline'}
-                disabled={savingAuditStream || testingAuditStream || !auditDirty}
-                onClick={() => void saveAuditStream()}
-              >
-                    <Save size={16} />
-                    {savingAuditStream ? 'Сохранение…' : 'Сохранить'}
-                  </Button>
-                </>
               )}
             </CardContent>
           </Card>
         </div>
-      </SettingsCollapsible>
+      )}
+      {part === 'activity' && (
+        <div className="sc-body sc-activity">
+          <div className="sc-summary">
+            <span>
+              Веб-сессии <b>{sessionsError ? '—' : sessions.length}</b>
+            </span>
+            <span>
+              Блокировки <b>{bansError ? '—' : bans.length}</b>
+            </span>
+            <Input
+              type="search"
+              aria-label="Поиск по сессиям и адресам"
+              placeholder="Логин, IP или устройство"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={async () => {
+                setRefreshing(true)
+                try {
+                  await Promise.all([loadSessions(), loadBans()])
+                } finally {
+                  setRefreshing(false)
+                }
+              }}
+            >
+              {refreshing ? 'Обновление…' : 'Обновить'}
+            </button>
+          </div>
 
-      <SecretsRotationWizard />
+          <div className="sc-pair">
+            <Card className="flex h-full min-w-0 flex-col">
+              <CardHead
+                icon={Monitor}
+                title="Веб-сессии"
+                description="Открытые вкладки. «Отозвать» сразу завершает сессию на сервере."
+                aside={
+                  !sessionsError && sessions.length > 0 ? (
+                    <Badge variant="secondary" className="shrink-0 tabular-nums">
+                      {sessions.length}
+                    </Badge>
+                  ) : null
+                }
+              />
+              <CardContent className="flex flex-1 flex-col">
+                {sessionsError ? (
+                  <BlockLoadError
+                    title="Не удалось загрузить активные сессии"
+                    message={sessionsError}
+                    onRetry={() => void loadSessions()}
+                  />
+                ) : sessions.length === 0 ? (
+                  <PanelEmpty
+                    icon={Shield}
+                    title="Нет активных сессий"
+                    description="Сессии появятся после входа в панель"
+                  />
+                ) : (
+                  <ul className="space-y-2">
+                    {!matchingSessions.length && <li>Нет совпадений</li>}
+                    {matchingSessions.map((s) => (
+                      <ListRow
+                        key={s.session_id}
+                        action={
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="gap-1.5"
+                            disabled={revokingSession === s.session_id}
+                            onClick={() => confirmRevokeSession(s)}
+                          >
+                            <LogOut size={14} />
+                            {revokingSession === s.session_id ? '…' : 'Отозвать'}
+                          </Button>
+                        }
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium">{s.username}</span>
+                          {s.is_current ? <Badge variant="default">вы</Badge> : null}
+                        </div>
+                        <p className="mt-0.5 font-mono text-xs text-muted-foreground">{s.remote_addr || '—'}</p>
+                        <p className="truncate text-xs text-muted-foreground" title={s.user_agent || ''}>
+                          {s.user_agent || '—'}
+                        </p>
+                        <p className="mt-1 text-[11px] text-muted-foreground">
+                          {LABEL_LAST_SEEN}: {formatDateTime(s.last_seen_at)}
+                        </p>
+                      </ListRow>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
 
+            <Card className="flex h-full min-w-0 flex-col">
+              <CardHead
+                icon={Ban}
+                title="Заблокированные адреса"
+                description="Адреса, которые сейчас не могут подключиться к панели"
+                aside={
+                  !bansError && bans.length > 0 ? (
+                    <Badge variant="secondary" className="shrink-0 tabular-nums">
+                      {bans.length}
+                    </Badge>
+                  ) : null
+                }
+              />
+              <CardContent className="flex flex-1 flex-col space-y-3">
+                {bansError ? (
+                  <BlockLoadError
+                    title="Не удалось загрузить активные блокировки"
+                    message={bansError}
+                    onRetry={() => void loadBans()}
+                  />
+                ) : bans.length === 0 ? (
+                  <PanelEmpty
+                    icon={ShieldOff}
+                    title="Активных банов нет"
+                    description="Заблокированные сканеры появятся здесь автоматически"
+                  />
+                ) : (
+                  <>
+                    <ul className="space-y-2">
+                      {!matchingBans.length && <li>Нет совпадений</li>}
+                      {matchingBans.map((b) => (
+                        <ListRow
+                          key={b.ip}
+                          action={
+                            <Button size="sm" variant="outline" className="gap-1.5" onClick={() => handleUnban(b.ip)}>
+                              <Unlock size={14} />
+                              Разблок.
+                            </Button>
+                          }
+                        >
+                          <p className="truncate font-mono text-sm font-medium">{b.ip}</p>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs text-muted-foreground">
+                              {formatRemainingSeconds(
+                                Math.max(0, b.remaining_seconds - Math.floor((nowMs - bansLoadedAtMs) / 1000)),
+                              )}
+                            </span>
+                            <Badge variant={b.long_term ? 'destructive' : 'secondary'} className="text-[10px]">
+                              {b.strikes} попыток{b.long_term ? ' · долгий' : ''}
+                            </Badge>
+                          </div>
+                        </ListRow>
+                      ))}
+                    </ul>
+                    <SettingsDangerZone
+                      title="Снять все блокировки"
+                      description="Разблокирует сразу каждый адрес из списка — новый бан появится только после повторных попыток."
+                    >
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={clearingBans}
+                        onClick={() => void handleClearBans()}
+                      >
+                        {clearingBans ? 'Снятие...' : 'Снять все'}
+                      </Button>
+                    </SettingsDangerZone>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      )}
+      {part === 'integrations' && (
+        <div className="sc-body sc-integrations">
+          {' '}
+          <div className="sc-pair">
+            <Card className="flex h-full min-w-0 flex-col">
+              <CardHead
+                icon={Webhook}
+                title="События по вебхуку"
+                description="События из журнала действий на внешний URL"
+              />
+              <CardContent className="flex flex-1 flex-col space-y-3">
+                {webhookError ? (
+                  <BlockLoadError
+                    title="Не удалось загрузить настройки уведомлений"
+                    message={webhookError}
+                    onRetry={() => void loadWebhooks()}
+                  />
+                ) : (
+                  <>
+                    <ToggleRow
+                      id="webhook-enabled"
+                      label="Отправлять события на внешний URL"
+                      description="Интеграция с системами мониторинга и автоматизации"
+                      checked={webhookSettings?.enabled ?? false}
+                      onCheckedChange={(checked) =>
+                        setWebhookSettings((prev) => (prev ? { ...prev, enabled: checked } : prev))
+                      }
+                    />
+
+                    {webhookSettings?.enabled && (
+                      <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
+                        <div className="space-y-2">
+                          <Label htmlFor="webhook-url">Адрес для уведомлений</Label>
+                          <Input
+                            id="webhook-url"
+                            value={webhookUrl}
+                            onChange={(e) => setWebhookUrl(e.target.value)}
+                            placeholder="https://example.com/hooks/adminpanel"
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <Label htmlFor="webhook-secret">Секретный ключ</Label>
+                          <Input
+                            id="webhook-secret"
+                            type="password"
+                            value={webhookSecret}
+                            onChange={(e) => setWebhookSecret(e.target.value)}
+                            placeholder={webhookSettings?.secret_configured ? '••••••••' : 'не задан'}
+                          />
+                        </div>
+                        {webhookSettings.events?.length ? (
+                          <div className="space-y-2">
+                            <Label className="text-xs">События</Label>
+                            <div className="grid gap-1 sm:grid-cols-2">
+                              {webhookSettings.events.map((event) => (
+                                <label
+                                  key={event.key}
+                                  className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-card/50 px-2.5 py-2 text-sm transition-colors hover:bg-muted/50"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={event.enabled}
+                                    onChange={(e) =>
+                                      setWebhookSettings((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              events: prev.events.map((item) =>
+                                                item.key === event.key ? { ...item, enabled: e.target.checked } : item,
+                                              ),
+                                            }
+                                          : prev,
+                                      )
+                                    }
+                                    className="h-4 w-4 rounded border"
+                                  />
+                                  <span className="text-xs">{event.label}</span>
+                                </label>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+                    {webhookSettings && Boolean(webhookSettings.pending_count || webhookSettings.failed_count) && (
+                      <SettingsAlert variant="warning" title="Не всё доставлено">
+                        В очереди: {webhookSettings.pending_count ?? 0} · не доставлено:{' '}
+                        {webhookSettings.failed_count ?? 0}
+                        {webhookSettings.last_error && (
+                          <span className="block break-words">Последняя ошибка: {webhookSettings.last_error}</span>
+                        )}
+                      </SettingsAlert>
+                    )}
+                    {webhookDirty && <UnsavedNote />}
+                    <Button
+                      className="mt-auto w-full"
+                      variant={webhookSettings?.enabled ? 'default' : 'outline'}
+                      disabled={savingWebhooks || !webhookDirty}
+                      onClick={async () => {
+                        setSavingWebhooks(true)
+                        try {
+                          const updated = await updateEventWebhookSettings({
+                            url: webhookUrl,
+                            secret: webhookSecret || undefined,
+                            enabled: webhookSettings?.enabled,
+                            events: webhookSettings?.events.map((e) => ({ key: e.key, enabled: e.enabled })),
+                          })
+                          setWebhookSettings(updated)
+                          setWebhookUrl(updated.url)
+                          setSavedWebhook(updated)
+                          setWebhookSecret('')
+                          success('Настройки уведомлений сохранены')
+                        } catch (err) {
+                          notifyError(
+                            err instanceof ApiError ? err.message : 'Не удалось сохранить настройки уведомлений',
+                          )
+                        } finally {
+                          setSavingWebhooks(false)
+                        }
+                      }}
+                    >
+                      <Save size={16} />
+                      {savingWebhooks ? 'Сохранение…' : 'Сохранить'}
+                    </Button>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card className="flex h-full min-w-0 flex-col">
+              <CardHead
+                icon={Shield}
+                title="Журнал во внешнюю систему"
+                description="SIEM, syslog или HTTP для продвинутых сценариев"
+              />
+              <CardContent className="flex flex-1 flex-col space-y-3">
+                {auditStreamError ? (
+                  <BlockLoadError
+                    title="Не удалось загрузить настройки журнала"
+                    message={auditStreamError}
+                    onRetry={() => void loadAuditStream()}
+                  />
+                ) : (
+                  <>
+                    <ToggleRow
+                      id="audit-stream-enabled"
+                      label="Пересылать журнал действий"
+                      description="HTTP-эндпоинт или syslog для мониторинга безопасности"
+                      checked={auditStream?.enabled ?? false}
+                      onCheckedChange={(checked) =>
+                        setAuditStream((prev) => (prev ? { ...prev, enabled: checked } : prev))
+                      }
+                    />
+
+                    {auditStream?.enabled && (
+                      <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-4">
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <div className="space-y-2">
+                            <Label htmlFor="audit-mode">Режим</Label>
+                            <Select
+                              value={auditStream.mode ?? 'http'}
+                              onValueChange={(value) =>
+                                setAuditStream((prev) =>
+                                  prev ? { ...prev, mode: value as AuditStreamSettings['mode'] } : prev,
+                                )
+                              }
+                            >
+                              <SelectTrigger id="audit-mode">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="http">HTTP</SelectItem>
+                                <SelectItem value="syslog">Syslog</SelectItem>
+                                <SelectItem value="both">HTTP + Syslog</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-2">
+                            <Label htmlFor="audit-format">Формат</Label>
+                            <Select
+                              value={auditStream.format ?? 'json'}
+                              onValueChange={(value) =>
+                                setAuditStream((prev) =>
+                                  prev ? { ...prev, format: value as AuditStreamSettings['format'] } : prev,
+                                )
+                              }
+                            >
+                              <SelectTrigger id="audit-format">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="json">JSON</SelectItem>
+                                <SelectItem value="cef">CEF</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                        {(auditStream.mode === 'http' || auditStream.mode === 'both') && (
+                          <div className="space-y-3 rounded-lg border bg-card/50 p-3">
+                            <div className="space-y-2">
+                              <Label htmlFor="audit-http-url">HTTP URL</Label>
+                              <Input
+                                id="audit-http-url"
+                                value={auditHttpUrl}
+                                onChange={(e) => setAuditHttpUrl(e.target.value)}
+                                placeholder="https://siem.example.com/ingest"
+                              />
+                            </div>
+                            <div className="space-y-2">
+                              <Label htmlFor="audit-http-secret">Ключ подписи (HMAC)</Label>
+                              <Input
+                                id="audit-http-secret"
+                                type="password"
+                                value={auditSecret}
+                                onChange={(e) => setAuditSecret(e.target.value)}
+                                placeholder={auditStream.secret_configured ? '••••••••' : ''}
+                              />
+                            </div>
+                          </div>
+                        )}
+                        {(auditStream.mode === 'syslog' || auditStream.mode === 'both') && (
+                          <div className="grid gap-3 rounded-lg border bg-card/50 p-3 sm:grid-cols-2">
+                            <div className="space-y-2">
+                              <Label htmlFor="audit-syslog-host">Хост syslog</Label>
+                              <Input
+                                id="audit-syslog-host"
+                                value={auditSyslogHost}
+                                onChange={(e) => setAuditSyslogHost(e.target.value)}
+                                placeholder="127.0.0.1"
+                              />
+                            </div>
+                            <div className="space-y-2">
+                              <Label htmlFor="audit-syslog-port">Порт</Label>
+                              <Input
+                                id="audit-syslog-port"
+                                type="number"
+                                value={auditStream.syslog_port ?? 514}
+                                onChange={(e) =>
+                                  setAuditStream((prev) =>
+                                    prev ? { ...prev, syslog_port: Number(e.target.value) || 514 } : prev,
+                                  )
+                                }
+                              />
+                            </div>
+                          </div>
+                        )}
+                        <Button
+                          variant="outline"
+                          className="w-full"
+                          disabled={testingAuditStream || savingAuditStream}
+                          onClick={() => void runAuditStreamTest()}
+                        >
+                          {testingAuditStream ? 'Тест…' : 'Тестовое событие'}
+                        </Button>
+                      </div>
+                    )}
+                    {auditDirty && <UnsavedNote />}
+                    <Button
+                      className="mt-auto w-full"
+                      variant={auditStream?.enabled ? 'default' : 'outline'}
+                      disabled={savingAuditStream || testingAuditStream || !auditDirty}
+                      onClick={() => void saveAuditStream()}
+                    >
+                      <Save size={16} />
+                      {savingAuditStream ? 'Сохранение…' : 'Сохранить'}
+                    </Button>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      )}
+      {part === 'secrets' && (
+        <div className="sc-body sc-secrets">
+          {' '}
+          <SecretsRotationWizard />
+        </div>
+      )}
       <ConfirmDialogHost dialogProps={dialogProps} />
     </div>
   )

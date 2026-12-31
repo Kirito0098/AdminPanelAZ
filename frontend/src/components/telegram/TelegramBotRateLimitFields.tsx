@@ -15,10 +15,15 @@ const WINDOW_MAX = 3600
 
 interface TelegramBotRateLimitFieldsProps {
   settings: TelegramSettings
+  onDraft: (changed: boolean) => void
   onSaved: (updated: TelegramSettings) => void
 }
 
-export default function TelegramBotRateLimitFields({ settings, onSaved }: TelegramBotRateLimitFieldsProps) {
+export default function TelegramBotRateLimitFields({
+  settings,
+  onSaved,
+  onDraft,
+}: TelegramBotRateLimitFieldsProps) {
   const { success, error: notifyError } = useNotifications()
   const [maxCommands, setMaxCommands] = useState(String(settings.bot_command_rate_max))
   const [windowSeconds, setWindowSeconds] = useState(String(settings.bot_command_rate_window_seconds))
@@ -29,6 +34,10 @@ export default function TelegramBotRateLimitFields({ settings, onSaved }: Telegr
     setWindowSeconds(String(settings.bot_command_rate_window_seconds))
   }, [settings.bot_command_rate_max, settings.bot_command_rate_window_seconds])
 
+  const changed =
+    maxCommands !== String(settings.bot_command_rate_max) ||
+    windowSeconds !== String(settings.bot_command_rate_window_seconds)
+  useEffect(() => onDraft(changed), [changed, onDraft])
   const save = async () => {
     const maxValue = parseBoundedInt(maxCommands, 0, MAX_COMMANDS)
     const windowValue = parseBoundedInt(windowSeconds, WINDOW_MIN, WINDOW_MAX)
@@ -60,15 +69,15 @@ export default function TelegramBotRateLimitFields({ settings, onSaved }: Telegr
       <div>
         <Label>Лимит команд</Label>
         <p className="mt-1 text-xs text-muted-foreground">
-          Сколько команд один привязанный пользователь может отправить боту за окно. 0 — без ограничения. Счётчик
-          хранится в памяти процесса панели и обнуляется при её перезапуске; при нескольких `UVICORN_WORKERS`
-          предел умножается на число воркеров.
+          Сколько команд один привязанный пользователь может отправить боту за окно. 0 — без ограничения.
+          Счётчик хранится в памяти процесса панели и обнуляется при её перезапуске; при нескольких
+          `UVICORN_WORKERS` предел умножается на число воркеров.
         </p>
       </div>
       {!settings.bot_command_rate_limit_enabled && (
         <SettingsAlert variant="warning" title="Лимит выключен на сервере">
-          В <code>.env</code> задано <code>TELEGRAM_BOT_COMMAND_RATE_LIMIT_ENABLED=false</code> — значения ниже
-          сохранятся, но применяться не будут.
+          В <code>.env</code> задано <code>TELEGRAM_BOT_COMMAND_RATE_LIMIT_ENABLED=false</code> — значения
+          ниже сохранятся, но применяться не будут.
         </SettingsAlert>
       )}
       <div className="grid gap-3 sm:grid-cols-2">

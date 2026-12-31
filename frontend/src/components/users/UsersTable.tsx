@@ -1,14 +1,7 @@
-import {
-  ExternalLink,
-  KeyRound,
-  MoreHorizontal,
-  PauseCircle,
-  Play,
-  RotateCcw,
-  Trash2,
-} from 'lucide-react'
+import { protocolLabel } from '@/lib/vpnTypes'
+import Avatar from './SubscriberAvatar'
+import { ExternalLink, KeyRound, MoreHorizontal, PauseCircle, Play, RotateCcw, Trash2 } from 'lucide-react'
 import type { User } from '@/types'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -77,7 +70,7 @@ export default function UsersTable({
     return <div className="py-10 text-center text-sm text-muted-foreground">Нет абонентов</div>
   }
   return (
-    <div className="max-h-[70dvh] overflow-auto rounded-xl border">
+    <div className="ru-table">
       <table className="w-full min-w-[960px] border-collapse text-sm">
         <thead className="sticky top-0 z-10 bg-muted/80 backdrop-blur">
           <tr className="border-b text-left text-xs text-muted-foreground">
@@ -112,6 +105,8 @@ export default function UsersTable({
             return (
               <tr
                 key={user.id}
+                data-selected={selected}
+                data-state-tone={state.tone}
                 className={cn('border-b last:border-0 hover:bg-muted/40', selected && 'bg-primary/5')}
               >
                 <td className="px-3 py-2">
@@ -122,23 +117,38 @@ export default function UsersTable({
                   />
                 </td>
                 <td className="px-3 py-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium">{user.username}</span>
-                    {user.role === 'admin' ? <Badge variant="secondary">Админ</Badge> : null}
-                    {user.online ? (
-                      <span className="h-2 w-2 rounded-full bg-emerald-500" title="Онлайн" />
-                    ) : null}
-                  </div>
-                  {user.telegram_id ? (
-                    <div className="text-xs text-muted-foreground">TG {user.telegram_id}</div>
-                  ) : null}
+                  <button type="button" className="ru-identity" disabled={busy} onClick={() => onOpen(user)}>
+                    <Avatar user={user} />
+                    <span>
+                      <strong>{user.username}</strong>
+                      <small>
+                        {user.role === 'admin'
+                          ? 'Администратор'
+                          : user.plan_protocols?.length
+                            ? user.plan_protocols.map(protocolLabel).join(' · ')
+                            : user.telegram_id
+                              ? 'TG ' + user.telegram_id
+                              : 'ID ' + user.id}
+                      </small>
+                    </span>
+                  </button>
                 </td>
                 <td className="px-3 py-2">
-                  <Badge variant={state.variant}>{state.label}</Badge>
+                  <span className="ru-state">{state.label}</span>
                 </td>
                 <td className="whitespace-nowrap px-3 py-2">{access.text}</td>
                 <td className="whitespace-nowrap px-3 py-2">
-                  {limit && limit > 0 ? `${formatBytes(consumed)} / ${formatBytes(limit)}` : '—'}
+                  <div className="ru-usage">
+                    <span>
+                      {formatBytes(consumed)}
+                      {limit && limit > 0 && <small> / {formatBytes(limit)}</small>}
+                    </span>
+                    {limit && limit > 0 ? (
+                      <meter aria-label="Расход трафика" min={0} max={limit} value={Math.min(consumed, limit)} />
+                    ) : (
+                      <small>Без лимита</small>
+                    )}
+                  </div>
                 </td>
                 <td className="whitespace-nowrap px-3 py-2">
                   {user.online ? (
@@ -150,10 +160,7 @@ export default function UsersTable({
                   )}
                 </td>
                 <td className="px-3 py-2">
-                  <span
-                    className="line-clamp-2 max-w-[12rem] [overflow-wrap:anywhere]"
-                    title={nodeLabels.join(', ')}
-                  >
+                  <span className="line-clamp-2 max-w-[12rem] [overflow-wrap:anywhere]" title={nodeLabels.join(', ')}>
                     {nodeLabels.length ? nodeLabels.join(', ') : '—'}
                   </span>
                 </td>
@@ -168,8 +175,7 @@ export default function UsersTable({
                       disabled={busy}
                       aria-label={`Открыть ${user.username}`}
                     >
-                      <ExternalLink size={14} />
-                      Открыть
+                      <ExternalLink size={15} />
                     </Button>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>

@@ -23,22 +23,32 @@ const health = {
 afterEach(cleanup)
 
 describe('WarperHero: выключение AZ-WARP', () => {
-  it('спрашивает с именем узла, двойной клик не переключает дважды и шлёт желаемое состояние', async () => {
-    render(
-      <MemoryRouter>
-        <WarperHero health={health} loading={false} nodeLabel="node-7" onRefresh={vi.fn()} onToggled={vi.fn()} />
-      </MemoryRouter>,
-    )
-    const button = screen.getByRole('button', { name: /Выключить/i })
+  it.each([true, false])(
+    'спрашивает с именем узла, двойной клик не переключает дважды и шлёт желаемое состояние (active=%s)',
+    async (active) => {
+      api.postWarperToggle.mockClear()
+      render(
+        <MemoryRouter>
+          <WarperHero
+            health={{ ...health, active, dns_patch_orphaned: !active }}
+            loading={false}
+            nodeLabel="node-7"
+            onRefresh={vi.fn()}
+            onToggled={vi.fn()}
+          />
+        </MemoryRouter>,
+      )
+      const button = screen.getByRole('button', { name: /Выключить/i })
 
-    fireEvent.click(button)
-    expect(api.postWarperToggle).not.toHaveBeenCalled()
-    const confirm = await screen.findByRole('button', { name: 'Выключить полностью' })
-    expect(screen.getByRole('dialog').textContent).toContain('node-7')
-    fireEvent.click(confirm)
-    fireEvent.click(confirm)
+      fireEvent.click(button)
+      expect(api.postWarperToggle).not.toHaveBeenCalled()
+      const confirm = await screen.findByRole('button', { name: 'Выключить полностью' })
+      expect(screen.getByRole('dialog').textContent).toContain('node-7')
+      fireEvent.click(confirm)
+      fireEvent.click(confirm)
 
-    await waitFor(() => expect(api.postWarperToggle).toHaveBeenCalledTimes(1))
-    expect(api.postWarperToggle).toHaveBeenCalledWith(false)
-  })
+      await waitFor(() => expect(api.postWarperToggle).toHaveBeenCalledTimes(1))
+      expect(api.postWarperToggle).toHaveBeenCalledWith(false)
+    },
+  )
 })

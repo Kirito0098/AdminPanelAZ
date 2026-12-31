@@ -12,19 +12,8 @@ import { useNotifications } from '@/context/NotificationContext'
 import { Badge } from '@/components/ui/badge'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import EmptyState from '@/components/ui/EmptyState'
 import { parseContentDispositionFilename } from '@/lib/profileDownloadName'
 import { pluralRu } from '@/lib/plural'
@@ -78,12 +67,7 @@ const ACCESS_OP_MESSAGES: Record<'block_temp' | 'block_perm' | 'unblock', string
   unblock: 'Доступ к конфигу разблокирован',
 }
 
-export default function UserConfigsSection({
-  userId,
-  card,
-  onRefresh,
-  onDirtyChange,
-}: UserConfigsSectionProps) {
+export default function UserConfigsSection({ userId, card, onRefresh, onDirtyChange }: UserConfigsSectionProps) {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   // Два взгляда на конфиги: что выдано на узлах и что требует план.
@@ -98,9 +82,7 @@ export default function UserConfigsSection({
   // Имена плана: индекс 1 → base, k → base-k (как plan_name_for_index на бэкенде).
   const base = (card.user.client_base_name ?? '').trim()
   const planNames = new Set(
-    (card.user.plan_config_indexes ?? []).map((index) =>
-      (index === 1 ? base : `${base}-${index}`).toLowerCase(),
-    ),
+    (card.user.plan_config_indexes ?? []).map((index) => (index === 1 ? base : `${base}-${index}`).toLowerCase()),
   )
   const inPlan = (name: string) => planNames.has(name.toLowerCase())
 
@@ -146,8 +128,7 @@ export default function UserConfigsSection({
       const res = await downloadUserConfigFile(userId, entry.config_id, file.path)
       const blob = await res.blob()
       const downloadName =
-        parseContentDispositionFilename(res.headers.get('Content-Disposition')) ??
-        fileDisplayName(file)
+        parseContentDispositionFilename(res.headers.get('Content-Disposition')) ?? fileDisplayName(file)
       triggerFileDownload(blob, downloadName)
       success(`Файл «${downloadName}» скачан`)
     } catch (err) {
@@ -239,7 +220,7 @@ export default function UserConfigsSection({
     }
   }
 
-  const nodesTotal = card.configs.reduce((total, group) => total + group.nodes.length, 0)
+  const nodesTotal = new Set(card.configs.flatMap((g) => g.nodes.map((n) => n.node_id))).size
 
   return (
     <div className="space-y-4">
@@ -275,11 +256,7 @@ export default function UserConfigsSection({
 
       {planVisited ? (
         <div className={segment === 'plan' ? '' : 'hidden'}>
-          <UserAccessSection
-            card={card}
-            onRefresh={onRefresh}
-            onDirtyChange={onDirtyChange}
-          />
+          <UserAccessSection card={card} onRefresh={onRefresh} onDirtyChange={onDirtyChange} />
         </div>
       ) : null}
 
@@ -290,16 +267,17 @@ export default function UserConfigsSection({
           description="По имени и узлу. Действия выполняются на узле конфига."
           actions={
             <Badge variant="secondary">
-              {card.configs.length} {pluralRu(card.configs.length, ['имя', 'имени', 'имён'])} ·{' '}
-              {nodesTotal} {pluralRu(nodesTotal, ['узел', 'узла', 'узлов'])}
+              {card.configs.length} {pluralRu(card.configs.length, ['имя', 'имени', 'имён'])} · {nodesTotal}{' '}
+              {pluralRu(nodesTotal, ['узел', 'узла', 'узлов'])} ·{' '}
+              {new Set(card.configs.flatMap((g) => g.nodes.map((n) => n.vpn_type))).size} прот.
             </Badge>
           }
         >
           <div className="space-y-3">
             {!base && (
               <p className="rounded-lg border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                Плана нет — показаны записи конфигов из базы панели. Конфиги, удалённые на узле
-                напрямую, остаются здесь до синхронизации.
+                Плана нет — показаны записи конфигов из базы панели. Конфиги, удалённые на узле напрямую, остаются здесь
+                до синхронизации.
               </p>
             )}
             {card.configs.length === 0 ? (
@@ -317,10 +295,7 @@ export default function UserConfigsSection({
                       <div className="flex min-w-0 items-center gap-2">
                         <span className="truncate font-mono text-sm font-medium">{group.name}</span>
                         {base ? (
-                          <Badge
-                            variant={inPlan(group.name) ? 'success' : 'secondary'}
-                            className="text-[10px]"
-                          >
+                          <Badge variant={inPlan(group.name) ? 'success' : 'secondary'} className="text-[10px]">
                             {inPlan(group.name) ? 'в плане' : 'вне плана'}
                           </Badge>
                         ) : (
@@ -329,9 +304,7 @@ export default function UserConfigsSection({
                           </Badge>
                         )}
                       </div>
-                      <span className="shrink-0 text-[11px] text-muted-foreground">
-                        узлов: {group.nodes.length}
-                      </span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">выдано: {group.nodes.length}</span>
                     </div>
                     <div className="p-3">
                       <div className="space-y-2">
@@ -346,7 +319,7 @@ export default function UserConfigsSection({
                           return (
                             <div
                               key={entry.config_id ?? entry.node_id}
-                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
+                              className="rp-node flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
                             >
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5">
@@ -393,9 +366,7 @@ export default function UserConfigsSection({
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent align="end" className="w-56">
                                     {entry.blocked ? (
-                                      <DropdownMenuItem
-                                        onClick={() => void handleAccessToggle(configEntry, 'unblock')}
-                                      >
+                                      <DropdownMenuItem onClick={() => void handleAccessToggle(configEntry, 'unblock')}>
                                         Разблокировать
                                       </DropdownMenuItem>
                                     ) : (
@@ -446,29 +417,17 @@ export default function UserConfigsSection({
           <DialogHeader>
             <DialogTitle>Скачать профиль</DialogTitle>
             <DialogDescription>
-              {filePick
-                ? `${filePick.entry.clientName} · ${filePick.entry.node_label}`
-                : null}
+              {filePick ? `${filePick.entry.clientName} · ${filePick.entry.node_label}` : null}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
             {filePick?.files.map((file) => (
-              <div
-                key={file.path}
-                className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5"
-              >
+              <div key={file.path} className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium">{fileLabel(file)}</p>
-                  <p className="truncate text-[11px] text-muted-foreground">
-                    {fileDisplayName(file)}
-                  </p>
+                  <p className="truncate text-[11px] text-muted-foreground">{fileDisplayName(file)}</p>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void pickFile(file)}
-                >
+                <Button type="button" size="sm" variant="outline" onClick={() => void pickFile(file)}>
                   <Download size={14} />
                   Скачать
                 </Button>
@@ -487,8 +446,8 @@ export default function UserConfigsSection({
         description={
           deleteTarget ? (
             <>
-              Конфиг «{deleteTarget.clientName}» на узле {deleteTarget.node_label} будет удалён без
-              возможности восстановления.
+              Конфиг «{deleteTarget.clientName}» на узле {deleteTarget.node_label} будет удалён без возможности
+              восстановления.
             </>
           ) : null
         }

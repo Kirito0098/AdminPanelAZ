@@ -32,6 +32,7 @@ vi.mock('@/api/unlockCodes', () => unlockCodes)
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, role: auth.role } }) }))
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({
+    isSettingsTabEnabled: () => true,
     isEnabled: (key: string) => (key === 'client_portal' ? features.clientPortal : true),
   }),
 }))
@@ -102,6 +103,25 @@ describe('SubscriptionPage: роль', () => {
 })
 
 describe('SubscriptionPage: срок жизни ссылки портала', () => {
+  it('сохраняет бессрочный доступ только при явном нуле, не при очистке поля', async () => {
+    auth.role = 'admin'
+    api.updateSecuritySettings.mockResolvedValueOnce({ portal_link_ttl_days: 0 })
+    renderPage()
+    const field = await screen.findByRole('spinbutton')
+    const save = screen.getByRole('button', { name: 'Сохранить' }) as HTMLButtonElement
+    await waitFor(() => expect((field as HTMLInputElement).value).toBe('30'))
+    for (const value of ['30', '', '-1', '1.5', '3651']) {
+      fireEvent.change(field, { target: { value } })
+      expect(save.disabled).toBe(true)
+      fireEvent.submit(field.closest('form')!)
+    }
+    expect(api.updateSecuritySettings).not.toHaveBeenCalled()
+    fireEvent.change(field, { target: { value: '0' } })
+    fireEvent.click(save)
+    await waitFor(() => expect(api.updateSecuritySettings).toHaveBeenCalledWith({ portal_link_ttl_days: 0 }))
+    await waitFor(() => expect(save.disabled).toBe(true))
+  })
+
   it('ошибка загрузки настроек не даёт сохранить значение по умолчанию', async () => {
     auth.role = 'admin'
     api.getSecuritySettings.mockRejectedValueOnce(new api.ApiError('Нет доступа к настройкам', 500))

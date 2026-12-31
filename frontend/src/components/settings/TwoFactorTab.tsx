@@ -1,13 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Copy, KeyRound, ShieldCheck } from 'lucide-react'
-import {
-  ApiError,
-  disable2FA,
-  enable2FA,
-  get2FAStatus,
-  regenerate2FABackupCodes,
-  setup2FA,
-} from '@/api/client'
+import { ApiError, disable2FA, enable2FA, get2FAStatus, regenerate2FABackupCodes, setup2FA } from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -33,7 +26,17 @@ function formatSecretForDisplay(secret: string): string {
   return secret.match(/.{1,4}/g)?.join(' ') ?? secret
 }
 
-export default function TwoFactorTab({ className }: { className?: string }) {
+export default function TwoFactorTab({
+  className,
+  onBusy,
+  onEnabled,
+  onCodes,
+}: {
+  className?: string
+  onBusy?: (value: boolean) => void
+  onEnabled?: (value: boolean) => void
+  onCodes?: (value: boolean) => void
+}) {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   /** null — состояние с сервера ещё не получено: «Выключена» показывать нельзя. */
@@ -46,6 +49,11 @@ export default function TwoFactorTab({ className }: { className?: string }) {
   const [backupCodes, setBackupCodes] = useState<string[]>([])
   const [regenerateArmed, setRegenerateArmed] = useState(false)
   const [loading, setLoading] = useState(false)
+  useEffect(() => onBusy?.(loading), [loading, onBusy])
+  useEffect(() => onCodes?.(backupCodes.length > 0), [backupCodes, onCodes])
+  useEffect(() => {
+    if (enabled != null) onEnabled?.(enabled)
+  }, [enabled, onEnabled])
   const backupCodesConfirm = twoFactorBackupCodesConfirm(backupRemaining)
 
   const load = async () => {
@@ -170,7 +178,10 @@ export default function TwoFactorTab({ className }: { className?: string }) {
             </CardDescription>
           </div>
         </div>
-        <Badge variant={enabled ? 'success' : enabled == null && loadError ? 'destructive' : 'secondary'} className="shrink-0">
+        <Badge
+          variant={enabled ? 'success' : enabled == null && loadError ? 'destructive' : 'secondary'}
+          className="shrink-0"
+        >
           {enabled == null ? (loadError ? 'Неизвестно' : 'Загрузка…') : enabled ? 'Включена' : 'Выключена'}
         </Badge>
       </CardHeader>
@@ -223,7 +234,13 @@ export default function TwoFactorTab({ className }: { className?: string }) {
                 <code className="select-all flex-1 break-all rounded-lg bg-muted/50 px-3 py-2 text-center font-mono text-sm leading-relaxed tracking-wide">
                   {formatSecretForDisplay(setupData.secret)}
                 </code>
-                <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={() => void handleCopySecret()}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => void handleCopySecret()}
+                >
                   <Copy size={14} />
                   Копировать
                 </Button>

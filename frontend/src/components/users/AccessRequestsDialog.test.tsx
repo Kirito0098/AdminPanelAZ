@@ -83,7 +83,8 @@ describe('AccessRequestsDialog: загрузка списка', () => {
     center.count = 1
     view.rerender(<AccessRequestsDialog {...baseProps} open={false} />)
 
-    await waitFor(() => expect(usersApi.getRequestsCount).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(baseProps.onCountChange).toHaveBeenLastCalledWith(1))
+    expect(usersApi.getRequestsCount).not.toHaveBeenCalled()
     expect(usersApi.listRequests).not.toHaveBeenCalled()
   })
 

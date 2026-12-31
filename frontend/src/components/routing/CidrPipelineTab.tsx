@@ -1,4 +1,4 @@
-import { ArrowRight, CloudDownload, Download, Gauge, Info, PlusCircle, Rocket, Shield, Sparkles, Trash2 } from 'lucide-react'
+import { CloudDownload, Download, Gauge, Info, PlusCircle, Rocket, Shield, Sparkles, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import ProviderFileSelection from '@/components/routing/ProviderFileSelection'
 import { PIPELINE_STAGES } from '@/components/routing/routingWorkflow'
@@ -24,6 +24,7 @@ interface CidrPipelineTabProps {
   antifilter: AntifilterStatus | null
   pipelineTask: CidrPipelineTask | null
   pendingPipelineAction: PipelinePendingAction | null
+  groupLabels?: ReadonlyMap<number, string>
   nodes: Node[]
   /** Узлы-реплики HA: в списке они есть (ручной ремонт), но помечены. */
   replicaNodeIds?: ReadonlySet<number>
@@ -122,6 +123,7 @@ export default function CidrPipelineTab({
   pipelineTask,
   pendingPipelineAction,
   nodes,
+  groupLabels,
   replicaNodeIds,
   deployAllOnline,
   deployTargetNodeIds,
@@ -158,12 +160,19 @@ export default function CidrPipelineTab({
   const scrollToStage = (anchorId: string) => {
     document.getElementById(anchorId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
-  const onlineNodes = nodes.filter((n) => n.status === 'online')
+  const vpnNodes = nodes.filter((node) => (node.node_kind ?? 'vpn') === 'vpn')
+  const regular = vpnNodes.filter((node) => !replicaNodeIds?.has(node.id))
+  const replicas = vpnNodes.filter((node) => replicaNodeIds?.has(node.id))
+  const onlineNodes = regular.filter((node) => node.status === 'online')
+  const allSelected = onlineNodes.length > 0 && onlineNodes.every((n) => deployTargetNodeIds.includes(n.id))
+  const selectedReplicas = replicas.filter((node) => deployTargetNodeIds.includes(node.id))
   const deployDisabled =
     pipelineBusy ||
     readonly ||
     selectedProviderFiles.length === 0 ||
-    (!deployAllOnline && deployTargetNodeIds.length === 0 && onlineNodes.length === 0)
+    deployAllOnline ||
+    !deployTargetNodeIds.length ||
+    deployTargetNodeIds.some((id) => !vpnNodes.some((node) => node.id === id && node.status === 'online'))
   const refreshDisabled = pipelineBusy || readonly || selectedProviderFiles.length === 0
   const failedProviderCount = providers.filter(
     (p) => cidrDb?.providers?.[p.filename]?.refresh_status === 'error',
@@ -186,6 +195,26 @@ export default function CidrPipelineTab({
     }
   }
 
+  const targetRow = (node: Node) => {
+    const selected = deployTargetNodeIds.includes(node.id)
+    const group = groupLabels?.get(node.id)
+    return (
+      <div key={node.id} className="flex items-center gap-2">
+        <input
+          id={`deploy-node-${node.id}`}
+          type="checkbox"
+          checked={selected}
+          disabled={readonly || pipelineBusy || deployPreviewLoading || (!selected && node.status !== 'online')}
+          onChange={(event) => toggleNode(node.id, event.target.checked)}
+          className="h-4 w-4 rounded border disabled:opacity-50"
+        />
+        <Label htmlFor={`deploy-node-${node.id}`} className="cursor-pointer break-words text-sm">
+          {group ? `${group} · ${node.name} (основной) — ${nodeStatusRu(node.status)}` : nodeCheckboxLabel(node, replicaNodeIds)}
+        </Label>
+      </div>
+    )
+  }
+
   const needsDeployHint = useMemo(() => {
     const compile = cidrDb?.last_compile_at
     if (!compile?.finished_at || compile.status !== 'completed') return false
@@ -205,7 +234,7 @@ export default function CidrPipelineTab({
   }, [cidrDb?.last_compile_at, cidrDb?.last_deploy])
 
   return (
-    <div className="space-y-6">
+    <div className="rt-stages space-y-6">
       {readonly && (
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-950 dark:text-amber-100">
           HA-реплика: изменения только на главном узле. Этапы доступны только для просмотра.
@@ -222,6 +251,9 @@ export default function CidrPipelineTab({
               <button
                 key={item.id}
                 type="button"
+                title={item.description}
+                data-progress={highlightedStage === item.stage || isCurrent ? 'active' : step?.status}
+                aria-current={isCurrent ? 'step' : undefined}
                 onClick={() => scrollToStage(item.id)}
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs transition-colors hover:bg-muted',
@@ -243,43 +275,9 @@ export default function CidrPipelineTab({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-4 text-sm">
-        {PIPELINE_STAGES.map((step, i) => {
-          const isActive = highlightedStage === step.stage
-          const isPast = highlightedStage != null && step.stage < highlightedStage
-          return (
-            <div key={step.stage} className="flex items-center gap-2">
-              <span
-                className={cn(
-                  'flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold transition-colors',
-                  isActive
-                    ? 'bg-primary text-primary-foreground ring-2 ring-primary ring-offset-2 ring-offset-background animate-pulse'
-                    : isPast
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-muted-foreground/30 text-muted-foreground',
-                )}
-              >
-                {step.stage}
-              </span>
-              <span className={cn(isActive && 'font-medium text-foreground')}>{step.description}</span>
-              {i < PIPELINE_STAGES.length - 1 && (
-                <ArrowRight size={14} className="mx-1 text-muted-foreground" />
-              )}
-            </div>
-          )
-        })}
-      </div>
-
-      <div className="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-4 text-sm">
-        <Info size={16} className="mt-0.5 shrink-0 text-primary" />
-        <div className="space-y-1 text-muted-foreground">
-          <p>
-            <strong className="text-foreground">Контроллер → узел:</strong> сначала все данные сохраняются на
-            основном сервере (SQLite и файлы списков), затем на этапе 3 готовые списки отправляются на узлы
-            AntiZapret. До {STAGE_DEPLOY.toLowerCase()} файлы маршрутизации на узлах не меняются.
-          </p>
-        </div>
-      </div>
+      <p className="rt-hint">
+        Загрузка и сборка меняют только данные контроллера. На выбранные узлы файлы попадут при развёртывании.
+      </p>
 
       <div id={loadStage.id} className="scroll-mt-24">
       <StatusPanel title={`Этап ${loadStage.stage} — ${loadStage.label}`} icon={CloudDownload}>
@@ -504,7 +502,7 @@ export default function CidrPipelineTab({
         {(cidrDb?.runtime_backups?.length ?? 0) > 0 && (
           <RuntimeBackupsPanel
             backups={cidrDb!.runtime_backups!}
-            pipelineBusy={pipelineBusy || readonly || selectedProviderFiles.length === 0}
+            pipelineBusy={deployDisabled || deployPreviewLoading}
             recentRollbackStamp={recentRollbackStamp}
             onRollback={onRollback}
           />
@@ -539,42 +537,35 @@ export default function CidrPipelineTab({
             <input
               id="deploy-all-online"
               type="checkbox"
-              checked={deployAllOnline}
-              onChange={(e) => onDeployAllOnlineChange(e.target.checked)}
+              checked={allSelected}
+              disabled={!onlineNodes.length || readonly || pipelineBusy || deployPreviewLoading}
+              onChange={(event) => {
+                // Фиксируем явные ID, чтобы подключившийся позже узел не попал в отправку.
+                onDeployAllOnlineChange(false)
+                onDeployTargetNodeIdsChange(event.target.checked ? onlineNodes.map((node) => node.id) : [])
+              }}
               className="h-4 w-4 rounded border"
             />
-            <Label htmlFor="deploy-all-online" className="text-sm cursor-pointer font-medium">
-              Все узлы в сети ({onlineNodes.length})
+            <Label htmlFor="deploy-all-online" className="cursor-pointer text-sm font-medium">
+              Все доступные VPN-узлы ({onlineNodes.length})
             </Label>
           </div>
-
-          {!deployAllOnline && (
-            <div className="space-y-2 pl-1">
-              <div className="text-xs text-muted-foreground">Выберите узлы для развёртывания:</div>
-              {nodes.length === 0 ? (
-                <div className="text-sm text-muted-foreground">Нет доступных узлов</div>
-              ) : (
-                nodes.map((node) => (
-                  <div key={node.id} className="flex items-center gap-2">
-                    <input
-                      id={`deploy-node-${node.id}`}
-                      type="checkbox"
-                      checked={deployTargetNodeIds.includes(node.id)}
-                      disabled={node.status !== 'online'}
-                      onChange={(e) => toggleNode(node.id, e.target.checked)}
-                      className="h-4 w-4 rounded border disabled:opacity-50"
-                    />
-                    <Label
-                      htmlFor={`deploy-node-${node.id}`}
-                      className={`text-sm cursor-pointer ${node.status !== 'online' ? 'text-muted-foreground' : ''}`}
-                    >
-                      {nodeCheckboxLabel(node, replicaNodeIds)}
-                    </Label>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
+          <div className="space-y-2 pl-1">
+            <p className="text-xs text-muted-foreground">В группе HA выберите основной узел.</p>
+            {regular.length ? regular.map(targetRow) : <p>Нет доступных VPN-узлов</p>}
+            {replicas.length > 0 && (
+              <details className="rt-repairs">
+                <summary>Ручное восстановление реплик · выбрано {selectedReplicas.length}</summary>
+                {replicas.map(targetRow)}
+              </details>
+            )}
+            {selectedReplicas.length > 0 && (
+              <p className="text-xs text-amber-700 dark:text-amber-400">
+                Будут заменены файлы реплик · {selectedReplicas.map((node) => node.name).join(', ')}
+              </p>
+            )}
+            {!deployTargetNodeIds.length && <p className="text-xs text-muted-foreground">Выберите узел для отправки.</p>}
+          </div>
         </div>
 
         {cidrDb?.last_deploy && (
@@ -624,14 +615,14 @@ export default function CidrPipelineTab({
           <Button
             size="sm"
             variant="outline"
-            disabled={deployDisabled}
+            disabled={deployDisabled || deployPreviewLoading}
             onClick={onLoadDeployPreview}
           >
             Предпросмотр
           </Button>
-          <Button size="sm" disabled={deployDisabled || pipelineBusy} onClick={onDeploy}>
+          <Button size="sm" disabled={deployDisabled || deployPreviewLoading} onClick={onDeploy}>
             <Rocket size={14} className="mr-1.5" />
-            {deployAllOnline ? 'Развернуть на все узлы в сети' : 'Развернуть на выбранные'}
+            Развернуть на выбранные
           </Button>
         </div>
 

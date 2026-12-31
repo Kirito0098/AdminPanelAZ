@@ -11,7 +11,7 @@ const portalApi = vi.hoisted(() => ({
   PortalLinkError: class extends Error {},
 }))
 
-vi.mock('@/api/portal', () => portalApi)
+vi.mock('@/api/client', () => portalApi)
 
 const blocked = {
   status: 'blocked',

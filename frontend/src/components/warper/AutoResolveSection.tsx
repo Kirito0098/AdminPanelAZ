@@ -128,14 +128,12 @@ export default function AutoResolveSection({ health, onRangesChanged }: AutoReso
     <>
       <ConfirmDialogHost dialogProps={dialogProps} />
       <WarperSection
-        title="Авто-резолв доменов в IP-маршруты"
+        title="Обновление IP по доменам"
         icon={Globe}
-        description="Раз в час домены из списка резолвятся, адреса накапливаются в блоке RESOLVED файла ip-ranges.txt"
+        description="Раз в час AZ-WARP добавляет адреса из списка доменов в блок RESOLVED."
       >
         {unsupported ? (
-          <p className="text-sm text-muted-foreground">
-            Недоступно на этом узле: {unsupported}
-          </p>
+          <p className="text-sm text-muted-foreground">Недоступно на этом узле: {unsupported}</p>
         ) : (
           <div className="space-y-4">
             {loadError && (
@@ -150,10 +148,10 @@ export default function AutoResolveSection({ health, onRangesChanged }: AutoReso
             )}
             <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
               <div>
-                <div className="text-sm font-medium">Авто-резолв</div>
+                <div className="text-sm font-medium">Обновлять каждый час</div>
                 <p className="text-xs text-muted-foreground">
-                  Помогает, когда приложение ходит по IP в обход DNS. Список накопительный: старые адреса не
-                  удаляются, чтобы не рвать соединения.
+                  Помогает, когда приложение ходит по IP в обход DNS. Список накопительный: старые адреса не удаляются,
+                  чтобы не рвать соединения.
                 </p>
               </div>
               <Switch
@@ -161,7 +159,10 @@ export default function AutoResolveSection({ health, onRangesChanged }: AutoReso
                 disabled={controlsDisabled}
                 aria-label={`Авто-резолв: ${enabled ? 'включён' : 'выключен'}`}
                 onCheckedChange={(checked) =>
-                  void run(() => setWarperAutoResolve(checked), checked ? 'Авто-резолв включён' : 'Авто-резолв выключен')
+                  void run(
+                    () => setWarperAutoResolve(checked),
+                    checked ? 'Авто-резолв включён' : 'Авто-резолв выключен',
+                  )
                 }
               />
             </div>
@@ -173,7 +174,7 @@ export default function AutoResolveSection({ health, onRangesChanged }: AutoReso
                 onClick={() => void run(() => postWarperResolveSync(false), 'Резолв выполнен', true)}
               >
                 <RefreshCw className="mr-1.5 h-4 w-4" />
-                Резолвить сейчас
+                Получить IP
               </Button>
               <Button
                 size="sm"
@@ -181,7 +182,7 @@ export default function AutoResolveSection({ health, onRangesChanged }: AutoReso
                 disabled={controlsDisabled}
                 onClick={() => void run(() => postWarperResolveSync(true), 'Резолв и синхронизация выполнены', true)}
               >
-                С принудительной синхронизацией
+                Получить IP и применить
               </Button>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row">

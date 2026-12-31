@@ -1,10 +1,6 @@
 import { RefreshCw, Sparkles } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import {
-  applyAwg2Obfuscation,
-  getAwg2Obfuscation,
-  regenerateAwg2Obfuscation,
-} from '@/api/client'
+import { applyAwg2Obfuscation, getAwg2Obfuscation, regenerateAwg2Obfuscation } from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Badge } from '@/components/ui/badge'
@@ -12,13 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import Spinner from '@/components/ui/Spinner'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
@@ -159,8 +149,7 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
   function askRegenerate() {
     confirm({
       title: 'Перегенерировать профиль обфускации?',
-      description:
-        `Узел создаст новые случайные параметры обфускации. Клиенты ${protocolLabel('amneziawg2')} не подключатся, пока не переимпортируют конфиги на устройствах.`,
+      description: `Узел создаст новые случайные параметры обфускации. Клиенты ${protocolLabel('amneziawg2')} не подключатся, пока не переимпортируют конфиги на устройствах.`,
       confirmLabel: 'Перегенерировать',
       destructive: true,
       onConfirm: onRegenerate,
@@ -175,8 +164,7 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
     }
     confirm({
       title: `Применить пресет «${preset}»?`,
-      description:
-        `Параметры обфускации на узле изменятся. Клиенты ${protocolLabel('amneziawg2')} не подключатся, пока не переимпортируют конфиги на устройствах.`,
+      description: `Параметры обфускации на узле изменятся. Клиенты ${protocolLabel('amneziawg2')} не подключатся, пока не переимпортируют конфиги на устройствах.`,
       confirmLabel: 'Применить',
       onConfirm: () => onApply(mtuValue),
     })
@@ -211,13 +199,14 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
       <ConfirmDialogHost dialogProps={dialogProps} />
       {CHANGE_CLOSED && (
         <SettingsAlert variant="warning" title="Смена обфускации временно закрыта">
-          Новые параметры попали бы в профили клиентов, но не на сервер, и клиенты {protocolLabel('amneziawg2')} отключились
-          бы. Текущий профиль работает и показан ниже.
+          Новые параметры попали бы в профили клиентов, но не на сервер, и клиенты {protocolLabel('amneziawg2')}{' '}
+          отключились бы. Текущий профиль работает и показан ниже.
         </SettingsAlert>
       )}
       {reimportAlert && (
         <SettingsAlert variant="warning" title="Требуется переимпорт">
-          Параметры обфускации изменились. Переимпортируйте клиентские конфиги {protocolLabel('amneziawg2')} на устройствах.
+          Параметры обфускации изменились. Переимпортируйте клиентские конфиги {protocolLabel('amneziawg2')} на
+          устройствах.
         </SettingsAlert>
       )}
 
@@ -234,7 +223,7 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
         </SettingsAlert>
       )}
 
-      <Card>
+      <Card className="aw-profile">
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <CardTitle className="text-base">Применить пресет</CardTitle>
@@ -337,13 +326,7 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-4">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy || disabled}
-              onClick={askRegenerate}
-            >
+            <Button type="button" size="sm" variant="outline" disabled={busy || disabled} onClick={askRegenerate}>
               <Sparkles className="mr-1.5 h-4 w-4" />
               Перегенерировать
             </Button>
@@ -354,7 +337,7 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="aw-profile">
         <CardHeader className="pb-3">
           <CardTitle className="text-base">Текущий профиль</CardTitle>
           <CardDescription>Активные параметры на узле после последнего применения или перегенерации</CardDescription>
@@ -377,10 +360,7 @@ function ObfuscationPanel({ health, readonly = false }: ObfuscationTabProps) {
                 </div>
                 <div className="min-w-0">
                   <dt className="text-xs text-muted-foreground">Создан</dt>
-                  <dd
-                    className="mt-0.5 truncate font-mono text-xs font-medium"
-                    title={profile?.generated || undefined}
-                  >
+                  <dd className="mt-0.5 truncate font-mono text-xs font-medium" title={profile?.generated || undefined}>
                     {profile?.generated ? formatDateTime(profile.generated) : '—'}
                   </dd>
                 </div>

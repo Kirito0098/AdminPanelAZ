@@ -5,13 +5,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IndexEntry } from '@/AppShell'
 
 const flags = vi.hoisted(() => ({
+  role: 'admin',
   clients_page: true,
   user_provisioning: false,
 }))
 
+vi.mock('@/context/AuthContext', () => ({
+  useAuth: () => ({ user: { role: flags.role } }),
+}))
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({
-    isEnabled: (key: string) => Boolean((flags as Record<string, boolean>)[key]),
+    isEnabled: (key: string) => flags[key as keyof typeof flags] === true,
   }),
   FeatureModulesProvider: ({ children }: { children: React.ReactNode }) => children,
 }))
@@ -36,6 +40,7 @@ vi.stubGlobal(
 
 afterEach(() => {
   cleanup()
+  flags.role = 'admin'
   flags.clients_page = true
   flags.user_provisioning = false
 })
@@ -52,6 +57,14 @@ function renderIndex() {
 }
 
 describe('IndexEntry: вход ведёт туда, где есть раздел', () => {
+  it('не направляет обычного пользователя в закрытый для него список абонентов', async () => {
+    flags.role = 'user'
+    flags.clients_page = false
+    flags.user_provisioning = true
+    renderIndex()
+    expect(await screen.findByText('dashboard-page')).toBeTruthy()
+  })
+
   it.each([
     { name: '«Клиенты» выключены, «Абоненты» включены → /users', clients: false, provisioning: true, target: 'users-page' },
     { name: '«Клиенты» включены → дашборд', clients: true, provisioning: true, target: 'dashboard-page' },

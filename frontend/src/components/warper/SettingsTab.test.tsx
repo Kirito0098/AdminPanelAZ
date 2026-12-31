@@ -127,6 +127,7 @@ describe('SettingsTab серверные поля при смене узла', (
       mode: { outbound_mode: 'warp', mtu: 1300, log_level: 'debug', subnet: '10.1.0.0/16', fullvpn: true },
     })
     const { rerender } = render(<SettingsTab health={HEALTH} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Сеть и sing-box/i }))
     expect(((await screen.findByLabelText('MTU')) as HTMLInputElement).value).toBe('1300')
     expect((screen.getByLabelText('Fake-подсеть') as HTMLInputElement).value).toBe('10.1.0.0/16')
     expect(screen.getByRole('switch', { name: 'FullVPN: включён' })).toBeTruthy()
@@ -148,6 +149,7 @@ describe('SettingsTab серверные поля при смене узла', (
       mode: { outbound_mode: 'warp', mtu: 1300, log_level: 'debug', subnet: '10.1.0.0/16', fullvpn: true },
     })
     const { rerender } = render(<SettingsTab health={HEALTH} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Сеть и sing-box/i }))
     expect(((await screen.findByLabelText('MTU')) as HTMLInputElement).value).toBe('1300')
     expect((screen.getByLabelText('Fake-подсеть') as HTMLInputElement).value).toBe('10.1.0.0/16')
 

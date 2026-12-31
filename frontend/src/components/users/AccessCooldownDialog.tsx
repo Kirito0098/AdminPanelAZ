@@ -121,6 +121,7 @@ export default function AccessCooldownDialog({
 
   return (
     <AppDialog
+      className="ru-dialog"
       open={open}
       onOpenChange={onOpenChange}
       title="Пауза после отказа"

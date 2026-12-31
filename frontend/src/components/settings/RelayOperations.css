@@ -1,0 +1,199 @@
+.ro-ops {
+  container-type: inline-size;
+  --ro-line: 1px solid hsl(var(--border));
+  --ro-dim: hsl(var(--muted-foreground));
+  --ro-mark: hsl(var(--primary));
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ro-ops :is(.grid > *, fieldset, [role='tabpanel']) {
+  min-width: 0;
+}
+.ro-ops .rounded-xl.bg-card {
+  box-shadow: none;
+  border-radius: 12px;
+}
+.ro-ops .rounded-xl.bg-card > div:first-child:has(h3) {
+  padding: 16px;
+  border-bottom: var(--ro-line);
+  margin-bottom: 16px;
+}
+.ro-ops .rounded-xl.bg-card h3 {
+  font-size: 16px;
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+}
+.ro-ops .rounded-xl.bg-card h3 span:has(svg) {
+  width: auto;
+  height: auto;
+  background: none;
+}
+.ro-ops .rounded-xl.bg-card h3 svg {
+  color: var(--ro-mark);
+}
+.ro-ops .rounded-xl.bg-card p.text-xs {
+  font-size: 13px;
+}
+.ro-ops :is(button, a).whitespace-nowrap:not([role='switch'], .w-8, .w-7, .w-9) {
+  white-space: normal;
+  height: auto;
+  min-height: 36px;
+  max-width: 100%;
+}
+.ro-ops button[aria-pressed='true']:not([role='switch']) {
+  color: var(--ro-mark);
+  background: hsl(var(--primary) / 0.1);
+  border-color: hsl(var(--primary) / 0.25);
+  box-shadow: none;
+}
+.ro-ops .ro-picks {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  flex-wrap: wrap;
+  width: fit-content;
+  height: auto;
+  padding: 4px;
+  border: var(--ro-line);
+  border-radius: 11px;
+  background: hsl(var(--card));
+}
+.ro-ops .ro-picks button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 12px;
+  color: var(--ro-dim);
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none;
+  white-space: normal;
+}
+.ro-ops .ro-picks button:hover {
+  color: hsl(var(--foreground));
+}
+.ro-ops .ro-picks button[aria-selected='true'] {
+  background: hsl(var(--primary) / 0.1);
+  color: var(--ro-mark);
+  box-shadow: none;
+}
+.ro-ops .ro-picks svg {
+  width: 15px;
+  height: 15px;
+}
+.ro-ops .ro-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  background: hsl(var(--card));
+  border: var(--ro-line);
+  border-radius: 12px;
+  padding: 16px;
+}
+.ro-ops .ro-stats > div {
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+.ro-ops .ro-stats > div + div {
+  padding-left: 16px;
+  border-left: var(--ro-line);
+}
+.ro-ops .ro-stats p.uppercase {
+  font-size: 13px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.ro-ops .ro-stats p.text-2xl {
+  font-size: 20px;
+  line-height: 1.35;
+}
+.ro-ops .ro-stats svg {
+  color: var(--ro-mark);
+}
+.ro-ops .ro-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ro-dim);
+}
+.ro-ops .ro-note p {
+  flex: 1 1 340px;
+}
+.ro-ops .ro-note a {
+  color: var(--ro-mark);
+}
+.ro-ops .ro-storage,
+.ro-commands {
+  display: grid;
+  gap: 16px;
+  align-items: start;
+  grid-template-columns: minmax(0, 1.9fr) minmax(312px, 1fr);
+}
+.ro-ops .ro-storage :is(section, aside) > .rounded-lg.border {
+  border-radius: 12px;
+  padding: 16px;
+  background: hsl(var(--card));
+}
+.ro-ops .ro-storage aside svg {
+  color: var(--ro-mark);
+}
+.ro-ops .ro-storage .space-y-2:has(#retention-hours) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ro-ops .ro-storage .space-y-2:has(#retention-hours) > div {
+  margin: 0;
+}
+.ro-ops.ro-commands {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+}
+@container (max-width:980px) {
+  .ro-ops .ro-storage {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ro-ops .ro-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ro-ops .ro-stats > div:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+@container (max-width:640px) {
+  .ro-ops .ro-picks {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ro-ops .ro-picks button {
+    justify-content: center;
+    padding: 6px;
+    min-height: 100%;
+  }
+  .ro-ops .ro-picks svg {
+    display: none;
+  }
+  .ro-ops .ro-stats {
+    padding: 12px;
+    gap: 12px;
+  }
+  .ro-ops .ro-stats p.text-2xl {
+    font-size: 17px;
+  }
+  .ro-ops .ro-stats > div + div:nth-child(even) {
+    padding-left: 12px;
+  }
+  .ro-ops .grid:not(.ro-picks, .ro-stats) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -3,7 +3,7 @@ import { ApiError, getDnsAaaa, setDnsAaaa } from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Network } from 'lucide-react'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { useNotifications } from '@/context/NotificationContext'
@@ -19,9 +19,20 @@ const TARGETS: Array<{ id: DnsAaaaTarget; label: string; resolver: string; file:
 type DnsAaaaCardProps = {
   activeNodeId: number | null
   disabled?: boolean
+  pendingChanges?: boolean
+  refreshKey?: number
+  nodeName?: string
+  onSavingChange?: (saving: boolean) => void
 }
 
-export default function DnsAaaaCard({ activeNodeId, disabled = false }: DnsAaaaCardProps) {
+export default function DnsAaaaCard({
+  activeNodeId,
+  disabled = false,
+  pendingChanges,
+  refreshKey,
+  nodeName,
+  onSavingChange,
+}: DnsAaaaCardProps) {
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const idBase = useId()
@@ -52,21 +63,23 @@ export default function DnsAaaaCard({ activeNodeId, disabled = false }: DnsAaaaC
 
   useEffect(() => {
     void load()
-  }, [load])
+    return () => requests.reset(null)
+  }, [load, requests, refreshKey])
 
   function askToggle(target: (typeof TARGETS)[number], nodata: boolean) {
     confirm({
       title: nodata ? `${target.label}: отвечать NODATA на AAAA?` : `${target.label}: вернуть ответ :: на AAAA?`,
-      description: `DNS-резолвер ${target.resolver} перезапустится — несколько секунд клиенты не смогут разрешать имена. Клиенты могут помнить прежний ответ до суток: переподключите VPN или перезапустите приложение.`,
+      description: `На узле «${nodeName}» DNS-резолвер ${target.resolver} перезапустится — несколько секунд клиенты не смогут разрешать имена. Клиенты могут помнить прежний ответ до суток: переподключите VPN или перезапустите приложение.`,
       confirmLabel: nodata ? 'Включить NODATA' : 'Вернуть ::',
       onConfirm: async () => {
         const isCurrent = requests.begin()
         setSaving(true)
+        onSavingChange?.(true)
         try {
           const updated = await setDnsAaaa(target.id, nodata)
           const warnings = updated.warnings ?? []
           if (warnings.length === 0) {
-            success(`${target.label}: ${nodata ? 'AAAA отвечает NODATA' : 'AAAA отвечает ::'}`)
+            success(`${nodeName} · ${target.label}: ${nodata ? 'AAAA отвечает NODATA' : 'AAAA отвечает ::'}`)
           }
           for (const warning of warnings) notifyWarning(warning)
           if (isCurrent()) setState(updated)
@@ -75,6 +88,7 @@ export default function DnsAaaaCard({ activeNodeId, disabled = false }: DnsAaaaC
           if (isCurrent() && err instanceof ApiError && err.status === 409) void load()
         } finally {
           setSaving(false)
+          onSavingChange?.(false)
         }
       },
     })
@@ -83,75 +97,80 @@ export default function DnsAaaaCard({ activeNodeId, disabled = false }: DnsAaaaC
   const controlsDisabled = disabled || loading || saving || state == null
 
   return (
-    <Card className="overflow-hidden">
-      <CardHeader className="pb-3">
-        <CardTitle className="text-base">DNS: ответ на AAAA</CardTitle>
-        <CardDescription className="mt-1">
-          AntiZapret на AAAA-запросы отвечает <code>::</code>, и часть клиентов пытается подключиться к себе самой —
-          например, Spotify через Music Assistant. NODATA сообщает клиенту, что IPv6-адреса нет, и он идёт по IPv4.
-          Утечек IPv6 не добавляет. Действует на всех клиентов (OpenVPN, WireGuard, AmneziaWG) и сохраняется после
-          setup.sh.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-3 border-t px-4 py-4 sm:px-5">
-        {activeNodeId == null && (
-          <p className="text-xs text-muted-foreground">Выберите VPN-узел вверху, чтобы настроить ответ на AAAA.</p>
-        )}
-
-        {loadError && activeNodeId != null && (
-          <div className="space-y-3">
-            <SettingsAlert variant="danger" title="Не удалось прочитать настройки DNS">
-              {loadError}
-            </SettingsAlert>
-            <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
-              Повторить загрузку
-            </Button>
-          </div>
-        )}
-
-        {(state?.warnings?.length ?? 0) > 0 && (
-          <SettingsAlert variant="warning" title="HA-синхронизация: предупреждения">
-            <ul className="list-disc space-y-1 pl-4">
-              {(state?.warnings ?? []).map((warning) => (
-                <li key={warning}>{warning}</li>
-              ))}
-            </ul>
+    <section>
+      <header>
+        <Network />
+        <div>
+          <h2>Ответы на запросы IPv6</h2>
+          <p>Как отвечать на запросы AAAA</p>
+        </div>
+      </header>
+      {loading && (
+        <p className="dn-issue" role="status">
+          Загрузка настроек AAAA…
+        </p>
+      )}
+      {loadError && (
+        <div className="dn-issue">
+          <SettingsAlert variant="danger" title="Не удалось прочитать настройки AAAA">
+            {loadError}
           </SettingsAlert>
-        )}
-
-        {activeNodeId != null &&
-          !loadError &&
-          TARGETS.map((target) => {
-            const mode = state?.[target.id]
-            const switchId = `${idBase}-${target.id}`
-            const hintId = `${switchId}-hint`
-            return (
-              <div
-                key={target.id}
-                className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0 space-y-1">
-                  <Label htmlFor={switchId} className="cursor-pointer font-medium">
-                    {target.label}: NODATA вместо ::
-                  </Label>
-                  <p id={hintId} className="text-xs text-muted-foreground">
-                    {mode === 'custom'
-                      ? `Блок в ${target.file} изменён вручную — поправьте его в Редакторе файлов → DNS`
-                      : `${target.resolver}, файл /etc/knot-resolver/${target.file}`}
-                  </p>
-                </div>
-                <Switch
-                  id={switchId}
-                  aria-describedby={hintId}
-                  checked={mode === 'nodata'}
-                  disabled={controlsDisabled || mode === 'custom'}
-                  onCheckedChange={(checked) => askToggle(target, checked)}
-                />
+          <Button
+            type="button"
+            className="mt-3"
+            variant="outline"
+            size="sm"
+            disabled={loading}
+            onClick={() => void load()}
+          >
+            Повторить
+          </Button>
+        </div>
+      )}
+      {!!state?.warnings?.length && (
+        <SettingsAlert variant="warning" title="HA-синхронизация: предупреждения">
+          <ul className="list-disc space-y-1 pl-4">
+            {state.warnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        </SettingsAlert>
+      )}
+      {state &&
+        TARGETS.map((target) => {
+          const mode = state[target.id]
+          const custom = mode !== 'nodata' && mode !== 'zero'
+          const switchId = `${idBase}-${target.id}`
+          const hintId = `${switchId}-hint`
+          return (
+            <div key={target.id} className="dn-switch">
+              <div>
+                <Label htmlFor={switchId}>{target.label}</Label>
+                <small id={hintId} title={target.resolver}>
+                  {custom
+                    ? `Ручная настройка в ${target.file}. Измените её в редакторе файлов.`
+                    : mode === 'nodata'
+                      ? 'NODATA · без IPv6-адреса'
+                      : 'Ответ ::'}
+                </small>
               </div>
-            )
-          })}
-      </CardContent>
+              <Switch
+                id={switchId}
+                aria-label={`NODATA · ${target.label}`}
+                aria-describedby={hintId}
+                checked={mode === 'nodata'}
+                disabled={controlsDisabled || custom}
+                onCheckedChange={(checked) => askToggle(target, checked)}
+              />
+            </div>
+          )
+        })}
+      <footer>
+        {pendingChanges
+          ? 'Сначала примените или сбросьте изменения DNS.'
+          : 'NODATA сообщает клиенту, что у домена нет IPv6-адреса. Режим меняется отдельно для каждого профиля VPN.'}
+      </footer>
       <ConfirmDialogHost dialogProps={dialogProps} />
-    </Card>
+    </section>
   )
 }

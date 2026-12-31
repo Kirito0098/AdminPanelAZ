@@ -57,6 +57,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   setActiveTimeZone(null)
   process.env.TZ = originalTz
@@ -182,9 +183,9 @@ describe('CreateUserDialog access date', () => {
 
     const configCheckbox = await screen.findByRole('checkbox')
     fireEvent.click(configCheckbox)
-    fireEvent.change(screen.getByLabelText('Срок доступа (необязательно)'), {
-      target: { value: '2026-12-31' },
-    })
+    vi.setSystemTime(new Date(2026, 11, 31, 12))
+    fireEvent.click(screen.getByLabelText('Срок доступа (необязательно)'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Сегодня' }))
     fireEvent.click(screen.getByRole('button', { name: /Далее/ }))
 
     fireEvent.click(await screen.findByRole('button', { name: /Создать абонента/ }))

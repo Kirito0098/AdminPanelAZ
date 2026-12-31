@@ -1,12 +1,9 @@
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Bot, Globe, RefreshCw, RotateCcw, Save } from 'lucide-react'
-import {
-  getWarperDomains,
-  postWarperUpdateLists,
-  saveWarperUserDomainsText,
-  setWarperDomainList,
-} from '@/api/client'
-import StatusPanel from '@/components/noc/StatusPanel'
+import { Input } from '@/components/ui/input'
+import { Search, Bot, Globe, RefreshCw, RotateCcw, Save } from 'lucide-react'
+import { getWarperDomains, postWarperUpdateLists, saveWarperUserDomainsText, setWarperDomainList } from '@/api/client'
+import WarperSection from './WarperSection'
 import LoadError from '@/components/shared/LoadError'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
@@ -42,16 +39,12 @@ interface DomainsTabProps {
   onDomainsPayload?: (payload: WarperDomainsResponse) => void
 }
 
-export default function DomainsTab({
-  health,
-  initialDomains,
-  onDomainsChange,
-  onDomainsPayload,
-}: DomainsTabProps) {
+export default function DomainsTab({ health, initialDomains, onDomainsChange, onDomainsPayload }: DomainsTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const disabled = isWarperDisabled(health)
 
+  const [query, setQuery] = useState('')
   const [savedText, setSavedText] = useState('')
   const [draftText, setDraftText] = useState('')
   /** Список узла получен: до этого поле нельзя править — «Сохранить» заменил бы весь список. */
@@ -80,7 +73,21 @@ export default function DomainsTab({
     payloadRef.current = null
   }, [activeNode?.id])
 
+  const key = query.trim().toLowerCase().replace(/\.$/, '')
+  const valid = /^[^\s/:*]+\.[^\s/:*]+$/.test(key)
+  const savedRules = useMemo(
+    () =>
+      savedText
+        .split(/\r?\n/)
+        .map((line) => line.split('#', 1)[0].trim().toLowerCase().replace(/\.$/, ''))
+        .filter(Boolean),
+    [savedText],
+  )
+  const match = valid
+    ? savedRules.find((rule) => rule === key || (rule.startsWith('*.') && key.endsWith(rule.slice(1))))
+    : null
   const dirty = draftText !== savedText
+  useUnsavedGuard(dirty)
   const domainCount = useMemo(() => countActiveTextLines(draftText), [draftText])
 
   const applyPayload = useCallback(
@@ -219,64 +226,85 @@ export default function DomainsTab({
   }
 
   return (
-    <div className="space-y-4">
-      {loadError && (
-        <LoadError title="Не удалось загрузить домены" message={loadError} onRetry={() => void load()} />
-      )}
+    <div className="wp-layout wp-domains" data-warp-dirty={dirty}>
+      {loadError && <LoadError title="Не удалось загрузить домены" message={loadError} onRetry={() => void load()} />}
 
-      <StatusPanel title="Встроенные списки" icon={Bot}>
-        <p className="mb-3 text-sm text-muted-foreground">
-          Готовые наборы доменов. Включаются отдельно от пользовательского списка ниже.
-        </p>
-        <div className="divide-y rounded-lg border">
-          {(Object.keys(BUILTIN_LISTS) as Array<keyof typeof BUILTIN_LISTS>).map((name) => {
-            const enabled = listStatus[name]
-            const busy = listBusy === name
-            const meta = BUILTIN_LISTS[name]
-            const switchDisabled = disabled || (listBusy !== null && !busy)
-            return (
-              <div
-                key={name}
-                className={`flex items-center justify-between gap-4 p-4 transition-colors ${
-                  switchDisabled ? 'opacity-70' : 'hover:bg-muted/30'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="font-medium">{meta.title}</div>
-                  <div className="text-sm text-muted-foreground">{meta.description}</div>
+      <div className="wp-side">
+        <WarperSection title="Встроенные списки" icon={Bot}>
+          <p className="mb-3 text-sm text-muted-foreground">
+            Каждый список можно включить независимо от своих доменов.
+          </p>
+          <div className="divide-y rounded-lg border">
+            {(Object.keys(BUILTIN_LISTS) as Array<keyof typeof BUILTIN_LISTS>).map((name) => {
+              const enabled = listStatus[name]
+              const busy = listBusy === name
+              const meta = BUILTIN_LISTS[name]
+              const switchDisabled = disabled || (listBusy !== null && !busy)
+              return (
+                <div
+                  key={name}
+                  className={`flex items-center justify-between gap-4 p-4 transition-colors ${
+                    switchDisabled ? 'opacity-70' : 'hover:bg-muted/30'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium">{meta.title}</div>
+                    <div className="text-sm text-muted-foreground">{meta.description}</div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <span className="w-14 text-right text-sm tabular-nums text-muted-foreground">
+                      {busy ? '…' : enabled ? 'Вкл' : 'Выкл'}
+                    </span>
+                    <Switch
+                      checked={enabled}
+                      disabled={switchDisabled}
+                      aria-label={`${meta.title}: ${enabled ? 'включён' : 'выключен'}`}
+                      onCheckedChange={(checked) => void setListEnabled(name, checked)}
+                    />
+                  </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-3">
-                  <span className="w-14 text-right text-sm tabular-nums text-muted-foreground">
-                    {busy ? '…' : enabled ? 'Вкл' : 'Выкл'}
-                  </span>
-                  <Switch
-                    checked={enabled}
-                    disabled={switchDisabled}
-                    aria-label={`${meta.title}: ${enabled ? 'включён' : 'выключен'}`}
-                    onCheckedChange={(checked) => void setListEnabled(name, checked)}
-                  />
-                </div>
-              </div>
-            )
-          })}
-        </div>
-        <div className="mt-3 flex justify-end">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={disabled || listBusy !== null}
-            onClick={() => void updateBuiltinLists()}
-          >
-            <RefreshCw className={`mr-1.5 h-4 w-4 ${listBusy === 'update' ? 'animate-spin' : ''}`} />
-            Обновить списки из репозитория
-          </Button>
-        </div>
-      </StatusPanel>
+              )
+            })}
+          </div>
+          <div className="mt-3 flex justify-end">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={disabled || listBusy !== null}
+              onClick={() => void updateBuiltinLists()}
+            >
+              <RefreshCw className={`mr-1.5 h-4 w-4 ${listBusy === 'update' ? 'animate-spin' : ''}`} />
+              Обновить списки из репозитория
+            </Button>
+          </div>
+        </WarperSection>
+        <WarperSection icon={Search} title="Проверка домена">
+          <Input
+            type="search"
+            aria-label="Домен для проверки"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="example.com"
+            disabled={!loaded}
+          />
+          <p className="mt-3" role="status">
+            {key &&
+              (!valid
+                ? 'Введите домен без протокола и пути.'
+                : match
+                  ? 'Найдено правило · ' + match
+                  : 'В своём списке совпадений нет.')}
+          </p>
+          <p className="mt-2">
+            Поиск по сохранённым доменам и маскам *. Встроенные списки и доступность сайта не проверяются.
+            {dirty && ' Несохранённые изменения не учитываются.'}
+          </p>
+        </WarperSection>
+      </div>
 
-      <StatusPanel title="Пользовательские домены" icon={Globe}>
+      <WarperSection title="Пользовательские домены" icon={Globe}>
         <p className="mb-4 text-sm text-muted-foreground">
-          Текстовый файл доменов с комментариями. Сохранение выполняет валидацию и одну синхронизацию с
-          kresd — без добавления по одному домену.
+          Укажите по одному домену на строке. Комментарии начинаются с #.
         </p>
 
         <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -299,11 +327,7 @@ export default function DomainsTab({
             <Save className="mr-1.5 h-4 w-4" />
             {saving ? 'Сохранение…' : 'Сохранить'}
           </Button>
-          <Button
-            variant="outline"
-            disabled={disabled || saving || !dirty}
-            onClick={() => setDraftText(savedText)}
-          >
+          <Button variant="outline" disabled={disabled || saving || !dirty} onClick={() => setDraftText(savedText)}>
             <RotateCcw className="mr-1.5 h-4 w-4" />
             Сбросить
           </Button>
@@ -312,7 +336,7 @@ export default function DomainsTab({
             Обновить
           </Button>
         </div>
-      </StatusPanel>
+      </WarperSection>
     </div>
   )
 }

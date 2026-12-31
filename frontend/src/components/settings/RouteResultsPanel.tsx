@@ -1,3 +1,4 @@
+import { pluralRu } from '@/lib/plural'
 import { useCallback, useEffect, useState } from 'react'
 import { Copy, Download, Eye, FileText, Link2, RefreshCw } from 'lucide-react'
 import {
@@ -86,7 +87,7 @@ function RouterFileRow({
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground">
-              {ready ? `${file.line_count} строк` : 'Сгенерируйте в «Маршрутизация»'}
+              {ready ? `${file.line_count} ${pluralRu(file.line_count,['строка','строки','строк'])}` : 'Сгенерируйте в «Маршрутизация»'}
               {meta?.hint ? ` · ${meta.hint}` : ''}
             </p>
           </div>
@@ -218,7 +219,7 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <p className="text-sm font-semibold">Готовые конфиги</p>
+              <p className="text-sm font-semibold">Файлы маршрутов</p>
               {routerFiles.length > 0 && (
                 <Badge variant={readyCount > 0 ? 'success' : 'secondary'} className="text-[10px]">
                   {readyCount}/{routerFiles.length}

@@ -1,6 +1,8 @@
+import './WarperPage.css'
+import ExitsTab from '@/components/warper/ExitsTab'
 import { useCallback, useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { Activity, Globe, Library, Network, Settings2 } from 'lucide-react'
+import { Activity, Globe, Library, Network, Route, Settings2 } from 'lucide-react'
 import { getWarperDomains, getWarperHealth, getWarperStatus, getWarperTraffic } from '@/api/client'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import CatalogTab from '@/components/warper/CatalogTab'
@@ -23,6 +25,10 @@ import type { WarperDomainsResponse, WarperHealthResponse, WarperStatusResponse 
 import { countWarperUserDomains, formatNodeLabel, type WarperTab } from '@/components/warper/utils'
 
 export default function WarperPage() {
+  const { activeNode } = useNode()
+  return <WarperNode key={activeNode?.id} />
+}
+function WarperNode() {
   const { activeNode, loading: nodeLoading } = useNode()
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
@@ -76,11 +82,7 @@ export default function WarperPage() {
           if (result.status !== 'rejected') return
           const reason = result.reason
           const message =
-            reason instanceof Error
-              ? reason.message
-              : typeof reason === 'string'
-                ? reason
-                : 'неизвестная ошибка'
+            reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : 'неизвестная ошибка'
           errors.push(`${label}: ${message}`)
         }
         collectError('Статус', statusResult)
@@ -130,11 +132,11 @@ export default function WarperPage() {
   const warperReady = Boolean(health?.installed)
 
   return (
-    <div className="space-y-5">
+    <div className="wp-page space-y-4">
       {onReplica && (
         <SettingsAlert variant="info" title="Активный узел — реплика">
-          Настройки AZ-WARP у каждого узла свои: с основного узла они не копируются. Настройте этот узел так же,
-          как основной.
+          Настройки AZ-WARP у каждого узла свои: с основного узла они не копируются. Настройте этот узел так же, как
+          основной.
         </SettingsAlert>
       )}
       <WarperHero
@@ -145,12 +147,7 @@ export default function WarperPage() {
         onToggled={() => void load()}
       />
 
-      <WarperAlerts
-        health={health}
-        activeNode={activeNode}
-        loadError={loadError}
-        onToggled={() => void load()}
-      />
+      <WarperAlerts health={health} activeNode={activeNode} loadError={loadError} onToggled={() => void load()} />
 
       {partialLoadError && (
         <SettingsAlert variant="warning" title="Не удалось загрузить часть данных AZ-WARP">
@@ -175,75 +172,78 @@ export default function WarperPage() {
       )}
 
       {warperReady ? (
-      <Tabs value={tab} onValueChange={(v) => openTab(v as WarperTab)} className="space-y-4">
-        <TabsList className="flex h-auto w-full flex-wrap gap-1 bg-muted/50 p-1 sm:inline-flex sm:w-auto">
-          <TabsTrigger value="domains" className="shrink-0 snap-start gap-1.5 data-[state=active]:shadow-sm">
-            <Globe className="h-4 w-4" />
-            <span>Домены</span>
-          </TabsTrigger>
-          <TabsTrigger value="catalog" className="shrink-0 snap-start gap-1.5 data-[state=active]:shadow-sm">
-            <Library className="h-4 w-4" />
-            <span>Каталог</span>
-          </TabsTrigger>
-          <TabsTrigger value="ip-ranges" className="shrink-0 snap-start gap-1.5 data-[state=active]:shadow-sm">
-            <Network className="h-4 w-4" />
-            <span className="sm:hidden">Подсети</span>
-            <span className="hidden sm:inline">IP-подсети</span>
-          </TabsTrigger>
-          <TabsTrigger value="monitoring" className="shrink-0 snap-start gap-1.5 data-[state=active]:shadow-sm">
-            <Activity className="h-4 w-4" />
-            <span className="sm:hidden">Монит.</span>
-            <span className="hidden sm:inline">Мониторинг</span>
-          </TabsTrigger>
-          <TabsTrigger value="settings" className="shrink-0 snap-start gap-1.5 data-[state=active]:shadow-sm">
-            <Settings2 className="h-4 w-4" />
-            <span className="sm:hidden">Настр.</span>
-            <span className="hidden sm:inline">Настройки</span>
-          </TabsTrigger>
-        </TabsList>
+        <Tabs value={tab} onValueChange={(v) => openTab(v as WarperTab)} className="space-y-4">
+          <TabsList className="wp-subnav">
+            <TabsTrigger value="domains" className="wp-tab shrink-0 gap-1.5 data-[state=active]:shadow-sm">
+              <Globe className="h-4 w-4" />
+              <span>Домены</span>
+            </TabsTrigger>
+            <TabsTrigger value="catalog" className="wp-tab shrink-0 gap-1.5 data-[state=active]:shadow-sm">
+              <Library className="h-4 w-4" />
+              <span>Каталог</span>
+            </TabsTrigger>
+            <TabsTrigger value="ip-ranges" className="wp-tab shrink-0 gap-1.5 data-[state=active]:shadow-sm">
+              <Network className="h-4 w-4" />
+              <span className="sm:hidden">Подсети</span>
+              <span className="hidden sm:inline">IP-подсети</span>
+            </TabsTrigger>
+            <TabsTrigger value="exits" className="wp-tab shrink-0 gap-1.5 data-[state=active]:shadow-sm">
+              <Route className="h-4 w-4" />
+              <span>Выходы</span>
+            </TabsTrigger>
+            <TabsTrigger value="monitoring" className="wp-tab shrink-0 gap-1.5 data-[state=active]:shadow-sm">
+              <Activity className="h-4 w-4" />
+              <span className="sm:hidden">Мониторинг</span>
+              <span className="hidden sm:inline">Мониторинг</span>
+            </TabsTrigger>
+            <TabsTrigger value="settings" className="wp-tab shrink-0 gap-1.5 data-[state=active]:shadow-sm">
+              <Settings2 className="h-4 w-4" />
+              <span className="sm:hidden">Настройки</span>
+              <span className="hidden sm:inline">Настройки</span>
+            </TabsTrigger>
+          </TabsList>
 
-        <TabsContent
-          value="domains"
-          forceMount={keepMounted('domains')}
-          className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
-        >
-          <DomainsTab
-            health={health}
-            initialDomains={loadedNodeId === activeNodeId ? domainsPayload : undefined}
-            onDomainsChange={setDomainCount}
-            onDomainsPayload={setDomainsPayload}
-          />
-        </TabsContent>
+          <TabsContent
+            value="domains"
+            forceMount={keepMounted('domains')}
+            className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
+          >
+            <DomainsTab
+              health={health}
+              initialDomains={loadedNodeId === activeNodeId ? domainsPayload : undefined}
+              onDomainsChange={setDomainCount}
+              onDomainsPayload={setDomainsPayload}
+            />
+          </TabsContent>
 
-        <TabsContent value="catalog" className="mt-0 focus-visible:outline-none">
-          <CatalogTab health={health} onDomainsChange={() => void load()} />
-        </TabsContent>
+          <TabsContent value="catalog" className="mt-0 focus-visible:outline-none">
+            <CatalogTab health={health} onDomainsChange={() => void load()} />
+          </TabsContent>
 
-        <TabsContent
-          value="ip-ranges"
-          forceMount={keepMounted('ip-ranges')}
-          className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
-        >
-          <IpRangesTab health={health} />
-        </TabsContent>
+          <TabsContent
+            value="ip-ranges"
+            forceMount={keepMounted('ip-ranges')}
+            className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
+          >
+            <IpRangesTab health={health} />
+          </TabsContent>
 
-        <TabsContent value="monitoring" className="mt-0 focus-visible:outline-none">
-          <MonitoringTab
-            health={health}
-            status={status}
-            loadError={loadError}
-            activeNode={activeNode}
-          />
-        </TabsContent>
+          <TabsContent value="exits" className="mt-0 focus-visible:outline-none">
+            <ExitsTab health={health} disabled={onReplica || !!health?.update_pending} onUpdated={load} />
+          </TabsContent>
 
-        <TabsContent
-          value="settings"
-          forceMount={keepMounted('settings')}
-          className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
-        >
-          <SettingsTab health={health} onUpdated={() => void load()} />
-        </TabsContent>
-      </Tabs>
+          <TabsContent value="monitoring" className="mt-0 focus-visible:outline-none">
+            <MonitoringTab health={health} status={status} loadError={loadError} activeNode={activeNode} />
+          </TabsContent>
+
+          <TabsContent
+            value="settings"
+            forceMount={keepMounted('settings')}
+            className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
+          >
+            <SettingsTab health={health} onUpdated={() => void load()} />
+          </TabsContent>
+        </Tabs>
       ) : !loading ? (
         health ? (
           <WarperInstallPrompt health={health} activeNode={activeNode} />

@@ -1,4 +1,5 @@
-import { Download, Eye, Route, Shield } from 'lucide-react'
+import './Awg2Page.css'
+import { LayoutDashboard, Download, Eye, Route, Shield } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { ApiError, getAwg2Health, getAwg2Status } from '@/api/client'
@@ -28,7 +29,7 @@ export default function Awg2Page() {
   const activeNodeId = activeNode?.id ?? null
   // Ответы запросов, начатых для прежнего активного узла, к новому не применяются.
   const requests = useLatestRequest(activeNodeId)
-  const [tab, setTab] = useState<Awg2Tab>('obfuscation')
+  const [tab, setTab] = useState<Awg2Tab | 'overview'>('overview')
   const [health, setHealth] = useState<Awg2HealthResponse | null>(null)
   const [status, setStatus] = useState<Awg2StatusResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -64,18 +65,14 @@ export default function Awg2Page() {
           }
         } else {
           setStatus(null)
-          setStatusError(
-            err instanceof Error && err.message ? err.message : 'Не удалось получить статус слоя',
-          )
+          setStatusError(err instanceof Error && err.message ? err.message : 'Не удалось получить статус слоя')
         }
       }
     } catch (err) {
       if (!isCurrent()) return
       setHealth(null)
       setStatus(null)
-      setLoadError(
-        err instanceof Error ? err.message : `Не удалось загрузить данные ${protocolLabel('amneziawg2')}`,
-      )
+      setLoadError(err instanceof Error ? err.message : `Не удалось загрузить данные ${protocolLabel('amneziawg2')}`)
     } finally {
       if (isCurrent()) setLoading(false)
     }
@@ -104,7 +101,7 @@ export default function Awg2Page() {
   const ready = Boolean(health?.installed)
 
   return (
-    <div className="space-y-6">
+    <div className="aw-page space-y-4">
       <HaReplicaBanner />
       <Awg2Hero
         health={health}
@@ -127,27 +124,20 @@ export default function Awg2Page() {
         </SettingsAlert>
       )}
 
-      {ready && (
-        <SettingsAlert variant="info" title="Данные активного узла">
-          Слой {protocolLabel('amneziawg2')} управляется на{' '}
-          <strong>{activeNode?.name ?? nodeLabel}</strong>
-          {activeNode?.is_local ? ' (локальный контроллер)' : ' (удалённый агент узла)'}.
-          Базовая установка и перезагрузка узла — только по SSH.
-        </SettingsAlert>
-      )}
-
-      {ready && <Awg2OverviewCards health={health} status={status} loading={loading} />}
-
       {ready ? (
-        <Tabs value={tab} onValueChange={(v) => setTab(v as Awg2Tab)} className="space-y-4">
-          <TabsList className="flex h-auto w-full flex-wrap gap-1 bg-muted/50 p-1 sm:inline-flex sm:w-auto">
+        <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)} className="space-y-4">
+          <TabsList className="aw-tabs">
+            <TabsTrigger value="overview">
+              <LayoutDashboard size={15} />
+              Обзор
+            </TabsTrigger>
             <TabsTrigger value="obfuscation" className="gap-1.5">
               <Eye className="h-4 w-4" />
               Обфускация
             </TabsTrigger>
             <TabsTrigger value="backup" className="gap-1.5">
               <Download className="h-4 w-4" />
-              Бэкап
+              Резервная копия
             </TabsTrigger>
             <TabsTrigger value="routes" className="gap-1.5">
               <Route className="h-4 w-4" />
@@ -159,8 +149,11 @@ export default function Awg2Page() {
             </TabsTrigger>
           </TabsList>
 
+          <TabsContent value="overview">
+            <Awg2OverviewCards health={health} status={status} loading={loading} />
+          </TabsContent>
           <TabsContent value="obfuscation" className="mt-0 focus-visible:outline-none">
-            <ObfuscationTab health={health} readonly={haReplicaReadonly} />
+            <ObfuscationTab key={activeNodeId} health={health} readonly={haReplicaReadonly} />
           </TabsContent>
 
           <TabsContent value="backup" className="mt-0 focus-visible:outline-none">
@@ -176,7 +169,12 @@ export default function Awg2Page() {
           </TabsContent>
         </Tabs>
       ) : !loading && !loadError ? (
-        <Awg2InstallPrompt health={health} activeNode={activeNode} readonly={haReplicaReadonly} onInstalled={() => void load()} />
+        <Awg2InstallPrompt
+          health={health}
+          activeNode={activeNode}
+          readonly={haReplicaReadonly}
+          onInstalled={() => void load()}
+        />
       ) : null}
     </div>
   )

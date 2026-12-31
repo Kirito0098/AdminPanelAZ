@@ -1,0 +1,115 @@
+.pd {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  --pd-edge: 1px solid hsl(var(--border));
+}
+.pd [role='tabpanel'][hidden] {
+  display: none;
+}
+.pd .pd-nav,
+.pd .pd-seg {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  height: auto;
+  align-items: center;
+  padding: 4px;
+  gap: 4px;
+  border: var(--pd-edge);
+  border-radius: 12px;
+  background: hsl(var(--card));
+}
+.pd .pd-seg {
+  background: hsl(var(--background));
+}
+.pd :is(.pd-nav, .pd-seg) button {
+  padding: 9px 13px;
+  color: hsl(var(--muted-foreground));
+  font-weight: 550;
+  border-radius: 9px;
+  font-size: 13px;
+  flex: 1;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pd :is(.pd-nav, .pd-seg) button:is(:hover:not(:disabled), [aria-pressed='true'], [data-state='active']) {
+  background: hsl(var(--primary) / 0.12);
+  color: hsl(var(--primary));
+  box-shadow: none;
+}
+.pd [role='tabpanel'] > div {
+  border-radius: 14px;
+  min-width: 0;
+}
+.pd .pd-seg button:disabled {
+  opacity: 0.55;
+}
+.pd [role='tabpanel'] code {
+  overflow-wrap: anywhere;
+}
+.pd [role='tabpanel'] input {
+  min-width: 0;
+  background-color: hsl(var(--background));
+  border-radius: 9px;
+}
+.pd [role='tabpanel'] input#vpn-access-path {
+  background: transparent;
+}
+@container (max-width:640px) {
+  .pd .pd-nav {
+    width: 100%;
+  }
+  .pd :is(.pd-nav, .pd-seg) button {
+    white-space: normal;
+    padding: 7px 5px;
+    font-size: 12px;
+    min-height: 44px;
+  }
+  .pd .pd-nav svg {
+    display: none;
+  }
+  .pd [role='tabpanel'] button:not([role='switch']) {
+    height: auto;
+    white-space: normal;
+  }
+}
+.pd > div,
+.pd [role='tabpanel'] :is(.grid > *, fieldset, section, label) {
+  min-width: 0;
+}
+@container (max-width: 540px) {
+  .pd .pd-nav {
+    display: grid;
+    grid-template-columns: 1fr 1.4fr 1fr;
+    width: 100%;
+    max-width: 100%;
+  }
+  .pd .pd-nav button {
+    font-size: 11px;
+    padding-inline: 1px;
+    overflow-wrap: anywhere;
+  }
+  .pd .pd-seg {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .pd [role='tabpanel'] :is(button:not([role='switch']), code, .whitespace-nowrap) {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .pd [role='tabpanel'] .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pd [role='tabpanel'] input:not([type='checkbox']) {
+    max-width: 100%;
+  }
+}

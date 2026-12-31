@@ -14,8 +14,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.auth import require_admin
+from app.auth import get_current_user, require_admin
 from app.database import get_db
+from app.models import UserRole
 from app.routers import warper as warper_router
 from app.services.warper import SINGBOX_ACTIONS, extract_proxy_link
 
@@ -173,3 +174,27 @@ def test_singbox_rejects_actions_outside_the_allow_list(client, adapter, action)
 
 def test_singbox_without_action_is_404(client):
     assert client.post("/api/warper/singbox/").status_code == 404
+
+
+def test_exits_admin_boundary_and_active_node(client, adapter, monkeypatch):
+    monkeypatch.setattr(warper_router, "get_adapter_for_node", lambda node: adapter)
+    monkeypatch.setattr(warper_router, "is_ha_replica_node", lambda db, node: True)
+    adapter.warper_exits_action.return_value = {"data": [], "message": "ok"}
+    path = "/api/warper/exits/"
+    assert client.post(path + "toggle", json={}).status_code == 400
+    assert client.post(path + "test_exit", json={"url": "https://example.test"}).status_code == 422
+    assert client.post(path + "disable_exit", json={"exit_id": "test"}).status_code == 409
+    adapter.warper_exits_action.assert_not_called()
+    response = client.post(path + "list_exits", json={})
+    assert response.status_code == 200 and response.json()["node_id"] == NODE.id
+    adapter.warper_exits_action.assert_called_once_with("list_exits", {})
+
+
+def test_exits_reject_non_admin_before_accessing_node(client, adapter, monkeypatch):
+    client.app.dependency_overrides.pop(require_admin)
+    client.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role=UserRole.user)
+    lookup = MagicMock(return_value=adapter)
+    monkeypatch.setattr(warper_router, "get_adapter_for_node", lookup)
+    for action in ("list_exits", "add_exit"):
+        assert client.post("/api/warper/exits/" + action, json={}).status_code == 403
+    lookup.assert_not_called()

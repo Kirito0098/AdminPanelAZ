@@ -39,7 +39,15 @@ function ListRow({ children, action }: { children: ReactNode; action?: ReactNode
   )
 }
 
-export default function PasskeysTab({ className }: { className?: string }) {
+export default function PasskeysTab({
+  className,
+  onBusy,
+  onCount,
+}: {
+  className?: string
+  onBusy?: (value: boolean) => void
+  onCount?: (value: number) => void
+}) {
   const { success, error: notifyError } = useNotifications()
   const [credentials, setCredentials] = useState<PasskeyCredential[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -52,6 +60,10 @@ export default function PasskeysTab({ className }: { className?: string }) {
   const [renameValue, setRenameValue] = useState('')
   const [renaming, setRenaming] = useState(false)
 
+  useEffect(() => onBusy?.(loading || renaming), [loading, renaming, onBusy])
+  useEffect(() => {
+    if (credentials) onCount?.(credentials.length)
+  }, [credentials, onCount])
   const load = async () => {
     setLoadError(null)
     try {
@@ -147,15 +159,10 @@ export default function PasskeysTab({ className }: { className?: string }) {
           </span>
           <div className="min-w-0">
             <CardTitle>Вход по отпечатку или ключу</CardTitle>
-            <CardDescription className="mt-0.5">
-              Touch ID, Face ID, Windows Hello или USB-ключ
-            </CardDescription>
+            <CardDescription className="mt-0.5">Touch ID, Face ID, Windows Hello или USB-ключ</CardDescription>
           </div>
         </div>
-        <Badge
-          variant={credentials?.length ? 'success' : 'secondary'}
-          className="shrink-0 tabular-nums"
-        >
+        <Badge variant={credentials?.length ? 'success' : 'secondary'} className="shrink-0 tabular-nums">
           {credentials ? credentials.length : '—'}
         </Badge>
       </CardHeader>
@@ -264,12 +271,7 @@ export default function PasskeysTab({ className }: { className?: string }) {
         hideClose={renaming}
         footer={
           <>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setRenameTarget(null)}
-              disabled={renaming}
-            >
+            <Button type="button" variant="outline" onClick={() => setRenameTarget(null)} disabled={renaming}>
               Отмена
             </Button>
             <Button type="button" onClick={() => void handleRename()} disabled={renaming}>

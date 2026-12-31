@@ -49,14 +49,14 @@ const nodeCtx = vi.hoisted(() => ({
 
 const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
 const poll = vi.hoisted(() => ({ startPoll: vi.fn() }))
-const feats = vi.hoisted(() => ({ provisioning: false }))
+const feats = vi.hoisted(() => ({ provisioning: false, nodes: true, proxy: false }))
 
 vi.mock('@/api/client', () => api)
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, role: 'admin' } }) }))
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({
-    features: {},
-    isEnabled: (key: string) => (key === 'user_provisioning' ? feats.provisioning : false),
+    features: { proxy_nodes: feats.proxy },
+    isEnabled: (key: string) => (key === 'nodes' && feats.nodes) || (key === 'user_provisioning' && feats.provisioning),
   }),
 }))
 vi.mock('@/context/NodeContext', () => ({ useNode: () => nodeCtx }))
@@ -64,6 +64,7 @@ vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif 
 vi.mock('@/hooks/useBackgroundTaskPoll', () => ({
   useBackgroundTaskPoll: () => ({ task: null, polling: false, startPoll: poll.startPoll }),
 }))
+vi.mock('@/components/proxy/ProxyHubView', () => ({ default: () => <div data-testid="proxy-hub" /> }))
 vi.mock('@/components/nodes/NodeSyncGroupSection', () => ({ default: () => null }))
 vi.mock('@/components/nodes/NodeOfflineNotifyCard', () => ({ default: () => null }))
 vi.mock('@/components/nodes/ProxyNodePanel', () => ({
@@ -112,7 +113,7 @@ vi.stubGlobal(
 
 function renderPage() {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/nodes?tab=nodes']}>
       <NodesPage />
     </MemoryRouter>,
   )
@@ -120,6 +121,8 @@ function renderPage() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  feats.nodes = true
+  feats.proxy = false
   feats.provisioning = false
   nodeCtx.loading = false
   nodeCtx.activeNode = null
@@ -225,10 +228,7 @@ describe('NodesPage: rolling update разбирает результат', () =
 
 describe('NodesPage: массовое включение mTLS проверяет здоровье', () => {
   it('не показывает успех, если узлы после включения offline', async () => {
-    nodeCtx.nodes = [
-      makeNode({ id: 1, name: 'node-1' }),
-      makeNode({ id: 2, name: 'node-2' }),
-    ]
+    nodeCtx.nodes = [makeNode({ id: 1, name: 'node-1' }), makeNode({ id: 2, name: 'node-2' })]
     api.checkNodeHealth.mockResolvedValue({
       node_id: 1,
       status: 'offline',
@@ -244,14 +244,10 @@ describe('NodesPage: массовое включение mTLS проверяет
 
     await waitFor(() => expect(api.patchNodeTransport).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(api.checkNodeHealth).toHaveBeenCalledTimes(2))
-    await waitFor(() =>
-      expect(notif.error.mock.calls.length + notif.warning.mock.calls.length).toBeGreaterThan(0),
-    )
+    await waitFor(() => expect(notif.error.mock.calls.length + notif.warning.mock.calls.length).toBeGreaterThan(0))
 
     expect(notif.success).not.toHaveBeenCalled()
-    const messages = [...notif.error.mock.calls, ...notif.warning.mock.calls]
-      .map((call) => String(call[0]))
-      .join(' ')
+    const messages = [...notif.error.mock.calls, ...notif.warning.mock.calls].map((call) => String(call[0])).join(' ')
     expect(messages).toContain('node-1')
     expect(messages).toContain('HTTPS не отвечает')
   })
@@ -412,4 +408,13 @@ describe('NodesPage: удаление узла с клиентами', () => {
     const confirm = screen.getByRole('button', { name: 'Удалить выбранные' }) as HTMLButtonElement
     expect(confirm.disabled).toBe(true)
   })
+})
+
+it.each([true, false])('без модуля узлов доступность прокси задаётся отдельно (%s)', (proxy) => {
+  feats.nodes = false
+  feats.proxy = proxy
+  renderPage()
+  expect(Boolean(screen.queryByTestId('proxy-hub'))).toBe(proxy)
+  expect(nodeCtx.refreshSyncGroups).not.toHaveBeenCalled()
+  expect(api.getNodeMtlsStatus).not.toHaveBeenCalled()
 })

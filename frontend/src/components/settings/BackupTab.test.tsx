@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import BackupTab from './BackupTab'
+import RestoreBackupDialog from './RestoreBackupDialog'
 import type { BackupEntry, BackupSettings } from '@/types'
 
 const api = vi.hoisted(() => ({
@@ -27,7 +28,17 @@ vi.mock('@/context/ProgressContext', () => ({
   useProgress: () => ({ withInline: (fn: () => Promise<unknown>) => fn() }),
 }))
 vi.mock('@/context/NodeContext', () => ({
-  useNode: () => ({ nodes: [{ id: 7, name: 'berlin', node_kind: 'vpn' }], syncGroups: [] }),
+  useNode: () => ({
+    activeNode: { id: 7, name: 'berlin', node_kind: 'vpn' },
+    nodes: [
+      { id: 7, name: 'berlin', node_kind: 'vpn', status: 'online' },
+      { id: 8, name: 'proxy', node_kind: 'proxy', status: 'online' },
+      { id: 9, name: 'offline', node_kind: 'vpn', status: 'offline' },
+      { id: 10, name: 'replica', node_kind: 'vpn', status: 'online' },
+    ],
+    syncGroupsLoaded: true,
+    syncGroups: [{ primary_node_id: 7, replica_node_ids: [10] }],
+  }),
 }))
 vi.mock('@/context/FeatureModulesContext', () => ({ useFeatureModules: () => ({ isEnabled: () => true }) }))
 vi.mock('@/hooks/useConfirmDialog', () => ({
@@ -150,9 +161,7 @@ describe('BackupTab restore', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Восстановить и перезапустить' }))
     await waitFor(() => expect(api.restoreBackup).toHaveBeenCalled())
-    await waitFor(() =>
-      expect(notif.warning).toHaveBeenCalledWith(expect.stringContaining('Слой AWG 2.0 не применён')),
-    )
+    await waitFor(() => expect(notif.warning).toHaveBeenCalledWith(expect.stringContaining('Слой AWG 2.0 не применён')))
     expect(notif.success).not.toHaveBeenCalled()
   })
 
@@ -177,6 +186,22 @@ describe('BackupTab restore', () => {
     fireEvent.click(known)
     fireEvent.click(await screen.findByRole('button', { name: 'Восстановить и перезапустить' }))
     await waitFor(() => expect(api.restoreBackup).toHaveBeenCalledWith('known.tar.gz', { nodeId: 7 }))
+  })
+
+  it.each([8, 9, 10, 99])('blocks restore to an ineligible saved node %i even on form submit', async (id) => {
+    const onRestore = vi.fn()
+    render(
+      <RestoreBackupDialog
+        entry={{ ...entry, components: ['db', 'awg2'], restore_node_id: id }}
+        onClose={vi.fn()}
+        onRestore={onRestore}
+      />,
+    )
+    const dialog = await screen.findByRole('dialog')
+    const form = dialog.querySelector('form')!
+    expect(dialog.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true)
+    fireEvent.submit(form)
+    expect(onRestore).not.toHaveBeenCalled()
   })
 
   it('creates only one archive on a double click', async () => {
@@ -258,4 +283,23 @@ describe('BackupTab stats', () => {
     expect(screen.getByLabelText('Авто-копия AdminPanel').getAttribute('aria-checked')).not.toBe(before)
     expect(api.getBackupSettings).toHaveBeenCalledTimes(1)
   })
+})
+
+it('requests a full VPN archive on the node route without fetching panel archives', async () => {
+  api.createBackup.mockResolvedValueOnce({ ...entry })
+  render(
+    <MemoryRouter initialEntries={['/settings/backup?part=nodeBackup']}>
+      <BackupTab />
+    </MemoryRouter>,
+  )
+  const trigger = await screen.findByRole('button', { expanded: false })
+  fireEvent.click(trigger)
+  const action = screen
+    .getAllByRole('button')
+    .find((button) => button !== trigger && button.textContent === trigger.textContent)
+  if (!action) throw new Error('Missing create action')
+  fireEvent.click(action)
+  await waitFor(() => expect(api.createBackup).toHaveBeenCalledWith(false, true, false, false))
+  expect(api.getBackups).not.toHaveBeenCalled()
+  expect(api.getPreRestoreSnapshots).not.toHaveBeenCalled()
 })

@@ -19,7 +19,7 @@ const MonitoringPage = lazyWithRetry(() => import('./pages/MonitoringPage'))
 const NodesPage = lazyWithRetry(() => import('./pages/NodesPage'))
 const RoutingPage = lazyWithRetry(() => import('./pages/RoutingPage'))
 const AntizapretConfigPage = lazyWithRetry(() => import('./pages/AntizapretConfigPage'))
-const ProxyHubPage = lazyWithRetry(() => import('./pages/ProxyHubPage'))
+const DnsPage = lazyWithRetry(() => import('./pages/DnsPage'))
 const WarperPage = lazyWithRetry(() => import('./pages/WarperPage'))
 const OpenVpnPanelPage = lazyWithRetry(() => import('./pages/OpenVpnPanelPage'))
 const Awg2Page = lazyWithRetry(() => import('./pages/Awg2Page'))
@@ -49,8 +49,9 @@ function SubscriptionEntry() {
  * и обновил профиль, и гонка двух /auth/me уводила админа на пустую «Клиенты».
  */
 export function IndexEntry() {
+  const { user } = useAuth()
   const { isEnabled } = useFeatureModules()
-  if (!isEnabled('clients_page') && isEnabled('user_provisioning')) {
+  if (user?.role === 'admin' && !isEnabled('clients_page') && isEnabled('user_provisioning')) {
     return <Navigate to="/users" replace />
   }
   return (
@@ -58,6 +59,14 @@ export function IndexEntry() {
       <DashboardPage />
     </LazyPage>
   )
+}
+
+function RoutingEntry() {
+  const { search } = useLocation()
+  if (new URLSearchParams(search).get('tab') === 'openvpn-panel') {
+    return <RouteRedirect to="/protocols/openvpn" />
+  }
+  return <LazyPage><FeatureGuardRoute feature="routing"><RoutingPage /></FeatureGuardRoute></LazyPage>
 }
 
 function AntizapretRedirect() {
@@ -97,12 +106,10 @@ export default function AppShell() {
                       }
                     />
                     <Route path="traffic" element={<RouteRedirect to="/monitoring" tab="traffic" />} />
-                    <Route path="routing" element={<LazyPage><FeatureGuardRoute feature="routing"><RoutingPage /></FeatureGuardRoute></LazyPage>} />
                     <Route path="protocols/antizapret" element={<LazyPage><FeatureGuardRoute feature="antizapret_config"><AntizapretConfigPage /></FeatureGuardRoute></LazyPage>} />
                     <Route path="protocols/openvpn" element={<LazyPage><FeatureGuardRoute feature="openvpn"><OpenVpnPanelPage /></FeatureGuardRoute></LazyPage>} />
                     <Route path="protocols/warper" element={<LazyPage><FeatureGuardRoute feature="warper"><WarperPage /></FeatureGuardRoute></LazyPage>} />
                     <Route path="protocols/awg2" element={<LazyPage><FeatureGuardRoute feature="awg2"><Awg2Page /></FeatureGuardRoute></LazyPage>} />
-                    <Route path="proxy" element={<LazyPage><FeatureGuardRoute feature="proxy_nodes"><ProxyHubPage /></FeatureGuardRoute></LazyPage>} />
                     <Route path="antizapret" element={<AntizapretRedirect />} />
                     <Route path="warper" element={<RouteRedirect to="/protocols/warper" />} />
                     <Route path="awg2" element={<RouteRedirect to="/protocols/awg2" />} />
@@ -120,19 +127,34 @@ export default function AppShell() {
                     <Route path="edit-files" element={<LazyPage><FeatureGuardRoute feature="edit_files"><EditFilesPage /></FeatureGuardRoute></LazyPage>} />
                     <Route path="logs" element={<RouteRedirect to="/monitoring" tab="logs" paramMap={{ tab: 'log' }} />} />
                     <Route path="server-monitor" element={<RouteRedirect to="/monitoring?scope=host" tab="resources" />} />
-                    <Route path="nodes" element={<LazyPage><FeatureGuardRoute feature="nodes"><NodesPage /></FeatureGuardRoute></LazyPage>} />
-                    <Route
-                      path="users"
-                      element={<LazyPage><FeatureGuardRoute feature="user_provisioning"><UsersPage /></FeatureGuardRoute></LazyPage>}
-                    />
-                    <Route
-                      path="users/:userId"
-                      element={<LazyPage><FeatureGuardRoute feature="user_provisioning"><UsersPage /></FeatureGuardRoute></LazyPage>}
-                    />
-                    <Route
-                      path="messages"
-                      element={<LazyPage><FeatureGuardRoute feature="user_messaging"><MessagesPage /></FeatureGuardRoute></LazyPage>}
-                    />
+                    {user?.role === 'admin' && (
+                      <>
+                        <Route path="proxy" element={<RouteRedirect to="/nodes" tab="proxy" />} />
+                        <Route
+                          path="nodes"
+                          element={
+                            <LazyPage>
+                              <FeatureGuardRoute anyOf={['nodes', 'proxy_nodes']}>
+                                <NodesPage />
+                              </FeatureGuardRoute>
+                            </LazyPage>
+                          }
+                        />
+                        <Route path="routing" element={<RoutingEntry />} />
+                        <Route
+                          path="dns"
+                          element={<LazyPage><FeatureGuardRoute feature="openvpn"><DnsPage /></FeatureGuardRoute></LazyPage>}
+                        />
+                        <Route
+                          path="users/:userId?"
+                          element={<LazyPage><FeatureGuardRoute feature="user_provisioning"><UsersPage /></FeatureGuardRoute></LazyPage>}
+                        />
+                        <Route
+                          path="messages"
+                          element={<LazyPage><FeatureGuardRoute feature="user_messaging"><MessagesPage /></FeatureGuardRoute></LazyPage>}
+                        />
+                      </>
+                    )}
                     <Route path="settings/:section?" element={<LazyPage><SettingsPage /></LazyPage>} />
                   </Route>
                   <Route path="*" element={<Navigate to="/" replace />} />

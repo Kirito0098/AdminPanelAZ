@@ -4,6 +4,7 @@ import hashlib
 import io
 import ipaddress
 import json
+import os
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
@@ -132,6 +133,9 @@ def test_lru_eviction_keeps_fresh_entries(monkeypatch):
     paths = [
         _write_entry(now - 300, url=f"https://example.test/a{i}.txt") for i in range(3)
     ]
+    # Fast writes can share an mtime on tmpfs. Set the eviction order explicitly.
+    for i, path in enumerate(paths):
+        os.utime(path, (now - 3 + i, now - 3 + i))
     oldest, fresh_one, fresh_two = paths
     total = sum(path.stat().st_size for path in paths)
     # Evicting the single oldest entry is exactly enough to fit the limit.

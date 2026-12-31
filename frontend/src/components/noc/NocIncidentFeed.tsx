@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { AlertTriangle, ChevronRight, Info } from 'lucide-react'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Badge } from '@/components/ui/badge'
+import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { formatDateTime } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
@@ -38,11 +39,12 @@ function IncidentRow({ item }: { item: NocIncidentItem }) {
             item.severity === 'warning' && 'text-amber-600',
           )}
         />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={item.severity === 'danger' ? 'destructive' : 'secondary'} className="text-[10px]">
               {KIND_LABELS[item.kind] ?? 'Событие'}
             </Badge>
+            {item.resolved && <span className="text-xs text-success">Решён</span>}
             {item.href ? (
               <Link
                 to={item.href}
@@ -96,7 +98,14 @@ function IncidentList({ items }: { items: NocIncidentItem[] }) {
 
 export default function NocIncidentFeed({ items, failed = false }: NocIncidentFeedProps) {
   const current = items.filter((item) => !item.resolved)
-  const past = items.filter((item) => item.resolved)
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState('all')
+  const search = query.trim().toLowerCase()
+  const matching = items.filter((item) => {
+    if (status === 'open' && item.resolved) return false
+    if (status === 'resolved' && !item.resolved) return false
+    return [item.title, item.detail, item.id, KIND_LABELS[item.kind]].join(' ').toLowerCase().includes(search)
+  })
 
   return (
     <>
@@ -113,10 +122,44 @@ export default function NocIncidentFeed({ items, failed = false }: NocIncidentFe
           <IncidentList items={current} />
         </SettingsAlert>
       )}
-      {past.length > 0 && (
-        <SettingsAlert variant="info" title={`Правила, сработавшие за 7 дней: ${past.length}`}>
-          <IncidentList items={past} />
-        </SettingsAlert>
+      {items.length > 0 && (
+        <details className="watch-nodes">
+          <summary>
+            Журнал инцидентов
+            <span>{items.length}</span>
+          </summary>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Input
+              type="search"
+              aria-label="Поиск по инцидентам"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Название, узел или номер"
+              className="min-w-0 flex-1 bg-background"
+            />
+            <select
+              className="rounded-lg border bg-background px-3 py-2 text-sm text-foreground"
+              aria-label="Статус инцидента"
+              value={status}
+              onChange={(event) => setStatus(event.target.value)}
+            >
+              <option value="all">Все статусы</option>
+              <option value="open">Открытые</option>
+              <option value="resolved">Решённые</option>
+            </select>
+          </div>
+          {matching.length > 0 ? (
+            <ul className="mt-2 max-h-96 divide-y overflow-auto">
+              {matching.map((item) => (
+                <IncidentRow key={item.id} item={item} />
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-3" role="status">
+              Таких инцидентов нет
+            </p>
+          )}
+        </details>
       )}
     </>
   )

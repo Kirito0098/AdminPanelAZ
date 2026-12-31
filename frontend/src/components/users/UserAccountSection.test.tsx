@@ -31,7 +31,7 @@ describe('UserAccountSection: заметка', () => {
   it('ограничивает заметку той же длиной, что и сервер', () => {
     render(<UserAccountSection user={user} onSave={vi.fn()} onDelete={vi.fn()} />)
 
-    const note = screen.getByPlaceholderText(/Например: оплатил/) as HTMLTextAreaElement
+    const note = screen.getByRole('textbox', { name: /Заметка/ }) as HTMLTextAreaElement
     expect(note.maxLength).toBe(2000)
   })
 })
@@ -45,7 +45,7 @@ describe('UserAccountSection: сохранение входа в панель', 
       .mockResolvedValueOnce(true)
     render(<UserAccountSection user={loginUser} onSave={onSave} onDelete={vi.fn()} />)
 
-    const password = screen.getByLabelText('Сброс пароля') as HTMLInputElement
+    const password = screen.getByLabelText('Новый пароль') as HTMLInputElement
     fireEvent.change(password, { target: { value: 'new-secret' } })
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))

@@ -152,7 +152,7 @@ export default function AccessRequestsDialog({
     reloadRequestsRef.current = reloadRequests
   }, [reloadRequests])
 
-  const seenPendingRef = useRef(pendingRequestsCount)
+  const seenPendingRef = useRef<number | null>(null)
 
   // Открытый диалог: заявка из Telegram по SSE-счётчику добавляется без перезагрузки
   // страницы, а при закрытом диалоге обновляется только бейдж — список не тянется.
@@ -160,9 +160,7 @@ export default function AccessRequestsDialog({
     if (!open) {
       if (seenPendingRef.current === pendingRequestsCount) return
       seenPendingRef.current = pendingRequestsCount
-      getRequestsCount('pending')
-        .then((count) => onCountChangeRef.current(count))
-        .catch(() => {})
+      onCountChangeRef.current(pendingRequestsCount)
       return
     }
 
@@ -277,6 +275,7 @@ export default function AccessRequestsDialog({
     <>
       {receiptUrl && (
         <AppDialog
+          className="ru-dialog"
           open
           onOpenChange={(next) => {
             if (!next) setReceipt(null)
@@ -294,12 +293,13 @@ export default function AccessRequestsDialog({
       )}
 
       <AppDialog
+        className="ru-dialog"
         open={open}
         onOpenChange={onOpenChange}
         title="Заявки"
         description="Запросы из Telegram-бота: новый доступ, дополнительный конфиг или продление"
         size="lg"
-        className="w-[min(96vw,42rem)] max-w-2xl"
+
         bodyClassName="px-4 py-3 sm:px-6"
       >
         <div className="space-y-4">
@@ -430,6 +430,7 @@ export default function AccessRequestsDialog({
 
       {extendTarget && (
         <AppDialog
+          className="ru-dialog"
           open
           onOpenChange={(next) => {
             if (!next) setExtendTarget(null)
@@ -465,6 +466,7 @@ export default function AccessRequestsDialog({
 
       {rejectTarget && (
         <AppDialog
+          className="ru-dialog"
           open
           onOpenChange={(next) => {
             if (!next) setRejectTarget(null)

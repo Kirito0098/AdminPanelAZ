@@ -97,7 +97,7 @@ type LogViewerProps = {
 
 function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogViewerProps) {
   const { success, error: notifyError } = useNotifications()
-  const [search, setSearch] = useState('')
+  const [search,setSearch]=useState('')
   const [levelFilter, setLevelFilter] = useState<LogLevel>('all')
   const [showLineNumbers, setShowLineNumbers] = useState(true)
   const [followTail, setFollowTail] = useState(true)
@@ -166,7 +166,7 @@ function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogView
   }
 
   return (
-    <div className="space-y-3">
+    <div className="watch-viewer space-y-3">
       <div className="flex flex-col gap-3 rounded-lg border bg-card p-3 sm:flex-row sm:flex-wrap sm:items-center">
         <div className="relative w-full flex-1 sm:min-w-[12rem]">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -277,7 +277,7 @@ function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogView
       ) : (
         <div
           ref={logRef}
-          className="max-h-[28rem] overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs leading-relaxed"
+          className="watch-log max-h-[28rem] overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs leading-relaxed"
         >
           {pageLines.map((line, idx) => {
             const lineNum = lineOffset + idx + 1
@@ -552,7 +552,7 @@ export default function LogsPage() {
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [refreshSeq, setRefreshSeq] = useState(0)
   const [selectedProfile, setSelectedProfile] = useState<string>('all')
-  const [actionSearch, setActionSearch] = useState('')
+  const [actionSearch,setActionSearch]=useState('')
   const [expandedActionGroups, setExpandedActionGroups] = useState<Set<string>>(() => new Set())
   const [exportingActions, setExportingActions] = useState(false)
 
@@ -781,11 +781,11 @@ export default function LogsPage() {
       )}
 
       <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as LogTab)}>
-        <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
+        <TabsList className="watch-log-nav" aria-label="Виды журналов">
           {showEventsTab && (
           <TabsTrigger value="openvpn-events" className="gap-1.5">
             <Radio size={14} />
-            OpenVPN события
+            События
             {events.length > 0 && (
               <Badge variant="secondary" className="h-4 px-1 text-[10px]">
                 {events.length}
@@ -807,7 +807,7 @@ export default function LogsPage() {
           {showSocketsTab && (
             <TabsTrigger value="openvpn-sockets" className="gap-1.5">
               <Plug size={14} />
-              OpenVPN сокеты
+              Сокеты
             </TabsTrigger>
           )}
           {showNotificationsTab && (
@@ -828,9 +828,9 @@ export default function LogsPage() {
           {tabStates['openvpn-events']?.loaded && (
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">События management interface</CardTitle>
+              <CardTitle className="text-base">События OpenVPN</CardTitle>
               <CardDescription>
-                Хвост логов из Unix-сокетов OpenVPN на активном узле
+                Последние события активного узла
                 {eventsTimestamp && <> · обновлено {formatDateTime(eventsTimestamp)}</>}
               </CardDescription>
             </CardHeader>

@@ -1034,15 +1034,15 @@ export default function NodeSyncGroupSection({
 
   return (
     <>
-      <Card>
-        <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
-          <div>
+      <Card className="fl-ha min-w-0 overflow-hidden rounded-xl shadow-none">
+        <CardHeader className="flex flex-wrap flex-row items-start justify-between gap-3 space-y-0 p-4">
+          <div className="min-w-0 flex-auto">
             <CardTitle className="flex items-center gap-2 text-base">
               <GitCompare size={18} />
-              HA · синхронизация
+              HA-группы
             </CardTitle>
             <CardDescription>
-              Один домен на два узла. Полный цикл, только домен или проверка — в действиях группы.
+              Общий домен, синхронизация и проверка резервных узлов.
             </CardDescription>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -1057,7 +1057,7 @@ export default function NodeSyncGroupSection({
             </Button>
           </div>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="min-w-0 space-y-4 p-4 pt-0">
           {groupsError ? (
             <div className="space-y-2">
               <SettingsAlert variant="danger" title="Не удалось загрузить группы синхронизации">

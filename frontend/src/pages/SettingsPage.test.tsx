@@ -29,8 +29,7 @@ const usersApi = vi.hoisted(() => ({
 
 const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 
-vi.mock('@/api/client', () => api)
-vi.mock('@/api/users', () => usersApi)
+vi.mock('@/api/client', () => ({ ...api, ...usersApi }))
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, role: 'admin' } }) }))
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({

@@ -31,7 +31,7 @@ export default function ServiceMatrix({
   restartingName = null,
 }: ServiceMatrixProps) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="watch-matrix">
       {services.map((s) => (
         <div
           key={s.name}
@@ -66,7 +66,7 @@ export default function ServiceMatrix({
               title={s.active ? 'Перезапустить службу' : 'Перезапустить неактивную службу'}
             >
               <RefreshCw size={12} className={cn(restartingName === s.name && 'animate-spin')} />
-              <span className="md:hidden">Перезапустить</span>
+              <span className="watch-restart">Перезапустить</span>
             </Button>
           )}
         </div>

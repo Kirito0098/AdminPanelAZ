@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
@@ -144,3 +145,49 @@ def test_handshakes_follow_the_panel_clock_when_the_node_clock_is_off():
     age = datetime.utcnow() - datetime.fromisoformat(overview["wireguard_peers"][0]["latest_handshake"])
     assert 29 <= age.total_seconds() < 35
     assert overview["wireguard_peers"][1]["latest_handshake"] is None
+
+
+@pytest.mark.parametrize("reply", [{}, {"clients": ["ivan", "ls: cannot access '/missing'"]}])
+def test_remote_client_inventory_must_be_complete(monkeypatch, reply):
+    adapter = RemoteNodeAdapter("10.0.0.5", 9100, "k" * 32)
+    monkeypatch.setattr(adapter, "_request", lambda *args: reply)
+    with pytest.raises(HTTPException) as exc:
+        adapter.list_openvpn_clients()
+    assert exc.value.status_code == 502
+
+
+@pytest.mark.parametrize("transport", ["http", "ssh", "mtls"])
+def test_warper_credentials_require_secure_node_transport(monkeypatch, transport):
+    from app.services import node_manager, ssh_tunnel_pool
+
+    node = SimpleNamespace(id=1, node_kind="vpn", is_local=False, transport=transport, host="127.0.0.1", port=9100)
+    monkeypatch.setattr(node_manager, "get_api_key_plain", lambda _: "k" * 32)
+    monkeypatch.setattr(node_adapter, "build_node_agent_ssl_context", lambda **kw: True)
+    pool = MagicMock()
+    pool.ensure.return_value = SimpleNamespace(local_port=51999)
+    monkeypatch.setattr(ssh_tunnel_pool, "get_ssh_tunnel_pool", lambda: pool)
+    adapter = node_manager.get_adapter_for_node(node)
+    request = MagicMock(return_value={})
+    monkeypatch.setattr(adapter, "_request", request)
+    for send in (
+        lambda: adapter.warper_exits_action("add_exit", {"protocol": "hy2", "source": "hy2://test@host.invalid"}),
+        lambda: adapter.warper_exits_action("update_exit", {"source": "/tmp/test.ovpn", "password": "test"}),
+        lambda: adapter.set_warper_mode_vless("vless://test@host.invalid"),
+        lambda: adapter.set_warper_mode_hy2("hy2://test@host.invalid"),
+        lambda: adapter.set_warper_mode_slave("host.invalid", 8444, "test"),
+        lambda: adapter.set_warper_mode_openvpn("/tmp/test.ovpn", "name", "test"),
+    ):
+        if transport == "http":
+            with pytest.raises(HTTPException) as exc:
+                send()
+            assert exc.value.status_code == 409
+            request.assert_not_called()
+        else:
+            send()
+            request.assert_called_once()
+            request.reset_mock()
+    adapter.warper_exits_action("list_exits", {})
+    adapter.warper_exits_action("add_exit", {"protocol": "warp", "source": "wgcf"})
+    adapter.warper_exits_action("update_exit", {"name": "new"})
+    adapter.set_warper_mode_openvpn("/tmp/test.ovpn")
+    assert request.call_count == 4

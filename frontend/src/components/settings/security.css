@@ -1,0 +1,184 @@
+.sc-body {
+  --line: 1px solid hsl(var(--border));
+  --hot: hsl(var(--primary));
+  --dim: hsl(var(--muted-foreground));
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  font-size: 14px;
+}
+.sc-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.sc-body .bg-card.rounded-xl {
+  border-radius: 14px;
+  box-shadow: none;
+  height: auto;
+  min-width: 0;
+}
+.sc-body .bg-card.rounded-xl > div:first-child {
+  padding: 17px 19px;
+  border-bottom: var(--line);
+}
+.sc-body .bg-card.rounded-xl > div:nth-child(2) {
+  padding: 18px 19px;
+}
+.sc-summary,
+.sc-actions,
+.sc-time,
+.sc-add,
+.sc-presets,
+.sc-entry > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sc-summary,
+.sc-actions,
+.sc-presets {
+  flex-wrap: wrap;
+}
+.sc-summary,
+.sc-rule,
+.sc-body small,
+.sc-presets {
+  color: var(--dim);
+  font-size: 13px;
+}
+.sc-summary b,
+.sc-entry code {
+  color: hsl(var(--foreground));
+  font-weight: 550;
+}
+.sc-summary [data-on='true']:before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34c995;
+  margin-right: 7px;
+}
+.sc-summary button {
+  margin-left: auto;
+  color: var(--hot);
+  min-height: 36px;
+}
+.sc-summary input {
+  flex: 1;
+  min-width: 190px;
+}
+.sc-body select {
+  height: 40px;
+  padding: 0 10px;
+  border: var(--line);
+  border-radius: 9px;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-size: 14px;
+}
+.sc-integrations .sc-pair > div > div:nth-child(2) > button {
+  width: auto;
+  display: flex;
+  margin-left: auto;
+}
+.sc-date {
+  display: block;
+  margin: 10px 0;
+}
+.sc-secrets .grid > div {
+  display: flex;
+  flex-direction: column;
+}
+.sc-secrets .grid > div > p {
+  flex: 1;
+}
+@container (min-width:791px) {
+  .sc-pair > .bg-card.rounded-xl > div:first-child {
+    min-height: 98px;
+  }
+}
+@container (max-width:790px) {
+  .sc-pair {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .sc-body .bg-card.rounded-xl > div:first-child,
+  .sc-body .bg-card.rounded-xl > div:nth-child(2) {
+    padding: 15px;
+  }
+  .sc-body input:not([type='checkbox']) {
+    font-size: 16px;
+  }
+  .sc-body fieldset {
+    grid-template-columns: 1fr;
+  }
+}
+@container (max-width:540px) {
+  .sc-activity .sc-summary input {
+    flex: 1 0 100%;
+    width: 100%;
+    min-width: 0;
+  }
+  .sc-activity .sc-summary select {
+    flex: 1;
+  }
+  .sc-activity .sc-summary button {
+    padding: 0 6px;
+  }
+  .sc-entry > div {
+    flex-wrap: wrap;
+  }
+}
+@container (max-width:340px) {
+  .sc-add input {
+    flex-basis: 100%;
+  }
+  .sc-add button {
+    width: 100%;
+  }
+}
+@container (max-width:415px) {
+  .sc-activity .sc-pair > div:first-child li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .sc-activity li .shrink-0 button {
+    width: 100%;
+  }
+  .sc-activity .sc-end {
+    padding-inline: 6px;
+  }
+}
+.sc-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sc-body :is(input, textarea, [role='combobox']) {
+  min-width: 0;
+  max-width: 100%;
+}
+.sc-body button:not([role='switch']) {
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+}
+.sc-body .sc-pair > div {
+  min-width: 0;
+}
+@container (max-width:450px) {
+  .sc-body .flex.items-center:not([role='switch']) {
+    flex-wrap: wrap;
+  }
+  .sc-body .sc-summary {
+    font-size: 12px;
+  }
+  .sc-summary button {
+    margin-left: 0;
+  }
+}

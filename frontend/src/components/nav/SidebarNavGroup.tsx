@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { useId, type ReactNode } from 'react'
+import { ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 type SidebarNavGroupProps = {
@@ -16,27 +16,27 @@ type SidebarNavGroupProps = {
  * дети рендерятся лишь при `open`. Клик по родителю мобильный drawer не закрывает.
  */
 export function SidebarNavGroup({ id, label, open, onToggle, children }: SidebarNavGroupProps) {
-  const panelId = `sidebar-group-panel-${id}`
+  const panelId = `sidebar-group-panel-${id}-${useId()}`
 
   return (
     <div>
       <button
         type="button"
         aria-expanded={open}
-        aria-controls={panelId}
+        aria-controls={open ? panelId : undefined}
         onClick={onToggle}
         className={cn(
-          'orientation-compact-sidebar-group-label flex w-full items-center gap-1 rounded-md px-3 pb-1 pt-3 text-left max-lg:min-h-[44px]',
-          'text-[10px] font-semibold uppercase tracking-wider text-muted-foreground transition-colors',
+          'orientation-compact-sidebar-group-label flex w-full items-center gap-1 rounded-md px-3 pb-1.5 pt-4 text-left max-lg:min-h-[44px]',
+          'text-[11px] font-medium text-muted-foreground transition-colors',
           'first:pt-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
         )}
       >
-        {open ? (
-          <ChevronDown size={12} className="shrink-0" aria-hidden />
-        ) : (
-          <ChevronRight size={12} className="shrink-0" aria-hidden />
-        )}
-        <span className="min-w-0 truncate">{label}</span>
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        <ChevronRight
+          size={13}
+          className={cn('shrink-0 transition-transform duration-200 motion-reduce:transition-none', open && 'rotate-90')}
+          aria-hidden
+        />
       </button>
       {open ? (
         <ul id={panelId} className="space-y-0.5">

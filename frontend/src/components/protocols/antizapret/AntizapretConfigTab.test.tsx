@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -134,6 +135,12 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('AntizapretConfigTab: смена активного узла', () => {
+  it('после повторного запуска эффектов загружает настройки текущего узла', async () => {
+    h.getAntizapretSettings.mockResolvedValue(settingsFor(1, 'loaded'))
+    render(<StrictMode><MemoryRouter><AntizapretConfigTab /></MemoryRouter></StrictMode>)
+    expect(await screen.findByDisplayValue('loaded')).toBeTruthy()
+  })
+
   it('показывает настройки нового узла и сохраняет их, даже если ответ прежнего узла пришёл последним', async () => {
     const forNodeA = deferred<AntizapretSettingsResponse>()
     const forNodeB = deferred<AntizapretSettingsResponse>()

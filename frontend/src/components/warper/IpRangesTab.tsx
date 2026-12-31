@@ -1,3 +1,4 @@
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Network, RefreshCw, RotateCcw, Save } from 'lucide-react'
 import {
@@ -7,19 +8,13 @@ import {
   setWarperIpExport,
   setWarperIpRouteMode,
 } from '@/api/client'
-import StatusPanel from '@/components/noc/StatusPanel'
+import WarperSection from './WarperSection'
 import LoadError from '@/components/shared/LoadError'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
@@ -68,6 +63,7 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
   savedTextRef.current = savedText
 
   const dirty = draftText !== savedText
+  useUnsavedGuard(dirty)
   const rangeCount = useMemo(() => countActiveTextLines(draftText), [draftText])
 
   const load = useCallback(async () => {
@@ -88,13 +84,9 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
     await runLatest(
       requests,
       async () => {
-        const [rangesResult, subnetsResult] = await Promise.allSettled([
-          getWarperIpRanges(),
-          getWarperSubnets(),
-        ])
+        const [rangesResult, subnetsResult] = await Promise.allSettled([getWarperIpRanges(), getWarperSubnets()])
         if (rangesResult.status === 'rejected') throw rangesResult.reason
-        const mode =
-          subnetsResult.status === 'fulfilled' ? subnetsResult.value.subnets?.route_mode : undefined
+        const mode = subnetsResult.status === 'fulfilled' ? subnetsResult.value.subnets?.route_mode : undefined
         const knownMode = isKnownRouteMode(mode) ? mode : null
         let modeLoadError: string | null = null
         if (subnetsResult.status === 'rejected') {
@@ -193,16 +185,11 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
   }
 
   return (
-    <div className="space-y-4">
-      {loadError && (
-        <LoadError title="Не удалось загрузить подсети" message={loadError} onRetry={() => void load()} />
-      )}
+    <div className="wp-layout wp-ipranges" data-warp-dirty={dirty}>
+      {loadError && <LoadError title="Не удалось загрузить подсети" message={loadError} onRetry={() => void load()} />}
 
-      <StatusPanel title="IP-подсети" icon={Network}>
-        <p className="mb-4 text-sm text-muted-foreground">
-          CIDR-маршруты через sing-box. Редактируйте текстовый файл и сохраните одной кнопкой — валидация и
-          синхронизация выполняются на сервере.
-        </p>
+      <WarperSection title="IP-подсети" icon={Network}>
+        <p className="mb-4 text-sm text-muted-foreground">Укажите по одному адресу IPv4 или подсети на строке.</p>
 
         <div className="mb-4 flex flex-wrap items-end gap-2">
           <div className="w-full min-w-0 sm:min-w-[220px] sm:flex-1">
@@ -239,10 +226,20 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
           >
             Применить режим
           </Button>
-          <Button variant="outline" size="sm" disabled={disabled || busy || saving} onClick={() => void handleExport(true)}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={disabled || busy || saving}
+            onClick={() => void handleExport(true)}
+          >
             Экспорт в AZ
           </Button>
-          <Button variant="outline" size="sm" disabled={disabled || busy || saving} onClick={() => void handleExport(false)}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={disabled || busy || saving}
+            onClick={() => void handleExport(false)}
+          >
             Выкл. экспорт
           </Button>
         </div>
@@ -267,11 +264,7 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
             <Save className="mr-1.5 h-4 w-4" />
             {saving ? 'Сохранение…' : 'Сохранить'}
           </Button>
-          <Button
-            variant="outline"
-            disabled={disabled || saving || !dirty}
-            onClick={() => setDraftText(savedText)}
-          >
+          <Button variant="outline" disabled={disabled || saving || !dirty} onClick={() => setDraftText(savedText)}>
             <RotateCcw className="mr-1.5 h-4 w-4" />
             Сбросить
           </Button>
@@ -280,7 +273,7 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
             Обновить
           </Button>
         </div>
-      </StatusPanel>
+      </WarperSection>
 
       <AutoResolveSection health={health} onRangesChanged={() => void load()} />
     </div>

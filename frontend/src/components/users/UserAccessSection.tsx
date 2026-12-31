@@ -63,6 +63,7 @@ const sameDraft = (a: PlanDraft, b: PlanDraft) =>
 
 export default function UserAccessSection({ card, onRefresh, onDirtyChange }: UserAccessSectionProps) {
   const { user, configs, suggested } = card
+  const nameLimit = user.config_quota && user.config_quota > 0 ? Math.min(20, user.config_quota) : 20
   const { isEnabled } = useFeatureModules()
   const { success, error: notifyError } = useNotifications()
   const { trackBackgroundTask } = useProgress()
@@ -488,7 +489,7 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
             ) : assignableNodes.length === 0 ? (
               <p className="text-xs text-muted-foreground">В панели нет узлов</p>
             ) : (
-              <div className="grid gap-1 sm:grid-cols-2">
+              <div className="grid gap-1 sm:grid-cols-3">
                 {assignableNodes.map((node) => {
                   const checked = draftNodeIds.includes(node.id)
                   return (
@@ -585,7 +586,7 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
               <div className="flex items-center gap-2">
                 <Label>Имена конфигов</Label>
                 <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
-                  {draftIndexes.length} / 20
+                  {draftIndexes.length} / {nameLimit}
                 </Badge>
               </div>
               <Button
@@ -593,7 +594,7 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
                 size="sm"
                 variant="outline"
                 onClick={handleAddIndex}
-                disabled={!provisioningOn || expired || draftIndexes.length >= 20}
+                disabled={!provisioningOn || expired || draftIndexes.length >= nameLimit}
               >
                 <Plus size={15} />
                 Добавить
@@ -648,7 +649,7 @@ export default function UserAccessSection({ card, onRefresh, onDirtyChange }: Us
                   })}
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  До 20 имён. Имя действует на всех узлах абонента.
+                  Каждое имя действует на всех выбранных узлах и протоколах.
                 </p>
               </>
             )}

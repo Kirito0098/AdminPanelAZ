@@ -18,6 +18,8 @@ import PipelineTaskProgress from '@/components/routing/PipelineTaskProgress'
 import ProvidersTab from '@/components/routing/ProvidersTab'
 import ReplicaApplyTasksPanel from '@/components/routing/ReplicaApplyTasksPanel'
 import RoutingOverviewTab from '@/components/routing/RoutingOverviewTab'
+import RouteDesk from '@/components/routing/RouteDesk'
+import '@/components/routing/routing.css'
 import RoutingPageHeader from '@/components/routing/RoutingPageHeader'
 import RoutingPageSkeleton from '@/components/routing/RoutingPageSkeleton'
 import RoutingSettingsTab from '@/components/routing/RoutingSettingsTab'
@@ -197,18 +199,26 @@ function RoutingPageContent() {
     [lastTaskFinishedAt, cidrDb],
   )
 
-  const deployNodeNames = nodes
-    .filter((node) => node.status === 'online' && (node.node_kind || 'vpn') !== 'proxy')
+  const vpnNodes = nodes.filter((node) => (node.node_kind ?? 'vpn') === 'vpn')
+  const deployNodeNames = vpnNodes
+    .filter((node) => node.status === 'online')
     .filter((node) => deployAllOnline || deployTargetNodeIds.includes(node.id))
     .map((node) => node.name)
 
-  const activeTabMeta = ROUTING_TABS.find((item) => item.id === tab)
+  const invalidTargets = deployTargetNodeIds.length === 0 || deployNodeNames.length !== deployTargetNodeIds.length
+  const confirmTargets = confirmAction === 'deploy-only' || confirmAction === 'rollback-cidr'
+  const nodeChanged = data?.node_id != null && data.node_id !== activeNode?.id
+  useEffect(() => {
+    if (confirmAction && (readonly || nodeChanged || (confirmTargets && invalidTargets))) {
+      setConfirmAction(null)
+    }
+  }, [confirmAction, readonly, nodeChanged, confirmTargets, invalidTargets, setConfirmAction])
 
-  if (loading && !data) {
+  if (loading && (nodeChanged || !data)) {
     return <RoutingPageSkeleton />
   }
 
-  if (!data || !workflow) {
+  if (nodeChanged || !data || !workflow) {
     return (
       <div className="space-y-4">
       <PageSectionHeader icon={GitBranch} title="Маршрутизация / CIDR" />
@@ -227,7 +237,7 @@ function RoutingPageContent() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="rt-page">
       <HaReplicaBanner />
       <RoutingPageHeader
         nodeName={activeNode?.name ?? data.node_name}
@@ -243,8 +253,6 @@ function RoutingPageContent() {
         onApplyDoall={applyRouting}
       />
 
-      <RoutingWorkflowGuide workflow={workflow} pipelineBusy={pipelineBusy} onNavigate={navigateTab} />
-
       <PipelineTaskProgress task={pipelineTask} />
       <ReplicaApplyTasksPanel tasks={replicaTasks} />
 
@@ -252,26 +260,32 @@ function RoutingPageContent() {
         <div className="space-y-2">
           <TabsList className="flex h-auto w-full flex-wrap gap-1 bg-muted/50 p-1">
             {ROUTING_TABS.map((item) => (
-              <TabsTrigger key={item.id} value={item.id} className="gap-1.5 flex-1 sm:flex-none">
+              <TabsTrigger title={item.description} key={item.id} value={item.id} className="gap-1.5 flex-1 sm:flex-none">
                 <item.icon size={14} />
                 {item.label}
               </TabsTrigger>
             ))}
           </TabsList>
-          {activeTabMeta && (
-            <p className="text-xs text-muted-foreground px-1">{activeTabMeta.description}</p>
-          )}
         </div>
 
         <TabsContent value="overview" className="space-y-5 mt-0">
-          <PipelineStatusBar cidrDb={cidrDb} antifilter={antifilter} />
-          <RoutingOverviewTab
+          <RouteDesk
             data={data}
-            antifilter={antifilter}
-            workflow={workflow}
-            budgetVersion={budgetVersion}
-            nodeId={activeNode?.id ?? null}
+            locked={readonly || pipelineBusy || actionLoading || refreshing}
+            onManage={() => navigateTab('providers')}
+            onToggle={toggleProvider}
           />
+          <details className="rt-extra">
+            <summary>Статистика, файлы и лимиты OpenVPN</summary>
+            <PipelineStatusBar cidrDb={cidrDb} antifilter={antifilter} />
+            <RoutingOverviewTab
+              data={data}
+              antifilter={antifilter}
+              workflow={workflow}
+              budgetVersion={budgetVersion}
+              nodeId={activeNode?.id ?? null}
+            />
+          </details>
         </TabsContent>
 
         <TabsContent value="analysis" className="mt-0">
@@ -279,13 +293,18 @@ function RoutingPageContent() {
         </TabsContent>
 
         <TabsContent value="pipeline" className="mt-0">
+          <details className="rt-extra">
+            <summary>Этапы · {workflow.nextAction?.label || 'Состояние списков'}</summary>
+            <RoutingWorkflowGuide workflow={workflow} pipelineBusy={pipelineBusy} onNavigate={navigateTab} />
+          </details>
           <CidrPipelineTab
             providers={data.providers}
             cidrDb={cidrDb}
             antifilter={antifilter}
             pipelineTask={pipelineTask}
             pendingPipelineAction={pendingPipelineAction}
-            nodes={nodes}
+            nodes={vpnNodes}
+            groupLabels={new Map(syncGroups.map((group) => [group.primary_node_id, group.name]))}
             replicaNodeIds={replicaNodeIds}
             deployAllOnline={deployAllOnline}
             deployTargetNodeIds={deployTargetNodeIds}
@@ -317,11 +336,15 @@ function RoutingPageContent() {
         </TabsContent>
 
         <TabsContent value="settings" className="mt-0">
-          <RoutingSettingsTab />
+          <fieldset className="min-w-0" disabled={readonly}>
+            <RoutingSettingsTab />
+          </fieldset>
         </TabsContent>
 
         <TabsContent value="providers" className="mt-0">
           <ProvidersTab
+            key={activeNode?.id}
+            onSaved={() => void load({ fullMeta: true })}
             providers={data.providers}
             cidrDb={cidrDb}
             activeNode={activeNode}
@@ -337,7 +360,7 @@ function RoutingPageContent() {
       </Tabs>
 
       <ConfirmActionDialog
-        action={confirmAction}
+        action={readonly || (confirmTargets && invalidTargets) ? null : confirmAction}
         onClose={() => setConfirmAction(null)}
         onConfirm={executeConfirm}
         loading={actionLoading}

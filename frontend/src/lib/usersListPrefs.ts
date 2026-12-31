@@ -71,7 +71,7 @@ const VIEW_MODES: readonly UsersViewMode[] = ['cards', 'table']
 
 export function loadUsersViewMode(): UsersViewMode {
   const raw = storage.read('view')
-  return raw && (VIEW_MODES as readonly string[]).includes(raw) ? (raw as UsersViewMode) : 'cards'
+  return raw && (VIEW_MODES as readonly string[]).includes(raw) ? (raw as UsersViewMode) : 'table'
 }
 
 export function saveUsersViewMode(mode: UsersViewMode) {

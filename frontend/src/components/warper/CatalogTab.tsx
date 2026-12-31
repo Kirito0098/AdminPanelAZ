@@ -9,28 +9,18 @@ import {
   showWarperCatalog,
   updateWarperCatalog,
 } from '@/api/client'
-import StatusPanel from '@/components/noc/StatusPanel'
+import WarperSection from './WarperSection'
 import EmptyState from '@/components/ui/EmptyState'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { runLatest } from '@/lib/latestRequest'
-import type {
-  WarperCatalogItem,
-  WarperCatalogShowResponse,
-  WarperHealthResponse,
-} from '@/types'
+import type { WarperCatalogItem, WarperCatalogShowResponse, WarperHealthResponse } from '@/types'
 import { isWarperDisabled } from './utils'
 
 interface CatalogTabProps {
@@ -46,9 +36,9 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<WarperCatalogItem[]>([])
   const [installed, setInstalled] = useState<Set<string>>(new Set())
-  const [installedList, setInstalledList] = useState<
-    { name: string; domains_count?: number; updated_at?: string }[]
-  >([])
+  const [installedList, setInstalledList] = useState<{ name: string; domains_count?: number; updated_at?: string }[]>(
+    [],
+  )
   const [installedError, setInstalledError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [searching, setSearching] = useState(false)
@@ -94,9 +84,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
         setInstalledError(null)
       },
       fail: (err) => {
-        setInstalledError(
-          err instanceof Error ? err.message : 'Не удалось получить список каталогов',
-        )
+        setInstalledError(err instanceof Error ? err.message : 'Не удалось получить список каталогов')
       },
     })
   }, [health?.installed, installedRequests])
@@ -111,9 +99,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
     await runLatest(loadRequests, () => Promise.all([runSearch(''), loadInstalled()]), {
       apply: () => {},
       fail: (err) => {
-        setInstalledError(
-          err instanceof Error ? err.message : 'Не удалось получить список каталогов',
-        )
+        setInstalledError(err instanceof Error ? err.message : 'Не удалось получить список каталогов')
       },
       settle: () => setLoading(false),
     })
@@ -204,8 +190,8 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
   }
 
   return (
-    <div className="space-y-4">
-      <StatusPanel title="Установленные каталоги" icon={Library}>
+    <div className="wp-layout wp-catalog">
+      <WarperSection title="Установленные каталоги" icon={Library}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">
             Готовые списки доменов из community-репозитория v2fly/domain-list-community.
@@ -238,10 +224,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
         ) : (
           <div className="flex flex-wrap gap-2">
             {installedList.map((item) => (
-              <div
-                key={item.name}
-                className="flex items-center gap-2 rounded-lg border bg-muted/20 py-1.5 pl-3 pr-1.5"
-              >
+              <div key={item.name} className="flex items-center gap-2 rounded-lg border bg-muted/20 py-1.5 pl-3 pr-1.5">
                 <span className="text-sm font-medium">{item.name}</span>
                 {typeof item.domains_count === 'number' && (
                   <Badge variant="outline" className="text-xs">
@@ -272,9 +255,9 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
             ))}
           </div>
         )}
-      </StatusPanel>
+      </WarperSection>
 
-      <StatusPanel title="Поиск каталогов" icon={Search}>
+      <WarperSection title="Поиск каталогов" icon={Search}>
         <form
           className="mb-4 flex flex-wrap gap-2"
           onSubmit={(e) => {
@@ -317,7 +300,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
             className="py-8"
           />
         ) : (
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="wp-results">
             {results.map((item) => {
               const isInstalled = installed.has(item.name) || Boolean(item.installed)
               const busy = busyName === item.name
@@ -340,6 +323,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
                       size="icon"
                       className="h-8 w-8"
                       title="Предпросмотр"
+                      aria-label={'Посмотреть ' + item.name}
                       onClick={() => void handlePreview(item.name)}
                     >
                       <Eye className="h-4 w-4" />
@@ -352,6 +336,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
                     ) : (
                       <Button
                         size="sm"
+                        variant="outline"
                         disabled={disabled || busyName !== null || Boolean(installedError)}
                         onClick={() => void handleAdd(item.name)}
                       >
@@ -369,10 +354,10 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
             })}
           </div>
         )}
-      </StatusPanel>
+      </WarperSection>
 
       <Dialog open={preview !== null} onOpenChange={(open) => !open && setPreview(null)}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg max-h-[85dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Library className="h-4 w-4" />

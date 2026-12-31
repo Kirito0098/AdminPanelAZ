@@ -24,6 +24,7 @@ from app.services import warper as warper_service
 
 @pytest.fixture()
 def warper_roots(tmp_path, monkeypatch):
+    monkeypatch.setattr(warper_service, "WARPER_UPDATE_LOCK", tmp_path / "update.lock")
     root = tmp_path / "root"
     (root / "warper").mkdir(parents=True)
     monkeypatch.setattr(warper_service, "WARPER_CONFIG_ROOTS", (root, root / "warper"), raising=False)
@@ -214,3 +215,81 @@ def test_warper_read_stays_available_on_ha_replica(warper_client, ha_env):
     response = client.get("/api/warper/domains")
 
     assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize(
+    ("action", "payload"),
+    [
+        ("test_exit", {"exit_id": "west", "url": "https://example.test/"}),
+        ("test_exit", {"exit_id": "west", "timeout": 61}),
+        ("remove_exit", {"exit_id": "../west"}),
+        ("add_exit", {"exit_id": "west", "protocol": "wg", "source": "/tmp/outside.conf"}),
+        ("update_exit", {"exit_id": "west", "protocol": "warp", "source": "/tmp/outside.conf"}),
+        ("update_exit", {"exit_id": "west", "protocol": "openvpn", "source": "/tmp/outside.ovpn"}),
+        ("bind_exit_catalog", {"exit_id": "west", "catalog_name": "../other"}),
+        ("save_exit_ips_text", {"exit_id": "west", "text": "192.0.2.0/24\n0.0.0.0/0"}),
+        ("restart_kresd", {}),
+    ],
+)
+def test_exit_agent_rejects_unexpected_operations_and_sources(monkeypatch, warper_roots, action, payload):
+    api = MagicMock()
+    monkeypatch.setattr(warper_service.WarperService, "_api_client", lambda self: api)
+    with pytest.raises(HTTPException) as exc:
+        warper_service.run_warper_action("exits_action", action=action, payload=payload)
+    assert exc.value.status_code == 400
+    assert not api.mock_calls
+
+
+def test_exit_response_excludes_credentials_and_raw_errors(monkeypatch):
+    secret = "ss://example.test/hidden"
+    entry = {
+        "id": "west", "name": secret, "source": secret, "password": secret,
+        "conflicts": [{"severity": "info", "message": secret, "key": secret}],
+    }
+    api = MagicMock()
+    api.list_exits.return_value = SimpleNamespace(ok=True, data=[entry], message=secret)
+    api.test_exit.return_value = SimpleNamespace(
+        ok=False, data={"error": secret, "ip": "not-an-address", "http_code": 503}, message=secret
+    )
+    api.enable_exit.side_effect = RuntimeError(secret)
+    service = warper_service.WarperService()
+    monkeypatch.setattr(service, "_api_client", lambda: api)
+    result = service.exits_action("list_exits", {})
+    assert result["data"] == [{"id": "west", "conflicts": [{"severity": "info"}]}]
+    assert secret not in str(result)
+    test = service.exits_action("test_exit", {"exit_id": "west"})
+    api.test_exit.assert_called_once_with(exit_id="west")
+    assert test["data"] == {"ok": False, "http_code": 503}
+    assert secret not in str(test)
+    with pytest.raises(HTTPException) as exc:
+        service.exits_action("enable_exit", {"exit_id": "west"})
+    assert exc.value.status_code == 502
+    assert secret not in exc.value.detail
+
+
+def test_exit_version_fallback_and_dns_contract(monkeypatch):
+    api = SimpleNamespace(get_dns_transport=lambda: "udp")
+    service = warper_service.WarperService()
+    monkeypatch.setattr(service, "_api_client", lambda: api)
+    assert service.exits_action("get_dns_transport", {})["data"] == "udp"
+    with pytest.raises(HTTPException) as exc:
+        service.exits_action("list_exits", {})
+    assert exc.value.status_code == 501
+
+
+def test_bulk_append_preserves_other_writers_and_rejects_concurrent_changes(monkeypatch, warper_roots):
+    service = warper_service.WarperService()
+    api = MagicMock()
+    monkeypatch.setattr(service, "_api_client", lambda: api)
+    api.save_exit_domains_text.return_value = SimpleNamespace(ok=True, data=None)
+
+    def read(**kwargs):
+        with pytest.raises(HTTPException) as busy:
+            service.exits_action("add_exit_domain", {"exit_id": "west", "domain": "other.example"})
+        assert busy.value.status_code == 409
+        return SimpleNamespace(ok=True, data="# keep\nexisting.example")
+
+    api.get_exit_domains_text.side_effect = read
+    service.exits_action("append_exit_domains_text", {"exit_id": "west", "text": "existing.example\nnew.example"})
+    api.save_exit_domains_text.assert_called_once_with(exit_id="west", text="# keep\nexisting.example\nnew.example\n")
+    api.add_exit_domain.assert_not_called()

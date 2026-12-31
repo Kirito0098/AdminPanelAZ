@@ -1,25 +1,16 @@
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { routeTarget } from '@/components/nodes/infrastructure'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import {
-  Activity,
-  Cable,
-  ExternalLink,
-  Network,
-  Puzzle,
-  RefreshCw,
-  Server,
-  Settings2,
-} from 'lucide-react'
+import { Activity, Cable, ExternalLink, Network, Puzzle, RefreshCw, Settings2 } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import { NodeStatusBadge } from '@/components/NodeSelector'
 import ProxyNodePanel, { AZ_PROXY_SH_DOCS_URL } from '@/components/nodes/ProxyNodePanel'
 import { DOCS } from '@/lib/docsUrls'
 import { isProxyNode } from '@/components/nodes/nodeKind'
-import {
-  pickDefaultRemotesNodeId,
-  proxyLinkedToVpnNode,
-} from '@/lib/proxyLinkTarget'
+import { pickDefaultRemotesNodeId, proxyLinkedToVpnNode } from '@/lib/proxyLinkTarget'
 import ProxyLinkBadge from '@/components/proxy/ProxyLinkBadge'
 import RemoteHostsCard from '@/components/proxy/RemoteHostsCard'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
@@ -28,13 +19,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import EmptyState from '@/components/ui/EmptyState'
 import Spinner from '@/components/ui/Spinner'
 import { useNode } from '@/context/NodeContext'
@@ -43,12 +28,6 @@ import { findNodeHaMembership } from '@/lib/nodeHa'
 import type { Node, NodeSyncGroup } from '@/types'
 
 const QUICK_LINKS = [
-  {
-    to: '/nodes',
-    label: 'Узлы',
-    description: 'Добавить или изменить прокси-узел',
-    icon: Server,
-  },
   {
     to: '/protocols/openvpn',
     label: 'Протоколы → OpenVPN',
@@ -73,13 +52,23 @@ function vpnSelectLabel(node: Node, syncGroups: NodeSyncGroup[]): string {
   const membership = findNodeHaMembership(node.id, syncGroups)
   if (membership) {
     const group = syncGroups.find((g) => g.id === membership.groupId)
-    const role = group?.primary_node_id === node.id ? 'primary' : 'replica'
+    const role = group?.primary_node_id === node.id ? 'основной' : 'резервный'
     return `${node.name} · HA «${membership.groupName}» (${role})`
   }
   return node.name
 }
 
-export default function ProxyHubView() {
+export default function ProxyHubView({
+  embedded = false,
+  proxyId,
+  onDirtyChange,
+}: { embedded?: boolean; proxyId?: number; onDirtyChange?: (dirty: boolean) => void } = {}) {
+  const { confirm, dialogProps } = useConfirmDialog()
+  const [dirty, setDirty] = useState(false)
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+    return () => onDirtyChange?.(false)
+  }, [dirty, onDirtyChange])
   const { activeNode, nodes, syncGroups, refreshNodes, refreshSyncGroups } = useNode()
   const { error: notifyError } = useNotifications()
   const [bootstrapped, setBootstrapped] = useState(false)
@@ -107,22 +96,40 @@ export default function ProxyHubView() {
   }, [notifyError, refreshNodes, refreshSyncGroups])
 
   useEffect(() => {
-    void load()
+    if (!embedded) void load()
     // Mount bootstrap only — manual refresh uses load(); panel updates use refreshNodes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const focusedProxy = proxyNodes.find((n) => n.id === proxyId) ?? (proxyNodes.length === 1 ? proxyNodes[0] : undefined)
+  const target = focusedProxy ? routeTarget(focusedProxy, vpnNodes) : null
+  useEffect(() => {
+    setRemotesPicked(false)
+  }, [proxyId])
   useEffect(() => {
     setRemotesNodeId((prev) => {
-      if (remotesPicked && prev != null && vpnNodes.some((n) => n.id === prev)) return prev
+      if ((dirty || remotesPicked) && prev != null && vpnNodes.some((n) => n.id === prev)) return prev
+      if (target) return target.id
       return pickDefaultRemotesNodeId(vpnNodes, proxyNodes, activeNode, syncGroups)
     })
-  }, [vpnNodes, proxyNodes, activeNode, syncGroups, remotesPicked])
+  }, [vpnNodes, proxyNodes, activeNode, syncGroups, remotesPicked, target, dirty])
 
-  const pickRemotesNode = useCallback((id: number) => {
-    setRemotesPicked(true)
-    setRemotesNodeId(id)
-  }, [])
+  const pickRemotesNode = (id: number) => {
+    if (id === remotesNodeId) return
+    const select = () => {
+      setRemotesPicked(true)
+      setRemotesNodeId(id)
+      setDirty(false)
+    }
+    if (!dirty) return select()
+    confirm({
+      title: 'Сменить VPN-узел?',
+      description: 'Несохранённые адреса подключения будут потеряны.',
+      confirmLabel: 'Сменить без сохранения',
+      destructive: true,
+      onConfirm: select,
+    })
+  }
 
   const handlePanelUpdated = useCallback(async () => {
     try {
@@ -133,7 +140,7 @@ export default function ProxyHubView() {
   }, [refreshNodes])
 
   const remotesNode = useMemo(
-    () => (remotesNodeId == null ? null : vpnNodes.find((n) => n.id === remotesNodeId) ?? null),
+    () => (remotesNodeId == null ? null : (vpnNodes.find((n) => n.id === remotesNodeId) ?? null)),
     [remotesNodeId, vpnNodes],
   )
 
@@ -141,164 +148,153 @@ export default function ProxyHubView() {
 
   const proxiesLinkedToRemotes = useMemo(() => {
     if (remotesNodeId == null) return []
-    return proxyNodes.filter((p) =>
-      proxyLinkedToVpnNode(p.linked_vpn_node_id, remotesNodeId, syncGroups),
-    )
+    return proxyNodes.filter((p) => proxyLinkedToVpnNode(p.linked_vpn_node_id, remotesNodeId, syncGroups))
   }, [proxyNodes, remotesNodeId, syncGroups])
 
   return (
     <div className="space-y-6">
+      <ConfirmDialogHost dialogProps={dialogProps} />
       <HaReplicaBanner />
 
-      <PageSectionHeader
-        icon={Network}
-        title="Прокси"
-        docsHref={DOCS.proxyNodes}
-        docsLabel="Инструкция"
-        description={
-          <>
-            Сводка по прокси-узлам и адресам OpenVPN. Адреса remote хранятся на VPN-узле — выберите
-            узел ниже (у одной HA можно указать прокси, у другой — только зарубежные). Панель не ставит
-            и не запускает{' '}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">proxy.sh</code>.
-          </>
-        }
-        actions={
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="secondary" size="sm" onClick={() => void load()} disabled={refreshing}>
-              <RefreshCw className="mr-1.5 h-4 w-4" />
-              Обновить
-            </Button>
-            <Button type="button" variant="outline" size="sm" asChild>
-              <a href={AZ_PROXY_SH_DOCS_URL} target="_blank" rel="noopener noreferrer">
-                AntiZapret proxy.sh
-                <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
-              </a>
-            </Button>
-          </div>
-        }
-      />
-
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold tracking-tight">Прокси-узлы</h3>
-          {bootstrapped && !loadError && (
-            <Badge variant="secondary">{proxyNodes.length}</Badge>
-          )}
-        </div>
-
-        {!bootstrapped ? (
-          <Spinner label="Загрузка прокси-узлов..." className="py-8" />
-        ) : loadError ? (
-          <div className="space-y-3">
-            <SettingsAlert variant="danger" title="Ошибка загрузки">
-              {loadError}
-            </SettingsAlert>
-            <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
-              <RefreshCw className="mr-1.5 h-4 w-4" />
-              Повторить
-            </Button>
-          </div>
-        ) : proxyNodes.length === 0 ? (
-          <EmptyState
+      {!embedded && (
+        <>
+          <PageSectionHeader
             icon={Network}
-            title="Нет прокси-узлов"
-            description="Добавьте узел типа «Прокси» на странице Узлы (модуль Прокси-узлы должен быть включён)."
-            action={
-              <Button asChild>
-                <Link to="/nodes">Добавить на Узлах</Link>
-              </Button>
+            title="Прокси"
+            docsHref={DOCS.proxyNodes}
+            docsLabel="Инструкция"
+            description={
+              <>
+                Сводка по прокси-узлам и адресам OpenVPN. Адреса remote хранятся на VPN-узле — выберите узел ниже (у
+                одной HA можно указать прокси, у другой — только зарубежные). Панель не ставит и не запускает{' '}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">proxy.sh</code>.
+              </>
+            }
+            actions={
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant="secondary" size="sm" onClick={() => void load()} disabled={refreshing}>
+                  <RefreshCw className="mr-1.5 h-4 w-4" />
+                  Обновить
+                </Button>
+                <Button type="button" variant="outline" size="sm" asChild>
+                  <a href={AZ_PROXY_SH_DOCS_URL} target="_blank" rel="noopener noreferrer">
+                    AntiZapret proxy.sh
+                    <ExternalLink className="ml-1.5 h-3.5 w-3.5" />
+                  </a>
+                </Button>
+              </div>
             }
           />
-        ) : (
-          <div className="space-y-4">
-            {proxyNodes.map((node) => (
-              <Card key={node.id}>
-                <CardHeader className="pb-3">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <CardTitle className="text-base">{node.name}</CardTitle>
-                        <Badge variant="outline" className="text-[10px]">
-                          Прокси
-                        </Badge>
-                        <ProxyLinkBadge
-                          linkedVpnNodeId={node.linked_vpn_node_id}
-                          nodes={nodes}
-                          syncGroups={syncGroups}
-                          showUnlinked
-                        />
-                        <NodeStatusBadge status={node.status} />
+
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold tracking-tight">Прокси-узлы</h3>
+              {bootstrapped && !loadError && <Badge variant="secondary">{proxyNodes.length}</Badge>}
+            </div>
+
+            {!bootstrapped ? (
+              <Spinner label="Загрузка прокси-узлов..." className="py-8" />
+            ) : loadError ? (
+              <div className="space-y-3">
+                <SettingsAlert variant="danger" title="Ошибка загрузки">
+                  {loadError}
+                </SettingsAlert>
+                <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
+                  <RefreshCw className="mr-1.5 h-4 w-4" />
+                  Повторить
+                </Button>
+              </div>
+            ) : proxyNodes.length === 0 ? (
+              <EmptyState
+                icon={Network}
+                title="Нет прокси-узлов"
+                description="Для добавления прокси включите модуль «Узлы»."
+              />
+            ) : (
+              <div className="space-y-4">
+                {proxyNodes.map((node) => (
+                  <Card key={node.id}>
+                    <CardHeader className="pb-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <CardTitle className="text-base">{node.name}</CardTitle>
+                            <Badge variant="outline" className="text-[10px]">
+                              Прокси
+                            </Badge>
+                            <ProxyLinkBadge
+                              linkedVpnNodeId={node.linked_vpn_node_id}
+                              nodes={nodes}
+                              syncGroups={syncGroups}
+                              showUnlinked
+                            />
+                            <NodeStatusBadge status={node.status} />
+                          </div>
+                          <CardDescription className="font-mono text-xs">
+                            {node.host}:{node.port}
+                          </CardDescription>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {node.linked_vpn_node_id != null &&
+                            vpnNodes.some((v) => v.id === node.linked_vpn_node_id) && (
+                              <Button
+                                type="button"
+                                variant={
+                                  node.linked_vpn_node_id != null &&
+                                  proxyLinkedToVpnNode(node.linked_vpn_node_id, remotesNodeId, syncGroups)
+                                    ? 'secondary'
+                                    : 'outline'
+                                }
+                                size="sm"
+                                onClick={() => pickRemotesNode(node.linked_vpn_node_id!)}
+                              >
+                                <Cable className="mr-1.5 h-3.5 w-3.5" />
+                                Адреса VPN
+                              </Button>
+                            )}
+                        </div>
                       </div>
-                      <CardDescription className="font-mono text-xs">
-                        {node.host}:{node.port}
-                      </CardDescription>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {node.linked_vpn_node_id != null &&
-                        vpnNodes.some((v) => v.id === node.linked_vpn_node_id) && (
-                          <Button
-                            type="button"
-                            variant={
-                              node.linked_vpn_node_id != null &&
-                              proxyLinkedToVpnNode(
-                                node.linked_vpn_node_id,
-                                remotesNodeId,
-                                syncGroups,
-                              )
-                                ? 'secondary'
-                                : 'outline'
-                            }
-                            size="sm"
-                            onClick={() => pickRemotesNode(node.linked_vpn_node_id!)}
-                          >
-                            <Cable className="mr-1.5 h-3.5 w-3.5" />
-                            Адреса VPN
-                          </Button>
-                        )}
-                      <Button type="button" variant="ghost" size="sm" asChild>
-                        <Link to="/nodes">Открыть на Узлах</Link>
-                      </Button>
-                    </div>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <ProxyNodePanel
-                    node={node}
-                    nodes={nodes}
-                    syncGroups={syncGroups}
-                    onUpdated={handlePanelUpdated}
-                  />
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        )}
-      </section>
+                    </CardHeader>
+                    <CardContent>
+                      <ProxyNodePanel
+                        node={node}
+                        nodes={nodes}
+                        syncGroups={syncGroups}
+                        onUpdated={handlePanelUpdated}
+                      />
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </section>
+        </>
+      )}
 
-      <section className="space-y-3">
-        <div className="space-y-1">
-          <h3 className="text-sm font-semibold tracking-tight">Адреса подключения (VPN)</h3>
-          <p className="text-xs text-muted-foreground">
-            Список адресов OpenVPN хранится отдельно на каждом VPN-узле. Он же есть на странице{' '}
-            <Link
-              to="/protocols/openvpn"
-              className="font-medium text-primary underline-offset-4 hover:underline"
-            >
-              Протоколы → OpenVPN
-            </Link>
-            .
-          </p>
+      <section className={embedded ? 'fl-box space-y-3' : 'space-y-3 rounded-xl border bg-card p-4'}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold">Адреса подключения</h2>
+          <a className="text-sm text-primary" href={AZ_PROXY_SH_DOCS_URL} target="_blank" rel="noopener noreferrer">
+            Инструкция proxy.sh ↗
+          </a>
         </div>
-
+        <p className="text-sm text-muted-foreground">
+          Адреса OpenVPN хранятся отдельно на каждом VPN-узле. Сохранение списка не меняет назначение прокси.
+        </p>
+        {focusedProxy && (!target || target.id !== remotesNodeId) && (
+          <SettingsAlert variant="warning" title="Проверьте назначение прокси">
+            {focusedProxy.name} → {focusedProxy.destination_ip || 'адрес не задан'}.{' '}
+            {target ? 'Выбран другой VPN-узел.' : 'Не удалось однозначно определить VPN-узел по IP-адресу.'}
+          </SettingsAlert>
+        )}
         {vpnNodes.length === 0 ? (
           <SettingsAlert variant="warning" title="Нет VPN-узлов">
             Добавьте VPN-узел на странице Узлы — без него список remote задать нельзя.
           </SettingsAlert>
         ) : (
           <div className="space-y-3">
-            <div className="grid max-w-lg gap-1.5">
-              <Label htmlFor="proxy-remotes-vpn">VPN-узел для списка remote</Label>
+            <div className="grid min-w-0 max-w-lg grid-cols-1 gap-1.5">
+              <Label htmlFor="proxy-remotes-vpn">VPN-узел</Label>
               <Select
                 value={remotesNodeId != null ? String(remotesNodeId) : undefined}
                 onValueChange={(value) => pickRemotesNode(Number(value))}
@@ -316,24 +312,26 @@ export default function ProxyHubView() {
               </Select>
               {remotesNodeLabel && (
                 <p className="text-xs text-muted-foreground">
-                  Редактируется:{' '}
-                  <span className="font-medium text-foreground">{remotesNodeLabel}</span>
+                  Редактируется: <span className="font-medium text-foreground">{remotesNodeLabel}</span>
                   {proxiesLinkedToRemotes.length > 0
                     ? ` · прокси: ${proxiesLinkedToRemotes.map((p) => p.name).join(', ')}`
                     : ' · прокси не привязан (можно оставить только зарубежные адреса)'}
                 </p>
               )}
             </div>
+            {remotesNode &&
+              findNodeHaMembership(remotesNode.id, syncGroups) &&
+              syncGroups.some((g) => g.replica_node_ids.includes(remotesNode.id)) && (
+                <SettingsAlert variant="info">
+                  Это резервный узел. Измените адреса на основном узле HA-группы.
+                </SettingsAlert>
+              )}
             <RemoteHostsCard
               key={remotesNodeId ?? 'none'}
               nodeId={remotesNodeId}
-              variant="card"
+              variant="embedded"
+              onDirtyChange={setDirty}
               missingNodeMessage="Выберите VPN-узел в списке выше."
-              cardDescription={
-                remotesNodeLabel
-                  ? `Список remote OpenVPN для «${remotesNode?.name ?? ''}». Первый адрес — слот входа (RU-прокси, если нужен). Нельзя совпадать с доменом панели.`
-                  : undefined
-              }
             />
           </div>
         )}

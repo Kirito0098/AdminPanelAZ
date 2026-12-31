@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
       this.name = 'ApiError'
     }
   },
+  getActiveWebSessions: vi.fn(async () => []),
   updateUser: vi.fn(),
   getSelfServiceLimits: vi.fn(async () => ({ require_password_change: false })),
   updateSelfServiceLimits: vi.fn(),
@@ -76,6 +77,7 @@ describe('UsersTab: активность своей учётной записи'
     const dialog = await screen.findByRole('dialog')
     const toggle = await within(dialog).findByLabelText('Активность')
     expect((toggle as HTMLButtonElement).disabled).toBe(true)
+    expect((dialog.querySelector('#editPanelLogin') as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('у чужой записи тумблер «Активность» доступен', async () => {
@@ -86,5 +88,6 @@ describe('UsersTab: активность своей учётной записи'
     const dialog = await screen.findByRole('dialog')
     const toggle = await within(dialog).findByLabelText('Активность')
     expect((toggle as HTMLButtonElement).disabled).toBe(false)
+    expect((dialog.querySelector('#editPanelLogin') as HTMLButtonElement).disabled).toBe(false)
   })
 })

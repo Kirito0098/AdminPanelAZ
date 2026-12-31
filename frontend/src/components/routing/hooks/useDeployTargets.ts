@@ -30,17 +30,12 @@ export function useDeployTargets({
   const lastActiveNodeIdRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
-    if (activeNodeId == null) return
-    if (lastActiveNodeIdRef.current === activeNodeId) {
-      if (deployTargetNodeIds.length === 0) {
-        setDeployTargetNodeIds([activeNodeId])
-      }
-      return
-    }
+    if (lastActiveNodeIdRef.current === activeNodeId) return
     lastActiveNodeIdRef.current = activeNodeId
-    setDeployTargetNodeIds([activeNodeId])
+    setDeployAllOnline(false)
+    setDeployTargetNodeIds(activeNodeId == null ? [] : [activeNodeId])
     setDeployPreview(null)
-  }, [activeNodeId, deployTargetNodeIds.length])
+  }, [activeNodeId])
 
   // A deploy preview describes exactly the targets it was built for: a changed selection
   // or node, or a finished pipeline task that may have changed artifacts, invalidates it.

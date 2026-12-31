@@ -5,16 +5,9 @@ import RowToggle from '@/components/shared/RowToggle'
 import ShareBar from '@/components/shared/ShareBar'
 import { Badge } from '@/components/ui/badge'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { formatDateTime } from '@/lib/datetime'
-import { formatBytes } from '@/lib/trafficFormat'
+import { formatBytes, protocolLabel } from '@/lib/trafficFormat'
 import { TRAFFIC_DOWN, TRAFFIC_UP } from '@/lib/uiLabels'
 import type { TrafficUserGroup } from '@/lib/userGrouping'
 import { cn } from '@/lib/utils'
@@ -22,7 +15,7 @@ import type { TrafficClientRow } from '@/types'
 
 type TrafficUsersViewProps = {
   groups: TrafficUserGroup[]
-  /** Весь трафик узла — 100 % для доли. */
+  /** Весь трафик выборки — 100 % для доли. */
   totalBytes: number
   periodLabel?: string
   selectedClient: string
@@ -59,8 +52,9 @@ function UserSummary({ group, open }: { group: TrafficUserGroup; open: boolean }
       </div>
       <div className="flex shrink-0 items-center gap-4 pl-11 sm:pl-0">
         <div className="text-right">
-          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Всего</p>
-          <p className="mono text-sm font-medium tabular-nums">{formatBytes(group.totalBytes)}</p>
+          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">За период</p>
+          <p className="mono text-sm font-medium tabular-nums">{formatBytes(group.trafficPeriod)}</p>
+          <small className="flow-proto">Всего {formatBytes(group.totalBytes)}</small>
         </div>
         <ChevronDown
           size={18}
@@ -91,9 +85,7 @@ export default function TrafficUsersView({
   const selectedGroupKey = useMemo(
     () =>
       groups.find((group) =>
-        group.rows.some(
-          (row) => row.common_name === selectedClient && row.protocol_type === selectedProtocol,
-        ),
+        group.rows.some((row) => row.common_name === selectedClient && row.protocol_type === selectedProtocol),
       )?.key ?? null,
     [groups, selectedClient, selectedProtocol],
   )
@@ -129,10 +121,7 @@ export default function TrafficUsersView({
         return (
           <div
             key={group.key}
-            className={cn(
-              'overflow-hidden rounded-lg border transition-colors',
-              open && 'border-primary/50',
-            )}
+            className={cn('overflow-hidden rounded-lg border transition-colors', open && 'border-primary/50')}
           >
             <button
               type="button"
@@ -171,9 +160,7 @@ export default function TrafficUsersView({
                           </p>
                         </div>
                       </button>
-                      {rowSelected && (
-                        <div className="border-t bg-card p-3">{renderDetails(row)}</div>
-                      )}
+                      {rowSelected && <div className="border-t bg-card p-3">{renderDetails(row)}</div>}
                     </div>
                   )
                 })}
@@ -187,20 +174,16 @@ export default function TrafficUsersView({
           <TableHeader>
             <TableRow>
               <TableHead className="w-8" />
-              <TableHead>Пользователь</TableHead>
-              <TableHead>Протоколы</TableHead>
+
+              <TableHead>Абонент</TableHead>
+              <TableHead>Протокол</TableHead>
+              <TableHead className="text-right">За период · {periodLabel}</TableHead>
               <TableHead className="text-right">{TRAFFIC_DOWN}</TableHead>
               <TableHead className="text-right">{TRAFFIC_UP}</TableHead>
-              <TableHead className="text-right">Всего</TableHead>
-              <TableHead className="min-w-[8rem]">Доля от всего</TableHead>
-              <TableHead className="text-right">
-                За период
-                <span className="block text-[10px] font-normal text-muted-foreground">
-                  {periodLabel ?? ''}
-                </span>
-              </TableHead>
-              <TableHead>Последний раз</TableHead>
+              <TableHead className="text-right">За всё время</TableHead>
+              <TableHead>Доля</TableHead>
               <TableHead>Статус</TableHead>
+              <TableHead>Активность</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -244,57 +227,38 @@ function UserGroupRows({
 }) {
   return (
     <>
-      <TableRow
-        className={cn('cursor-pointer hover:bg-muted/50', open && 'bg-primary/5')}
-        onClick={onToggleGroup}
-      >
+      <TableRow className={cn('cursor-pointer hover:bg-muted/50', open && 'bg-primary/5')} onClick={onToggleGroup}>
         <TableCell className="w-8 px-2">
-          <ChevronDown
-            size={16}
-            className={cn('text-muted-foreground transition-transform', open && 'rotate-180')}
-          />
+          <ChevronDown size={16} className={cn('text-muted-foreground transition-transform', open && 'rotate-180')} />
         </TableCell>
         <TableCell>
           <RowToggle open={open} onToggle={onToggleGroup}>
             <span className="font-medium">{group.username}</span>
-          </RowToggle>
-          <div className="text-[10px] text-muted-foreground">
-            {group.activeConfigsCount}/{group.configsCount} конфигов
+          </RowToggle>{' '}
+          <small title="Активные конфигурации" className="flow-count">
+            {group.activeConfigsCount}/{group.configsCount}
+          </small>
+        </TableCell>
+        <TableCell className="flow-network">
+          {group.protocols.map((p) => (
+            <span key={p}>{protocolLabel(p)}</span>
+          ))}
+        </TableCell>
+        <TableCell className="flow-period-value">{formatBytes(group.trafficPeriod)}</TableCell>
+        <TableCell className="flow-num">{formatBytes(group.rows.reduce((n, x) => n + x.period_sent, 0))}</TableCell>
+        <TableCell className="flow-num">{formatBytes(group.rows.reduce((n, x) => n + x.period_received, 0))}</TableCell>
+        <TableCell className="flow-num">{formatBytes(group.totalBytes)}</TableCell>
+        <TableCell className="flow-share">
+          <div title="Доля от общего трафика выборки">
+            <ShareBar value={group.totalBytes} max={totalBytes} />
           </div>
         </TableCell>
         <TableCell>
-          <div className="flex flex-wrap gap-1">
-            {group.protocols.map((protocol) => (
-              <ProtocolBadge key={protocol} protocol={protocol} />
-            ))}
-          </div>
-        </TableCell>
-        <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-          {formatBytes(group.totalSent)}
-        </TableCell>
-        <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-          {formatBytes(group.totalReceived)}
-        </TableCell>
-        <TableCell className="whitespace-nowrap text-right font-mono text-xs font-medium">
-          {formatBytes(group.totalBytes)}
-        </TableCell>
-        <TableCell>
-          <ShareBar value={group.totalBytes} max={totalBytes} />
-        </TableCell>
-        <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-          {formatBytes(group.trafficPeriod)}
-        </TableCell>
-        <TableCell className="text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1">
-            <Clock size={12} className="shrink-0" />
-            {formatDateTime(group.lastSeenAt)}
+          <span className="flow-status" data-live={group.isActive}>
+            {group.isActive ? 'Онлайн' : 'Офлайн'}
           </span>
         </TableCell>
-        <TableCell>
-          <Badge variant={group.isActive ? 'success' : 'secondary'} className="text-[10px]">
-            {group.isActive ? 'Онлайн' : 'Офлайн'}
-          </Badge>
-        </TableCell>
+        <TableCell className="flow-time">{formatDateTime(group.lastSeenAt)}</TableCell>
       </TableRow>
       {open &&
         group.rows.map((row) => {
@@ -308,10 +272,7 @@ function UserGroupRows({
                 <TableCell className="w-8 px-2">
                   <ChevronDown
                     size={14}
-                    className={cn(
-                      'text-muted-foreground transition-transform',
-                      rowSelected && 'rotate-180',
-                    )}
+                    className={cn('text-muted-foreground transition-transform', rowSelected && 'rotate-180')}
                   />
                 </TableCell>
                 <TableCell className="pl-6 text-sm">
@@ -319,35 +280,24 @@ function UserGroupRows({
                     {row.common_name}
                   </RowToggle>
                 </TableCell>
+                <TableCell className="flow-network">
+                  <span>{protocolLabel(row.protocol_type)}</span>
+                </TableCell>
+                <TableCell className="flow-period-value">{formatBytes(row.traffic_period)}</TableCell>
+                <TableCell className="flow-num">{formatBytes(row.period_sent)}</TableCell>
+                <TableCell className="flow-num">{formatBytes(row.period_received)}</TableCell>
+                <TableCell className="flow-num">{formatBytes(row.total_bytes)}</TableCell>
+                <TableCell className="flow-share">
+                  <div title="Доля от общего трафика выборки">
+                    <ShareBar value={row.total_bytes} max={totalBytes} />
+                  </div>
+                </TableCell>
                 <TableCell>
-                  <ProtocolBadge protocol={row.protocol_type} />
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-                  {formatBytes(row.total_sent)}
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-                  {formatBytes(row.total_received)}
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-right font-mono text-xs font-medium">
-                  {formatBytes(row.total_bytes)}
-                </TableCell>
-                <TableCell>
-                  <ShareBar value={row.total_bytes} max={totalBytes} />
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-                  {formatBytes(row.traffic_period)}
-                </TableCell>
-                <TableCell className="text-xs text-muted-foreground">
-                  <span className="inline-flex items-center gap-1">
-                    <Clock size={12} className="shrink-0" />
-                    {formatDateTime(row.last_seen_at)}
+                  <span className="flow-status" data-live={row.is_active}>
+                    {row.is_active ? 'Онлайн' : 'Офлайн'}
                   </span>
                 </TableCell>
-                <TableCell>
-                  <Badge variant={row.is_active ? 'success' : 'secondary'} className="text-[10px]">
-                    {row.is_active ? 'Онлайн' : 'Офлайн'}
-                  </Badge>
-                </TableCell>
+                <TableCell className="flow-time">{formatDateTime(row.last_seen_at)}</TableCell>
               </TableRow>
               {rowSelected && (
                 <TableRow className="bg-muted/20 hover:bg-muted/20">
@@ -362,4 +312,3 @@ function UserGroupRows({
     </>
   )
 }
-

@@ -1,15 +1,16 @@
+import './RelayOperations.css'
+import { getNodeHaRole } from '@/lib/nodeHa'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useCallback, useEffect, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   AlertTriangle,
   Copy,
   FolderOpen,
-  HardDrive,
   MapPin,
   RefreshCw,
   RotateCcw,
   Save,
-  Server,
   ServerCrash,
   Sparkles,
   Timer,
@@ -22,21 +23,18 @@ import {
   getNodes,
   getPendingServerReboots,
   getRetentionSettings,
+  purgeChatAttachments,
   recreateProfiles,
   restartService,
   runDoall,
   scheduleServerReboot,
   updateRetentionSettings,
 } from '@/api/client'
-import { purgeChatAttachments } from '@/api/maintenance'
+
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import LoadError from '@/components/shared/LoadError'
 import { getVpnServiceLabel } from '@/components/settings/settingsLabels'
-import {
-  SettingsCollapsible,
-  SettingsDangerZone,
-  SettingsStatCard,
-} from '@/components/settings/SettingsChrome'
+import { SettingsDangerZone } from '@/components/settings/SettingsChrome'
 import {
   SettingsCard as Card,
   SettingsCardContent as CardContent,
@@ -129,8 +127,7 @@ function ActionRow({
   variant?: 'default' | 'outline'
   onRun: () => void
 }) {
-  const impactVariant =
-    impact === 'high' ? 'destructive' : impact === 'medium' ? 'secondary' : 'outline'
+  const impactVariant = impact === 'high' ? 'destructive' : impact === 'medium' ? 'secondary' : 'outline'
 
   return (
     <div className="flex flex-col gap-3 rounded-lg border bg-card/50 p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -167,12 +164,23 @@ const RETENTION_FIELDS = [
   { key: 'traffic_sample_retention_days', label: 'Трафик' },
   { key: 'traffic_session_retention_days', label: 'Сессии' },
   { key: 'action_log_retention_days', label: 'Журнал' },
-  { key: 'resource_metrics_retention_days', label: 'Метрики' },
+  { key: 'resource_metrics_retention_days', label: 'Метрики узлов' },
+  { key: 'panel_resource_metrics_retention_days', label: 'Метрики панели' },
 ] as const
 
 export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
+  const [query] = useSearchParams()
+  const route = query.get('part')
+  const part = route === 'storage' || route === 'services' || route === 'reboot' ? route : 'vpn'
+  return <MaintenancePart key={part} part={part} settings={settings} />
+}
+function MaintenancePart({
+  settings,
+  part,
+}: MaintenanceTabProps & { part: 'storage' | 'services' | 'reboot' | 'vpn' }) {
+  const isReboot = part === 'reboot'
   const { success, error: notifyError } = useNotifications()
-  const { activeNode } = useNode()
+  const { activeNode, syncGroups = [] } = useNode()
   const haReplicaReadonly = useHaReplicaReadonly()
   const { confirm, dialogProps } = useConfirmDialog()
   const { withInline, trackBackgroundTask } = useProgress()
@@ -193,7 +201,6 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   const [retentionSaving, setRetentionSaving] = useState(false)
   const [geoIpStatus, setGeoIpStatus] = useState<GeoIpStatus | null>(null)
   const [geoIpLoading, setGeoIpLoading] = useState(false)
-  const [maintenanceOpen, setMaintenanceOpen] = useState(false)
 
   const loadGeoIpStatus = useCallback(async () => {
     setGeoIpLoading(true)
@@ -217,9 +224,10 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   }, [])
 
   useEffect(() => {
+    if (part !== 'storage') return
     loadRetention()
     void loadGeoIpStatus()
-  }, [loadRetention, loadGeoIpStatus])
+  }, [part, loadRetention, loadGeoIpStatus])
 
   const loadNodes = useCallback(() => {
     setNodesError(false)
@@ -234,8 +242,8 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   }, [])
 
   useEffect(() => {
-    loadNodes()
-  }, [loadNodes])
+    if (isReboot) loadNodes()
+  }, [isReboot, loadNodes])
 
   useEffect(() => {
     if (rebootNodeId != null || !activeNode) return
@@ -256,11 +264,11 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   }, [])
 
   useEffect(() => {
-    pollPendingReboot()
-  }, [pollPendingReboot])
+    if (isReboot) pollPendingReboot()
+  }, [isReboot, pollPendingReboot])
 
   useIntervalWhenVisible(pollPendingReboot, pendingReboots.length > 0 ? 3000 : 15000, {
-    enabled: true,
+    enabled: isReboot,
     onBecomeVisible: pollPendingReboot,
   })
 
@@ -281,7 +289,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     confirm({
       title: 'Удалить фото из переписок?',
       description:
-        'Ссылки на картинки исчезнут из «Сообщений», кэш превью в памяти очистится. Сами фото остаются в Telegram — на сервере панели они не хранятся.',
+        'Ссылки на картинки исчезнут из «Обращений», кэш превью в памяти очистится. Сами фото остаются в Telegram — на сервере панели они не хранятся.',
       confirmLabel: 'Удалить фото',
       destructive: true,
       onConfirm: async () => {
@@ -299,21 +307,20 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
   }
 
   const handleScheduleReboot = () => {
-    if (rebootNodeId == null || pendingNodeIds.has(rebootNodeId)) return
+    if (!selectedRebootNode || rebootNodeId == null || pendingNodeIds.has(rebootNodeId)) return
     const nodeName = selectedRebootNode?.name ?? String(rebootNodeId)
     confirm({
       title: 'Перезагрузить ОС сервера?',
       description: (
         <>
-          Будет выполнена перезагрузка <strong>операционной системы</strong> узла «{nodeName}». Это не
-          перезапуск панели и не перезапуск VPN-службы.
+          Будет выполнена перезагрузка <strong>операционной системы</strong> узла «{nodeName}». Это не перезапуск панели
+          и не перезапуск VPN-службы.
         </>
       ),
       alert: {
         variant: 'danger',
         title: 'Полная перезагрузка сервера',
-        children:
-          'Узел станет недоступен на несколько минут. Все VPN-клиенты на этом сервере будут отключены.',
+        children: 'Узел станет недоступен на несколько минут. Все VPN-клиенты на этом сервере будут отключены.',
       },
       confirmPhrase: 'REBOOT',
       confirmLabel: 'Перезагрузить ОС',
@@ -322,10 +329,7 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
         setRebootScheduling(true)
         try {
           const resp = await scheduleServerReboot(rebootNodeId, 'REBOOT')
-          setPendingReboots((prev) => [
-            ...prev.filter((item) => item.reboot_id !== resp.reboot_id),
-            resp,
-          ])
+          setPendingReboots((prev) => [...prev.filter((item) => item.reboot_id !== resp.reboot_id), resp])
           success(resp.message || 'Перезагрузка ОС запланирована')
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Не удалось запланировать перезагрузку')
@@ -383,7 +387,8 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     }
     confirm({
       title: 'Хранить данные меньше?',
-      description: 'При ближайшей очистке панель удалит более старые записи. Вернуть их можно только из резервной копии.',
+      description:
+        'При ближайшей очистке панель удалит более старые записи. Вернуть их можно только из резервной копии.',
       alert: {
         variant: 'warning',
         title: 'Будут удалены',
@@ -462,13 +467,11 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
       alert: {
         variant: 'danger',
         title: 'Клиенты будут отключены',
-        children:
-          'Все клиенты выбранной службы потеряют соединение на несколько секунд и подключатся заново.',
+        children: 'Все клиенты выбранной службы потеряют соединение на несколько секунд и подключатся заново.',
       },
       confirmLabel: 'Перезапустить',
       destructive: true,
-      onConfirm: () =>
-        run('restart', `Перезапуск ${getVpnServiceLabel(service)}...`, () => restartService(service)),
+      onConfirm: () => run('restart', `Перезапуск ${getVpnServiceLabel(service)}...`, () => restartService(service)),
     })
   }
 
@@ -493,385 +496,114 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
     : undefined
 
   return (
-    <div className="space-y-4">
+    <div className="ro-ops space-y-4">
       <ConfirmDialogHost dialogProps={dialogProps} />
       <InlineProgressBar active={retentionSaving} label="Сохранение настроек очистки..." />
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <SettingsStatCard
-          label="VPN-узлы"
-          value={nodesError ? '—' : nodes.length}
-          hint="доступны для перезагрузки ОС"
-          icon={Server}
-        />
-        <SettingsStatCard
-          label="Страна по IP"
-          value={geoIpStatus ? (geoLoaded ? 'Локально' : 'Онлайн') : '…'}
-          hint={
-            geoIpStatus
-              ? geoLoaded
-                ? 'база GeoLite2 на сервере'
-                : 'внешний сервис геолокации'
-              : 'состояние не загружено'
-          }
-          icon={MapPin}
-        />
-        <SettingsStatCard
-          label="Автоочистка"
-          value={retention ? (retention.enabled ? 'Вкл' : 'Выкл') : '…'}
-          hint={
-            retention?.enabled
-              ? `проверка каждые ${retention.interval_hours} ч`
-              : 'по расписанию не выполняется'
-          }
-          icon={Timer}
-        />
-      </div>
-
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <Sparkles size={16} aria-hidden />
-            </span>
-            Операции с VPN
-          </CardTitle>
-          <CardDescription>
-            Запускайте в период низкой нагрузки — клиенты могут кратковременно отключиться
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-2">
-          {haReplicaReadonly && (
-            <p className="text-sm text-muted-foreground">
-              Активный узел — реплика. Эти действия запускают на основном узле, реплика получит изменения сама.
-            </p>
-          )}
-          <ActionRow
-            icon={Sparkles}
-            title="Полное обновление"
-            description="doall.sh — маршрутизация, списки и профили за один раз"
-            impact="medium"
-            impactLabel="Прерывание VPN"
-            actionLabel="Запустить обновление"
-            busyLabel="Запуск..."
-            busy={busy === 'doall'}
-            disabled={haReplicaReadonly}
-            variant="default"
-            onRun={() =>
-              confirm({
-                title: 'Запустить полное обновление?',
-                description: activeNodeLine,
-                alert: { variant: 'warning', children: 'Списки и маршруты пересоберутся, службы AntiZapret перезапустятся: клиенты могут кратковременно отключиться.' },
-                confirmLabel: 'Запустить обновление',
-                onConfirm: async () => {
-                  setBusy('doall')
-                  try {
-                    const resp = await runDoall()
-                    trackBackgroundTask(resp.task_id, {
-                      onComplete: () => success(resp.message || 'Обновление VPN завершено'),
-                      onError: (task, message) => notifyError(task?.error || task?.message || message),
-                    })
-                  } catch (err) {
-                    notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить обновление')
-                  } finally {
-                    setBusy(null)
-                  }
-                },
-              })
-            }
-          />
-          <ActionRow
-            icon={RotateCcw}
-            title="Профили клиентов"
-            description="Пересоздать .ovpn / WireGuard без полного doall — быстрее и не трогает маршрутизацию"
-            impact="medium"
-            impactLabel="Переподключение"
-            actionLabel="Пересоздать профили"
-            busyLabel="Выполняется..."
-            busy={busy === 'recreate'}
-            disabled={haReplicaReadonly}
-            onRun={() =>
-              confirm({
-                title: 'Пересоздать профили клиентов?',
-                description: activeNodeLine,
-                alert: { variant: 'warning', children: 'Все файлы .ovpn и WireGuard на узле будут созданы заново по текущим настройкам. Клиенты могут переподключиться.' },
-                confirmLabel: 'Пересоздать профили',
-                onConfirm: async () => {
-                  setBusy('recreate')
-                  try {
-                    const resp = await recreateProfiles()
-                    trackBackgroundTask(resp.task_id, {
-                      onComplete: () => success(resp.message || 'Профили пересозданы'),
-                      onError: (task, message) => notifyError(task?.error || task?.message || message),
-                    })
-                  } catch (err) {
-                    notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить пересоздание')
-                  } finally {
-                    setBusy(null)
-                  }
-                },
-              })
-            }
-          />
-        </CardContent>
-      </Card>
-
-      <SettingsCollapsible
-        open={maintenanceOpen}
-        onOpenChange={setMaintenanceOpen}
-        icon={<HardDrive size={16} />}
-        title="Хранение и страны по IP"
-        description="Автоочистка журналов, метрик и трафика; страна и провайдер у подключений"
-      >
-        {retentionError && (
-          <LoadError
-            title="Не удалось загрузить настройки очистки"
-            message="Панель не ответила. Сроки хранения на сервере не изменились."
-            onRetry={loadRetention}
-          />
-        )}
-        {retention && (
-          <div className="space-y-3 rounded-lg border bg-card/50 p-3">
-            <ToggleRow
-              id="retention-enabled"
-              label="Автоочистка по расписанию"
-              description="Удаление устаревших данных без ручного вмешательства"
-              checked={retention.enabled}
-              onCheckedChange={(checked) => void toggleRetention(checked)}
-            />
-
-            <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border bg-muted/20 p-3">
-              <div className="min-w-0">
-                <p className="text-sm font-medium">Фото в переписках и чеках</p>
-                <p className="text-xs text-muted-foreground">
-                  На сервере хранятся только идентификаторы Telegram — картинки скачиваются на
-                  просмотр и живут в памяти меньше минуты. Кнопка убирает ссылки из переписок
-                  сразу, не дожидаясь автоочистки.
+      {part === 'vpn' && (
+        <>
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                  <Sparkles size={16} aria-hidden />
+                </span>
+                Операции с VPN
+              </CardTitle>
+              <CardDescription>
+                {activeNodeLine} · Клиенты могут кратковременно отключиться.{' '}
+                <Link className="text-primary" to="/settings/backup?part=nodeBackup">
+                  Сделать резервную копию →
+                </Link>
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {haReplicaReadonly && (
+                <p className="text-sm text-muted-foreground">
+                  Активный узел — реплика. Эти действия запускают на основном узле, реплика получит изменения сама.
                 </p>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handlePurgeChatPhotos}
-                disabled={purgingPhotos}
-              >
-                {purgingPhotos ? 'Очистка…' : 'Очистить фото'}
-              </Button>
-            </div>
-
-            {retention.enabled && (
-              <>
-                <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
-                  <div className="space-y-2">
-                    <Label className="text-xs text-muted-foreground">Профиль хранения</Label>
-                    <div className="flex flex-wrap gap-2">
-                      {RETENTION_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          aria-pressed={activePresetId === preset.id}
-                          onClick={() => applyRetentionPreset(preset)}
-                          className={cn(
-                            'rounded-lg border px-3 py-1.5 text-sm font-medium transition-all',
-                            activePresetId === preset.id
-                              ? 'border-primary/40 bg-primary/5 text-primary ring-1 ring-primary/20'
-                              : 'hover:border-muted-foreground/30 hover:bg-muted/50',
-                          )}
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <Label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <Timer size={12} />
-                      Интервал проверки
-                    </Label>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {INTERVAL_PRESETS.map((h) => (
-                        <button
-                          key={h}
-                          type="button"
-                          aria-pressed={retention.interval_hours === h}
-                          onClick={() => setRetention({ ...retention, interval_hours: h })}
-                          className={cn(
-                            'rounded-lg border px-3 py-1.5 text-sm transition-colors',
-                            retention.interval_hours === h
-                              ? 'border-primary/40 bg-primary/5 text-primary ring-1 ring-primary/20'
-                              : 'hover:bg-muted/50',
-                          )}
-                        >
-                          {h} ч
-                        </button>
-                      ))}
-                      <Input
-                        type="number"
-                        min={1}
-                        max={168}
-                        className="h-9 w-20"
-                        value={retention.interval_hours}
-                        onChange={(e) =>
-                          setRetention({ ...retention, interval_hours: Number(e.target.value) })
-                        }
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="retention-traffic" className="text-xs">
-                        Трафик, дн.
-                      </Label>
-                      <Input
-                        id="retention-traffic"
-                        type="number"
-                        min={1}
-                        value={retention.traffic_sample_retention_days}
-                        onChange={(e) =>
-                          setRetention({
-                            ...retention,
-                            traffic_sample_retention_days: Number(e.target.value),
-                          })
-                        }
-                      />
-                      <p className="text-xs leading-relaxed text-muted-foreground">
-                        Срок хранения сэмплов для «Мониторинг трафика». Графики и колонка «За период» не
-                        покажут данные старше этого окна.
-                      </p>
-                      <p className="text-xs leading-relaxed text-muted-foreground">
-                        Больше дней — больше места в БД (
-                        <code className="text-foreground">user_traffic_sample</code>, примерно 1 запись/мин
-                        на активного клиента/протокол).
-                      </p>
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="retention-sessions" className="text-xs">
-                        Сессии VPN, дн.
-                      </Label>
-                      <Input
-                        id="retention-sessions"
-                        type="number"
-                        min={1}
-                        value={retention.traffic_session_retention_days}
-                        onChange={(e) =>
-                          setRetention({
-                            ...retention,
-                            traffic_session_retention_days: Number(e.target.value),
-                          })
-                        }
-                      />
-                      <p className="text-xs leading-relaxed text-muted-foreground">
-                        Сколько хранить завершённые подключения в истории сессий клиента. Активные сессии не
-                        удаляются.
-                      </p>
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="retention-logs" className="text-xs">
-                        Журнал, дн.
-                      </Label>
-                      <Input
-                        id="retention-logs"
-                        type="number"
-                        min={1}
-                        value={retention.action_log_retention_days}
-                        onChange={(e) =>
-                          setRetention({ ...retention, action_log_retention_days: Number(e.target.value) })
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="retention-node-metrics" className="text-xs">
-                        Метрики, дн.
-                      </Label>
-                      <Input
-                        id="retention-node-metrics"
-                        type="number"
-                        min={1}
-                        value={retention.resource_metrics_retention_days}
-                        onChange={(e) =>
-                          setRetention({
-                            ...retention,
-                            resource_metrics_retention_days: Number(e.target.value),
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-end gap-3">
-                  {retentionDirty && (
-                    <span className="text-xs text-amber-700 dark:text-amber-400">Есть несохранённые изменения</span>
-                  )}
-                  <Button type="button" disabled={retentionSaving || !retentionDirty} onClick={() => requestSaveRetention(retention)}>
-                    <Save size={16} />
-                    {retentionSaving ? 'Сохранение...' : 'Сохранить сроки'}
-                  </Button>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        <div className="grid gap-3 md:grid-cols-2">
-          <div className="rounded-lg border bg-card/50 p-3">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <p className="flex items-center gap-1.5 text-sm font-medium">
-                <MapPin size={14} className="text-muted-foreground" />
-                Страна по IP
-              </p>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 shrink-0"
-                disabled={geoIpLoading}
-                aria-label="Обновить состояние базы стран"
-                onClick={() => void loadGeoIpStatus()}
-              >
-                <RefreshCw size={13} className={geoIpLoading ? 'animate-spin' : ''} />
-              </Button>
-            </div>
-            <div className="flex items-center gap-2">
-              <Badge variant={geoLoaded ? 'default' : 'secondary'}>
-                {geoIpStatus
-                  ? geoLoaded
-                    ? 'Локальная база'
-                    : 'Онлайн-сервис'
-                  : '…'}
-              </Badge>
-              <span className="text-xs text-muted-foreground">Карта на главной</span>
-            </div>
-
-            {geoIpStatus && !geoLoaded && (
-              <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                Для офлайн-режима: GeoLite2 в <code className="text-foreground">backend/data/geoip/</code>, затем перезапуск
-                панели.{' '}
-                <a
-                  href={DOCS.geoIp}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-primary underline-offset-4 hover:underline"
-                >
-                  Инструкция
-                </a>
-              </p>
-            )}
-
-            {geoIpStatus && geoLoaded && (
-              <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
-                <Badge variant={geoIpStatus.city_mmdb_exists ? 'outline' : 'secondary'}>City</Badge>
-                <Badge variant={geoIpStatus.asn_mmdb_exists ? 'outline' : 'secondary'}>ASN</Badge>
-              </div>
-            )}
-          </div>
-
+              )}
+              <ActionRow
+                icon={Sparkles}
+                title="Полное обновление"
+                description="doall.sh — маршрутизация, списки и профили за один раз"
+                impact="medium"
+                impactLabel="Прерывание VPN"
+                actionLabel="Запустить обновление"
+                busyLabel="Запуск..."
+                busy={busy === 'doall'}
+                disabled={haReplicaReadonly}
+                variant="default"
+                onRun={() =>
+                  confirm({
+                    title: 'Запустить полное обновление?',
+                    description: activeNodeLine,
+                    alert: {
+                      variant: 'warning',
+                      children:
+                        'Списки и маршруты пересоберутся, службы AntiZapret перезапустятся: клиенты могут кратковременно отключиться.',
+                    },
+                    confirmLabel: 'Запустить обновление',
+                    onConfirm: async () => {
+                      setBusy('doall')
+                      try {
+                        const resp = await runDoall()
+                        trackBackgroundTask(resp.task_id, {
+                          onComplete: () => success(resp.message || 'Обновление VPN завершено'),
+                          onError: (task, message) => notifyError(task?.error || task?.message || message),
+                        })
+                      } catch (err) {
+                        notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить обновление')
+                      } finally {
+                        setBusy(null)
+                      }
+                    },
+                  })
+                }
+              />
+              <ActionRow
+                icon={RotateCcw}
+                title="Профили клиентов"
+                description="Пересоздать .ovpn / WireGuard без полного doall — быстрее и не трогает маршрутизацию"
+                impact="medium"
+                impactLabel="Переподключение"
+                actionLabel="Пересоздать профили"
+                busyLabel="Выполняется..."
+                busy={busy === 'recreate'}
+                disabled={haReplicaReadonly}
+                onRun={() =>
+                  confirm({
+                    title: 'Пересоздать профили клиентов?',
+                    description: activeNodeLine,
+                    alert: {
+                      variant: 'warning',
+                      children:
+                        'Все файлы .ovpn и WireGuard на узле будут созданы заново по текущим настройкам. Клиенты могут переподключиться.',
+                    },
+                    confirmLabel: 'Пересоздать профили',
+                    onConfirm: async () => {
+                      setBusy('recreate')
+                      try {
+                        const resp = await recreateProfiles()
+                        trackBackgroundTask(resp.task_id, {
+                          onComplete: () => success(resp.message || 'Профили пересозданы'),
+                          onError: (task, message) => notifyError(task?.error || task?.message || message),
+                        })
+                      } catch (err) {
+                        notifyError(err instanceof ApiError ? err.message : 'Не удалось запустить пересоздание')
+                      } finally {
+                        setBusy(null)
+                      }
+                    },
+                  })
+                }
+              />
+            </CardContent>
+          </Card>
           {settings && (
             <div className="rounded-lg border bg-card/50 p-3">
               <p className="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                Папка на сервере
+                Папка AntiZapret на узле
               </p>
               <div className="flex items-center gap-2">
                 <FolderOpen size={14} className="shrink-0 text-muted-foreground" />
@@ -889,165 +621,436 @@ export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
               </div>
             </div>
           )}
-        </div>
-      </SettingsCollapsible>
+        </>
+      )}
+      {part === 'storage' && (
+        <div className="ro-storage">
+          <section className="space-y-3">
+            {!retention && !retentionError && <p role="status">Загрузка сроков хранения…</p>}
+            {retentionError && (
+              <LoadError
+                title="Не удалось загрузить настройки очистки"
+                message="Панель не ответила. Сроки хранения на сервере не изменились."
+                onRetry={loadRetention}
+              />
+            )}
+            {retention && (
+              <div className="space-y-3 rounded-lg border bg-card/50 p-3">
+                <ToggleRow
+                  id="retention-enabled"
+                  label="Автоочистка по расписанию"
+                  description="Удаление устаревших данных без ручного вмешательства"
+                  checked={retention.enabled}
+                  onCheckedChange={(checked) => void toggleRetention(checked)}
+                />
 
-      <Card className="border-destructive/30">
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
-              <ServerCrash size={16} aria-hidden />
-            </span>
-            Перезапуск службы
-          </CardTitle>
-          <CardDescription>Только если обычное обновление не помогло</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex items-start gap-2 rounded-lg border border-destructive/20 bg-destructive/5 p-3 text-xs text-muted-foreground">
-            <AlertTriangle size={14} className="mt-0.5 shrink-0 text-destructive" />
-            <span>Все клиенты выбранной службы будут отключены на несколько секунд.</span>
-          </div>
+                {retention.enabled && (
+                  <>
+                    <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
+                      <div className="space-y-2">
+                        <Label className="text-xs text-muted-foreground">Профиль хранения</Label>
+                        <div className="flex flex-wrap gap-2">
+                          {RETENTION_PRESETS.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              aria-pressed={activePresetId === preset.id}
+                              onClick={() => applyRetentionPreset(preset)}
+                              className={cn(
+                                'rounded-lg border px-3 py-1.5 text-sm font-medium transition-all',
+                                activePresetId === preset.id
+                                  ? 'border-primary/40 bg-primary/5 text-primary ring-1 ring-primary/20'
+                                  : 'hover:border-muted-foreground/30 hover:bg-muted/50',
+                              )}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
 
-          <fieldset
-            className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
-            aria-label="Служба для перезапуска"
-          >
-            <legend className="sr-only">Служба для перезапуска</legend>
-            {SERVICES.map((s) => (
-              <button
-                key={s}
-                type="button"
-                aria-pressed={service === s}
-                onClick={() => {
-                  setService(s)
-                }}
-                className={cn(
-                  'rounded-lg border px-3 py-2.5 text-left text-sm transition-all',
-                  service === s
-                    ? 'border-destructive/40 bg-destructive/[0.06] ring-1 ring-destructive/30'
-                    : 'hover:border-muted-foreground/30 hover:bg-muted/40',
+                      <div className="space-y-2">
+                        <Label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <Timer size={12} />
+                          Интервал проверки
+                        </Label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {INTERVAL_PRESETS.map((h) => (
+                            <button
+                              key={h}
+                              type="button"
+                              aria-pressed={retention.interval_hours === h}
+                              onClick={() => setRetention({ ...retention, interval_hours: h })}
+                              className={cn(
+                                'rounded-lg border px-3 py-1.5 text-sm transition-colors',
+                                retention.interval_hours === h
+                                  ? 'border-primary/40 bg-primary/5 text-primary ring-1 ring-primary/20'
+                                  : 'hover:bg-muted/50',
+                              )}
+                            >
+                              {h} ч
+                            </button>
+                          ))}
+                          <Input
+                            type="number"
+                            min={1}
+                            max={168}
+                            className="h-9 w-20"
+                            id="retention-hours"
+                            aria-label="Интервал проверки в часах"
+                            value={retention.interval_hours}
+                            onChange={(e) => setRetention({ ...retention, interval_hours: Number(e.target.value) })}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        <div className="space-y-1.5">
+                          <Label htmlFor="retention-traffic" className="text-xs">
+                            Трафик, дн.
+                          </Label>
+                          <Input
+                            id="retention-traffic"
+                            type="number"
+                            min={1}
+                            value={retention.traffic_sample_retention_days}
+                            onChange={(e) =>
+                              setRetention({
+                                ...retention,
+                                traffic_sample_retention_days: Number(e.target.value),
+                              })
+                            }
+                          />
+                          <p className="text-xs text-muted-foreground">История трафика в разделе «Наблюдение».</p>
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="retention-sessions" className="text-xs">
+                            Сессии VPN, дн.
+                          </Label>
+                          <Input
+                            id="retention-sessions"
+                            type="number"
+                            min={1}
+                            value={retention.traffic_session_retention_days}
+                            onChange={(e) =>
+                              setRetention({
+                                ...retention,
+                                traffic_session_retention_days: Number(e.target.value),
+                              })
+                            }
+                          />
+                          <p className="text-xs leading-relaxed text-muted-foreground">
+                            Сколько хранить завершённые подключения в истории сессий клиента. Активные сессии не
+                            удаляются.
+                          </p>
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="retention-logs" className="text-xs">
+                            Журнал, дн.
+                          </Label>
+                          <Input
+                            id="retention-logs"
+                            type="number"
+                            min={1}
+                            value={retention.action_log_retention_days}
+                            onChange={(e) =>
+                              setRetention({ ...retention, action_log_retention_days: Number(e.target.value) })
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="retention-node-metrics" className="text-xs">
+                            Метрики узлов, дн.
+                          </Label>
+                          <Input
+                            id="retention-node-metrics"
+                            type="number"
+                            min={1}
+                            value={retention.resource_metrics_retention_days}
+                            onChange={(e) =>
+                              setRetention({
+                                ...retention,
+                                resource_metrics_retention_days: Number(e.target.value),
+                              })
+                            }
+                          />
+                        </div>{' '}
+                        <div className="space-y-1.5">
+                          <Label htmlFor="retention-panel-metrics" className="text-xs">
+                            Метрики панели, дн.
+                          </Label>
+                          <Input
+                            id="retention-panel-metrics"
+                            type="number"
+                            min={1}
+                            value={retention.panel_resource_metrics_retention_days}
+                            onChange={(e) =>
+                              setRetention({
+                                ...retention,
+                                panel_resource_metrics_retention_days: Number(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-3">
+                      {retentionDirty && (
+                        <span className="text-xs text-amber-700 dark:text-amber-400">Есть несохранённые изменения</span>
+                      )}
+                      <Button
+                        type="button"
+                        disabled={retentionSaving || !retentionDirty}
+                        onClick={() => requestSaveRetention(retention)}
+                      >
+                        <Save size={16} />
+                        {retentionSaving ? 'Сохранение...' : 'Сохранить сроки'}
+                      </Button>
+                    </div>
+                  </>
                 )}
-              >
-                <span className="font-medium">{getVpnServiceLabel(s)}</span>
-              </button>
-            ))}
-          </fieldset>
-
-          <Button
-            className="w-full px-4"
-            variant="destructive"
-            size="lg"
-            disabled={!!busy}
-            onClick={handleRestartService}
-          >
-            <ServerCrash size={18} />
-            <span className="flex min-w-0 flex-col items-start text-left leading-tight">
-              <span>{busy === 'restart' ? 'Перезапуск...' : 'Перезапустить службу'}</span>
-              <span className="text-xs font-normal opacity-90">{getVpnServiceLabel(service)}</span>
-            </span>
-          </Button>
-        </CardContent>
-      </Card>
-
-      <Card className="border-destructive/40">
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
-              <Power size={16} aria-hidden />
-            </span>
-            Перезагрузка сервера
-          </CardTitle>
-          <CardDescription>
-            Перезагрузка <strong>ОС</strong> выбранного VPN-узла — не путать с перезапуском панели или
-            VPN-службы
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {pendingRebootsError && (
-            <SettingsAlert variant="warning" title="Не удалось проверить запланированные перезагрузки">
-              {pendingRebootsError}
-            </SettingsAlert>
-          )}
-
-          {pendingReboots.map((reboot) => (
-            <SettingsAlert key={reboot.reboot_id} variant="danger" title="Перезагрузка ОС запланирована">
-              <div className="space-y-2">
-                <p>
-                  Узел «{reboot.node_name}» будет перезагружен через{' '}
-                  <strong>{rebootCountdown(reboot)} с</strong>.
+              </div>
+            )}
+          </section>
+          <aside className="space-y-3">
+            <div className="rounded-lg border bg-card/50 p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-sm font-medium">
+                  <MapPin size={14} className="text-muted-foreground" />
+                  Базы GeoIP
                 </p>
-                {reboot.warning && <p className="text-destructive">{reboot.warning}</p>}
                 <Button
                   type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={rebootCancelling !== null}
-                  onClick={() => void handleCancelReboot(reboot)}
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 shrink-0"
+                  disabled={geoIpLoading}
+                  aria-label="Обновить состояние базы стран"
+                  onClick={() => void loadGeoIpStatus()}
                 >
-                  {rebootCancelling === reboot.reboot_id ? 'Отмена...' : 'Отменить перезагрузку'}
+                  <RefreshCw size={13} className={geoIpLoading ? 'animate-spin' : ''} />
                 </Button>
               </div>
-            </SettingsAlert>
-          ))}
+              <div className="flex items-center gap-2">
+                <Badge variant={geoLoaded ? 'default' : 'secondary'}>
+                  {geoIpStatus
+                    ? geoLoaded
+                      ? 'Локальная база'
+                      : 'Онлайн-сервис'
+                    : geoIpLoading
+                      ? 'Загрузка…'
+                      : 'Нет данных'}
+                </Badge>
+                <span className="text-xs text-muted-foreground">География подключений</span>
+              </div>
 
-          {nodesError ? (
-            <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-destructive/40 px-3 py-4 text-center text-sm">
-              <p className="text-destructive">Не удалось загрузить узлы</p>
-              <Button type="button" variant="outline" size="sm" onClick={loadNodes}>
-                Повторить
+              {geoIpStatus && !geoLoaded && (
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  Для офлайн-режима: GeoLite2 в <code className="text-foreground">backend/data/geoip/</code>, затем
+                  перезапуск панели.{' '}
+                  <a
+                    href={DOCS.geoIp}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-primary underline-offset-4 hover:underline"
+                  >
+                    Инструкция
+                  </a>
+                </p>
+              )}
+
+              {geoIpStatus && geoLoaded && (
+                <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                  <Badge variant={geoIpStatus.city_mmdb_exists ? 'outline' : 'secondary'}>City</Badge>
+                  <Badge variant={geoIpStatus.asn_mmdb_exists ? 'outline' : 'secondary'}>ASN</Badge>
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border bg-card/50 p-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">Фото в переписках и чеках</p>
+                <p className="text-xs text-muted-foreground">
+                  На сервере хранятся только идентификаторы Telegram — картинки скачиваются на просмотр и живут в памяти
+                  меньше минуты. Кнопка убирает ссылки из переписок сразу, не дожидаясь автоочистки.
+                </p>
+              </div>
+              <Button variant="outline" size="sm" onClick={handlePurgeChatPhotos} disabled={purgingPhotos}>
+                {purgingPhotos ? 'Очистка…' : 'Очистить фото'}
               </Button>
             </div>
-          ) : nodes.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-border/80 px-3 py-4 text-center text-sm text-muted-foreground">
-              VPN-узлы не найдены
-            </p>
-          ) : (
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {nodes.map((node) => (
+          </aside>
+        </div>
+      )}
+      {part === 'services' && (
+        <Card className="ro-service">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+                <ServerCrash size={16} aria-hidden />
+              </span>
+              Перезапуск службы
+            </CardTitle>
+            <CardDescription>{activeNodeLine} · Запускайте, если обычное обновление не помогло</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex items-start gap-2 rounded-lg border border-destructive/20 bg-destructive/5 p-3 text-xs text-muted-foreground">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0 text-destructive" />
+              <span>Все клиенты выбранной службы будут отключены на несколько секунд.</span>
+            </div>
+
+            <fieldset
+              className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3"
+              aria-label="Служба для перезапуска"
+            >
+              <legend className="sr-only">Служба для перезапуска</legend>
+              {SERVICES.map((s) => (
                 <button
-                  key={node.id}
+                  key={s}
                   type="button"
-                  disabled={pendingNodeIds.has(node.id)}
-                  onClick={() => setRebootNodeId(node.id)}
+                  aria-pressed={service === s}
+                  onClick={() => {
+                    setService(s)
+                  }}
                   className={cn(
                     'rounded-lg border px-3 py-2.5 text-left text-sm transition-all',
-                    rebootNodeId === node.id
+                    service === s
                       ? 'border-destructive/40 bg-destructive/[0.06] ring-1 ring-destructive/30'
                       : 'hover:border-muted-foreground/30 hover:bg-muted/40',
-                    pendingNodeIds.has(node.id) && 'opacity-60',
                   )}
                 >
-                  <span className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{node.name}</span>
-                    <NodeStatusBadge status={node.status} />
-                    {activeNode?.id === node.id && (
-                      <Badge variant="outline" className="text-[10px]">
-                        активный
-                      </Badge>
-                    )}
-                  </span>
+                  <span className="font-medium">{getVpnServiceLabel(s)}</span>
                 </button>
               ))}
-            </div>
-          )}
+            </fieldset>
 
-          <SettingsDangerZone
-            title="Перезагрузить ОС сервера"
-            description="Сервер будет полностью перезагружен. Все службы на узле остановятся на время загрузки ОС."
-          >
             <Button
-              className="w-full sm:w-auto"
+              className="max-w-full px-4"
               variant="destructive"
-              size="sm"
-              disabled={!!busy || rebootNodeId == null || pendingNodeIds.has(rebootNodeId) || rebootScheduling}
-              onClick={handleScheduleReboot}
+              size="lg"
+              disabled={!!busy}
+              onClick={handleRestartService}
             >
-              <Power size={16} />
-              {rebootScheduling ? 'Планирование...' : 'Перезагрузить ОС'}
+              <ServerCrash size={18} />
+              <span className="flex min-w-0 flex-col items-start text-left leading-tight">
+                <span>{busy === 'restart' ? 'Перезапуск...' : 'Перезапустить службу'}</span>
+                <span className="text-xs font-normal opacity-90">{getVpnServiceLabel(service)}</span>
+              </span>
             </Button>
-          </SettingsDangerZone>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
+      {isReboot && (
+        <Card className="border-destructive/40">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+                <Power size={16} aria-hidden />
+              </span>
+              Перезагрузка сервера
+            </CardTitle>
+            <CardDescription>
+              Перезагрузка <strong>ОС</strong> выбранного VPN-узла — не путать с перезапуском панели или VPN-службы
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {pendingRebootsError && (
+              <SettingsAlert variant="warning" title="Не удалось проверить запланированные перезагрузки">
+                {pendingRebootsError}
+              </SettingsAlert>
+            )}
+
+            {pendingReboots.map((reboot) => (
+              <SettingsAlert key={reboot.reboot_id} variant="danger" title="Перезагрузка ОС запланирована">
+                <div className="space-y-2">
+                  <p>
+                    Узел «{reboot.node_name}» будет перезагружен через <strong>{rebootCountdown(reboot)} с</strong>.
+                  </p>
+                  {reboot.warning && <p className="text-destructive">{reboot.warning}</p>}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={rebootCancelling !== null}
+                    onClick={() => void handleCancelReboot(reboot)}
+                  >
+                    {rebootCancelling === reboot.reboot_id ? 'Отмена...' : 'Отменить перезагрузку'}
+                  </Button>
+                </div>
+              </SettingsAlert>
+            ))}
+
+            {nodesError ? (
+              <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-destructive/40 px-3 py-4 text-center text-sm">
+                <p className="text-destructive">Не удалось загрузить узлы</p>
+                <Button type="button" variant="outline" size="sm" onClick={loadNodes}>
+                  Повторить
+                </Button>
+              </div>
+            ) : nodes.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-border/80 px-3 py-4 text-center text-sm text-muted-foreground">
+                VPN-узлы не найдены
+              </p>
+            ) : (
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {nodes.map((node) => (
+                  <button
+                    key={node.id}
+                    type="button"
+                    aria-pressed={rebootNodeId === node.id}
+                    disabled={pendingNodeIds.has(node.id)}
+                    onClick={() => setRebootNodeId(node.id)}
+                    className={cn(
+                      'rounded-lg border px-3 py-2.5 text-left text-sm transition-all',
+                      rebootNodeId === node.id
+                        ? 'border-destructive/40 bg-destructive/[0.06] ring-1 ring-destructive/30'
+                        : 'hover:border-muted-foreground/30 hover:bg-muted/40',
+                      pendingNodeIds.has(node.id) && 'opacity-60',
+                    )}
+                  >
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{node.name}</span>
+                      <NodeStatusBadge status={node.status} />
+                      {getNodeHaRole(node.id, syncGroups) && (
+                        <Badge variant="outline">
+                          HA · {getNodeHaRole(node.id, syncGroups) === 'primary' ? 'Основной' : 'Реплика'}
+                        </Badge>
+                      )}
+                      {activeNode?.id === node.id && (
+                        <Badge variant="outline" className="text-[10px]">
+                          активный
+                        </Badge>
+                      )}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <SettingsDangerZone
+              title="Перезагрузить ОС сервера"
+              description="Сервер будет полностью перезагружен. Все службы на узле остановятся на время загрузки ОС."
+            >
+              <Button
+                className="w-full sm:w-auto"
+                variant="destructive"
+                size="sm"
+                disabled={
+                  !!busy ||
+                  !selectedRebootNode ||
+                  rebootNodeId == null ||
+                  pendingNodeIds.has(rebootNodeId) ||
+                  rebootScheduling
+                }
+                onClick={handleScheduleReboot}
+              >
+                <Power size={16} />
+                {rebootScheduling ? 'Планирование...' : 'Перезагрузить ОС'}
+              </Button>
+            </SettingsDangerZone>
+          </CardContent>
+        </Card>
+      )}
     </div>
   )
 }

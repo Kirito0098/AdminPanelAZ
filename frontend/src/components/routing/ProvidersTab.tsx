@@ -19,6 +19,7 @@ import type { CidrDbStatus, CidrProviderInfo, Node } from '@/types'
 import { formatDt, formatCompactCount, parseProviderGeoSource, pluralProviders, providerCategoryLabel, providerSlug, statusBadgeVariant, statusLabel } from './utils'
 
 interface ProvidersTabProps {
+  onSaved?: () => void
   providers: CidrProviderInfo[]
   cidrDb: CidrDbStatus | null
   activeNode: Node | null
@@ -105,7 +106,7 @@ function ProviderListItem({
   const dbMeta = cidrDb?.providers?.[p.filename]
   const onController = hasControllerArtifact(cidrDb, p.filename)
   const enableBlocked = !p.has_source && !p.enabled
-  const toggleDisabled = readonly || actionLoading || enableBlocked
+  const toggleDisabled = readonly || actionLoading || pipelineBusy || enableBlocked
   const switchId = `provider-enabled-${providerSlug(p.filename)}`
   const rowHint = !p.has_source
     ? onController
@@ -195,6 +196,7 @@ function ProviderListItem({
 }
 
 export default function ProvidersTab({
+  onSaved,
   providers,
   cidrDb,
   activeNode,
@@ -492,6 +494,7 @@ export default function ProvidersTab({
       </StatusPanel>
 
       <ProviderEditorDialog
+        onSaved={onSaved}
         filename={editorFilename}
         providerName={editorName}
         open={editorFilename != null}

@@ -1,17 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
+import PanelBrand from './PanelBrand'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
-import { LogOut, Menu, Moon, Shield, Star, Sun, User } from 'lucide-react'
+import { LogOut, Menu, Moon, Star, Sun, User } from 'lucide-react'
 import NodeSelector from '@/components/NodeSelector'
 import NotificationBell from '@/components/notifications/NotificationBell'
 import ActiveNodeChangedBanner from '@/components/ActiveNodeChangedBanner'
 import HaScopeEnforcer from '@/components/HaScopeEnforcer'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
 import { DOCS, FEEDBACK_URL, REPO_URL } from '@/lib/docsUrls'
 import { ApiError } from '@/api/client'
+import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { getMessageUnreadCount } from '@/api/messages'
 import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
@@ -21,6 +23,7 @@ import { useTheme } from '@/context/ThemeContext'
 import {
   getVisibleSidebarNav,
   isSidebarItemActive,
+  showNodeSelector,
   SIDEBAR_NAV,
   type SidebarNavItem,
 } from '@/components/nav/sidebarNav'
@@ -39,6 +42,7 @@ function SidebarNavLink({
   requestsBadge?: number
 }) {
   const Icon = item.icon
+  const sidebarCounter = 'absolute right-2 top-1/2 z-10 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full bg-primary text-[10px] font-semibold text-primary-foreground'
   const showRequests = item.to === '/users' && requestsBadge != null && requestsBadge > 0
 
   return (
@@ -49,38 +53,27 @@ function SidebarNavLink({
         onClick={onNavigate}
         className={({ isActive }) =>
           cn(
-            'orientation-compact-sidebar-link group relative flex items-center gap-3 rounded-xl px-2.5 py-2 text-sm font-medium transition-colors',
-            showRequests && 'pr-12',
+            'orientation-compact-sidebar-link group relative flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors max-lg:min-h-[44px]',
+            (showRequests || (item.badge ?? 0) > 0) && 'pr-12',
             isActive
-              ? 'bg-primary/10 text-foreground'
+              ? 'bg-primary/10 text-primary'
               : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
           )
         }
       >
         {({ isActive }) => (
           <>
-            <span
-              className={cn(
-                'absolute bottom-2 left-0 top-2 w-0.5 rounded-full',
-                isActive ? 'bg-primary' : 'opacity-0',
-              )}
+            <Icon
+              size={18}
+              strokeWidth={1.75}
+              className={cn('shrink-0', isActive ? 'text-primary' : 'group-hover:text-foreground')}
               aria-hidden
             />
-            <span
-              className={cn(
-                'orientation-compact-sidebar-link-icon flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors',
-                isActive
-                  ? 'border-primary/25 bg-primary/15 text-primary'
-                  : 'border-transparent bg-muted/60 text-muted-foreground group-hover:bg-muted group-hover:text-foreground',
-              )}
-            >
-              <Icon size={17} strokeWidth={2} />
-            </span>
-            <span className="min-w-0 truncate leading-snug">{item.label}</span>
+            <span className="min-w-0 flex-1 truncate leading-snug">{item.label}</span>
             {item.badge != null && item.badge > 0 ? (
-              <Badge variant="destructive" className="text-[10px] shrink-0">
+              <span className={sidebarCounter} title={`Непрочитанных сообщений — ${item.badge}`}>
                 {item.badge > 9 ? '9+' : item.badge}
-              </Badge>
+              </span>
             ) : null}
           </>
         )}
@@ -90,7 +83,8 @@ function SidebarNavLink({
           to="/users?requests=1"
           onClick={onNavigate}
           title="Заявки ждут решения"
-          className="absolute right-2 top-1/2 z-10 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          aria-label={`Заявки ждут решения — ${requestsBadge}`}
+          className={cn(sidebarCounter, "after:absolute after:-inset-2 max-lg:after:-inset-3 transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background")}
         >
           {requestsBadge > 9 ? '9+' : requestsBadge}
         </Link>
@@ -99,7 +93,7 @@ function SidebarNavLink({
   )
 }
 
-function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
+function useSidebar() {
   const { user, logout } = useAuth()
   const { error: notifyError } = useNotifications()
   const { isEnabled, loading: featuresLoading, features } = useFeatureModules()
@@ -123,27 +117,6 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(SIDEBAR_NAV.groups.map((group) => [group.id, readGroupOpen(group.id)])),
   )
-  const [messagesUnread, setMessagesUnread] = useState(0)
-  useEffect(() => {
-    // Счётчик админский: обычным пользователям не опрашиваем (иначе 403 каждую минуту).
-    if (user?.role !== 'admin' || !isEnabled('user_messaging')) return
-    let cancelled = false
-    const tick = async () => {
-      if (document.hidden) return
-      try {
-        const { count } = await getMessageUnreadCount()
-        if (!cancelled) setMessagesUnread(count)
-      } catch {
-        // Счётчик не критичен: страница «Сообщения» работает и без него.
-      }
-    }
-    void tick()
-    const timer = window.setInterval(() => void tick(), 60_000)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [isEnabled, user?.role])
   const initials = user?.username?.slice(0, 2).toUpperCase() ?? '?'
   const profileItem: SidebarNavItem = {
     to: '/settings/personal',
@@ -160,6 +133,32 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     featuresLoading && !hasCachedFeatures ? false : isEnabled(key)
   const visibleNav = getVisibleSidebarNav(user?.role, navFeatureEnabled)
 
+  // Один опрос для обеих версий меню, в том числе при открытой мобильной панели.
+  const mailbox = visibleNav.pinned.some((item) => item.to === '/messages') ? user?.id : null
+  const [unread, setUnread] = useState<{ owner: number; count: number }>()
+  const latest = useLatestRequest(mailbox)
+  const refreshUnread = useCallback(async () => {
+    if (mailbox == null) return
+    const current = latest.begin()
+    try {
+      const { count } = await getMessageUnreadCount()
+      if (current()) setUnread({ owner: mailbox, count })
+    } catch {
+      // При временной ошибке сохраняем последнее известное значение.
+    }
+  }, [latest, mailbox])
+  useEffect(() => {
+    if (mailbox == null) return
+    window.addEventListener('messages-read', refreshUnread)
+    return () => window.removeEventListener('messages-read', refreshUnread)
+  }, [mailbox, refreshUnread])
+  useIntervalWhenVisible(refreshUnread, 60_000, {
+    enabled: mailbox != null,
+    runOnMount: true,
+    onBecomeVisible: refreshUnread,
+    restartKey: mailbox,
+  })
+  const messagesUnread = unread && unread.owner === mailbox ? unread.count : undefined
   const pinnedItems = visibleNav.pinned.map((item) =>
     item.to === '/messages' ? { ...item, badge: messagesUnread } : item,
   )
@@ -188,6 +187,23 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     writeGroupOpen(id, open)
   }
 
+  const sectionTitle = [...pinnedItems, ...visibleNav.groups.flatMap((group) => group.items), footerItem]
+    .find((item) => isSidebarItemActive(item, location.pathname))?.label
+
+  return {
+    user, theme, toggleTheme, handleLogout, initials, visibleNav, pinnedItems, footerItem,
+    pendingRequestsCount, groupOpen, toggleGroupOpen, sectionTitle,
+  }
+}
+
+function SidebarContent({ sidebar, onNavigate }: {
+  sidebar: ReturnType<typeof useSidebar>
+  onNavigate?: () => void
+}) {
+  const {
+    user, theme, toggleTheme, handleLogout, initials, visibleNav, pinnedItems, footerItem,
+    pendingRequestsCount, groupOpen, toggleGroupOpen,
+  } = sidebar
   const themeToggle = (
     <Button
       variant="ghost"
@@ -215,22 +231,12 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="orientation-compact-sidebar-header shrink-0 border-b border-border/60 px-3 py-4">
-        <div className="flex items-center gap-3">
-          <div className="orientation-compact-sidebar-brand-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
-            <Shield size={20} strokeWidth={2} />
-          </div>
-          <div className="min-w-0">
-            <span className="block text-sm font-semibold leading-tight">AntiZapret</span>
-            <p className="orientation-compact-sidebar-brand-sub text-xs leading-relaxed text-muted-foreground">
-              Управление VPN
-            </p>
-          </div>
-        </div>
+      <div className="orientation-compact-sidebar-header shrink-0 flex h-16 items-center border-b border-border/60 px-5">
+        <PanelBrand label="AntiZapret" />
       </div>
 
       <nav
-        className="orientation-compact-sidebar-nav flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-2"
+        className="orientation-compact-sidebar-nav flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3"
         aria-label="Основная навигация"
       >
         <ul className="space-y-0.5">
@@ -245,10 +251,10 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           ))}
         </ul>
 
-        {visibleNav.groups.map((group, index) => {
+        {visibleNav.groups.map((group) => {
           const open = groupOpen[group.id] ?? group.defaultOpen ?? true
           return (
-            <div key={group.id} className={cn(index > 0 && 'mt-1 border-t border-border/40 pt-1')}>
+            <div key={group.id}>
               <SidebarNavGroup
                 id={group.id}
                 label={group.label}
@@ -266,11 +272,11 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         })}
       </nav>
 
-      <nav className="shrink-0 border-t border-border/60 px-2 py-1" aria-label="Настройки">
+      <nav className="shrink-0 border-t border-border/60 px-3 py-2" aria-label="Настройки">
         <SidebarNavLink item={footerItem} onNavigate={onNavigate} />
       </nav>
 
-      <div className="orientation-compact-sidebar-footer shrink-0 border-t border-border/60 bg-card p-3 pb-safe">
+      <div className="orientation-compact-sidebar-footer shrink-0 border-t border-border/60 p-3 pb-safe">
         <div className="orientation-compact-sidebar-footer-stack space-y-2">
           <div className="flex items-center gap-2">
             <Avatar className="h-9 w-9 shrink-0">
@@ -289,6 +295,9 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             <a href={DOCS.index} target="_blank" rel="noopener noreferrer">
               Руководства
             </a>
+            {user?.role === 'admin' && (
+              <Link to="/settings/support" onClick={onNavigate}>Поддержка проекта</Link>
+            )}
             <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer">
               Обратная связь
             </a>
@@ -319,6 +328,10 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 export default function Layout() {
+  const sidebar = useSidebar()
+  const { sectionTitle } = sidebar
+  const { pathname, search } = useLocation()
+  const menuRef = useRef<HTMLButtonElement>(null)
   const [mobileOpen, setMobileOpen] = useState(false)
   const mainRef = useRef<HTMLElement>(null)
 
@@ -333,50 +346,61 @@ export default function Layout() {
         К содержимому
       </button>
       <HaScopeEnforcer />
-      <aside className="hidden h-dscreen w-72 shrink-0 overflow-hidden border-r border-border/80 bg-card lg:sticky lg:top-0 lg:block">
-        <SidebarContent />
+      <aside className="hidden h-dscreen w-60 shrink-0 overflow-hidden border-r border-border/80 bg-card dark:bg-[#141416] lg:sticky lg:top-0 lg:block">
+        <SidebarContent sidebar={sidebar} />
       </aside>
 
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetContent
           side="left"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            menuRef.current?.focus()
+          }}
           className="orientation-compact-sidebar-sheet flex h-dscreen max-h-dscreen w-72 flex-col overflow-hidden p-0"
         >
           <SheetHeader className="sr-only">
             <SheetTitle>Навигация</SheetTitle>
             <SheetDescription>Меню разделов панели</SheetDescription>
           </SheetHeader>
-          <SidebarContent onNavigate={() => setMobileOpen(false)} />
+          <SidebarContent sidebar={sidebar} onNavigate={() => setMobileOpen(false)} />
         </SheetContent>
       </Sheet>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="orientation-compact-header sticky top-0 z-40 flex min-h-14 items-center gap-1.5 border-b bg-background px-3 pt-safe sm:gap-4 sm:px-4 lg:px-6 lg:pt-0">
+        <header className="orientation-compact-header sticky top-0 z-40 flex min-h-14 items-center gap-1.5 border-b bg-background/95 px-3 pt-safe backdrop-blur lg:min-h-16 sm:gap-4 sm:px-4 lg:px-6 lg:pt-0">
           <Button
             variant="ghost"
             size="icon"
-            className="lg:hidden"
+            ref={menuRef}
+            className="h-11 w-11 shrink-0 lg:hidden"
+            aria-expanded={mobileOpen}
+            aria-haspopup="dialog"
             aria-label="Открыть меню"
             onClick={() => setMobileOpen(true)}
           >
             <Menu size={20} />
           </Button>
-          <div className="min-w-0 flex-1">
-            <p className="orientation-compact-header-subtitle hidden text-xs text-muted-foreground sm:block">
-              Панель управления VPN
-            </p>
+          <div className="flex min-w-0 flex-1 items-baseline gap-2">
             {/* Бренд — не заголовок: единственный H1 страницы приходит из PageSectionHeader. */}
             <span className="block truncate text-[13px] font-semibold leading-tight tracking-tight sm:text-sm">
               AntiZapret<span className="hidden min-[380px]:inline"> VPN</span>
             </span>
+            {sectionTitle ? (
+              <span className="hidden truncate text-xs text-muted-foreground md:inline">/ {sectionTitle}</span>
+            ) : null}
           </div>
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-            <div className="sm:hidden">
-              <NodeSelector compact />
-            </div>
-            <div className="hidden sm:block">
-              <NodeSelector />
-            </div>
+            {showNodeSelector(pathname, sidebar.user?.role, search) && (
+              <>
+                <div className="sm:hidden">
+                  <NodeSelector compact />
+                </div>
+                <div className="hidden sm:block">
+                  <NodeSelector />
+                </div>
+              </>
+            )}
             {/* Один экземпляр: два колокола давали дубли тостов и SSE. */}
             <NotificationBell />
             <span className="orientation-compact-header-subtitle hidden sm:inline">
@@ -385,7 +409,7 @@ export default function Layout() {
           </div>
         </header>
 
-        <main ref={mainRef} tabIndex={-1} className="flex-1 p-4 outline-none lg:p-6">
+        <main ref={mainRef} tabIndex={-1} className="mx-auto w-full max-w-[1750px] flex-1 p-4 outline-none lg:px-8 lg:py-6">
           <ActiveNodeChangedBanner />
           <Outlet />
         </main>

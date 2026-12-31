@@ -29,7 +29,7 @@ export default function MonitoringTab({ health, status, loadError, activeNode }:
       )}
 
       <Tabs value={view} onValueChange={(value) => setView(value as MonitorView)} className="space-y-4">
-        <TabsList className="flex h-auto w-full snap-x snap-mandatory gap-1 overflow-x-auto bg-muted/50 p-1 [-ms-overflow-style:none] [scrollbar-width:none] sm:inline-flex sm:w-auto sm:overflow-visible sm:snap-none [&::-webkit-scrollbar]:hidden">
+        <TabsList className="wp-subnav">
           <TabsTrigger value="overview" className="shrink-0 snap-start gap-1.5 data-[state=active]:shadow-sm">
             <Activity className="h-4 w-4" />
             Обзор
@@ -47,16 +47,13 @@ export default function MonitoringTab({ health, status, loadError, activeNode }:
 
         <TabsContent value="overview" className="mt-0 space-y-4 focus-visible:outline-none">
           <WarperSection
-            title="Обзор"
+            title="Состояние узла"
             icon={Activity}
             description="Состояние sing-box, kresd и статистика WARP"
           >
             <StatusSection health={health} status={status} activeNode={activeNode} />
-            <div className="my-5 border-t" />
-            <div className="mb-4">
-              <h4 className="text-sm font-medium">Трафик WARP</h4>
-              <p className="text-xs text-muted-foreground">Статистика по периодам</p>
-            </div>
+          </WarperSection>
+          <WarperSection title="Трафик WARP" icon={Activity}>
             <TrafficTab health={health} />
           </WarperSection>
         </TabsContent>

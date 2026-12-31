@@ -64,7 +64,7 @@ export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardVi
           type="button"
           variant="outline"
           size="icon"
-          className="h-10 w-10 shrink-0 border-primary/25 bg-primary/15 text-primary hover:bg-primary/20"
+          className="h-10 w-10 shrink-0 text-muted-foreground max-md:h-11 max-md:w-11"
           aria-label="Настройки карточек"
           title="Настройки карточек"
         >
@@ -203,7 +203,7 @@ export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardVi
           </div>
         )}
         <p className="mt-2 text-[10px] leading-snug text-muted-foreground">
-          «По умолчанию» — VPN бирюзовый, AntiZapret янтарный. Остальные и свой цвет — единый акцент всех кнопок.
+          «По умолчанию» — цвет панели. Остальные и свой цвет меняют кнопку «Подключить» на карточках.
         </p>
       </PopoverContent>
     </Popover>

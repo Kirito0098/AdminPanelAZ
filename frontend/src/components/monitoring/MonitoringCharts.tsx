@@ -1,17 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { BarChart3, TrendingUp } from 'lucide-react'
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Legend,
-  Line,
-  LineChart,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
+import { CartesianGrid, Legend, Line, LineChart, Tooltip, XAxis, YAxis } from 'recharts'
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
 import { formatTime } from '@/lib/datetime'
 import { protocolLabel } from '@/lib/vpnTypes'
@@ -23,13 +12,7 @@ import {
   MONITORING_PROTOCOL_COLORS,
   getProtocolBarColor,
 } from '@/components/monitoring/monitoringChartTheme'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { insertGaps } from '@/components/monitoring/resourceChartShared'
 import type { ConnectionHistoryPoint, MonitoringOverview } from '@/types'
@@ -115,12 +98,12 @@ export default function MonitoringCharts({
   }, [data, showAwg2])
 
   return (
-    <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+    <div className="watch-charts">
       <MonitoringChartCard
-        title="Подключения во времени"
+        title="Динамика подключений"
         description={
           serverPoints.length >= 2
-            ? `Серверная история · ${historyPeriod}${
+            ? `История · ${historyPeriod.replace('h', ' ч')}${
                 hasIncomplete ? ' · часть времени отвечали не все узлы, сумма неполная' : ''
               }`
             : 'Локальный хвост (ожидание серверных точек)'
@@ -128,10 +111,7 @@ export default function MonitoringCharts({
         icon={TrendingUp}
         actions={
           onHistoryPeriodChange ? (
-            <Select
-              value={historyPeriod}
-              onValueChange={(v) => onHistoryPeriodChange(v as '1h' | '6h' | '24h')}
-            >
+            <Select value={historyPeriod} onValueChange={(v) => onHistoryPeriodChange(v as '1h' | '6h' | '24h')}>
               <SelectTrigger aria-label="Период графика" className="h-7 w-[88px] text-xs">
                 <SelectValue />
               </SelectTrigger>
@@ -199,23 +179,52 @@ export default function MonitoringCharts({
         )}
       </MonitoringChartCard>
 
-      <MonitoringChartCard title="Активные подключения" description="По протоколу" icon={BarChart3}>
-        <ChartResponsive height={MONITORING_CHART_HEIGHT}>
-          {({ width, height }) => (
-            <BarChart width={width} height={height} data={connectionsBar}>
-              <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
-              <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-              <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-              <Tooltip />
-              <Bar dataKey="count" name="Клиенты" radius={[4, 4, 0, 0]}>
-                {connectionsBar.map((entry) => (
-                  <Cell key={entry.id} fill={getProtocolBarColor(entry.id)} />
-                ))}
-              </Bar>
-            </BarChart>
-          )}
-        </ChartResponsive>
+      <MonitoringChartCard title="По протоколам" description="Доля активных подключений" icon={BarChart3}>
+        <ProtocolRing rows={connectionsBar} />
       </MonitoringChartCard>
+    </div>
+  )
+}
+
+function ProtocolRing({ rows }: { rows: { id: string; name: string; count: number }[] }) {
+  const total = rows.reduce((n, r) => n + r.count, 0)
+  let offset = 0
+  return (
+    <div className="watch-ring">
+      <div>
+        <svg aria-hidden viewBox="0 0 120 120">
+          <circle cx="60" cy="60" r="52" stroke="hsl(var(--muted))" />
+          {rows.map((r) => {
+            const share = total ? (100 * r.count) / total : 0,
+              start = offset
+            offset += share
+            return (
+              <circle
+                key={r.id}
+                cx="60"
+                cy="60"
+                r="52"
+                pathLength="100"
+                stroke={getProtocolBarColor(r.id)}
+                strokeDasharray={Math.max(share - Math.min(0.8, share * 0.1), 0) + ' 100'}
+                strokeDashoffset={-start}
+              />
+            )
+          })}
+        </svg>
+        <strong>{total}</strong>
+        <small>онлайн</small>
+      </div>
+      <ul>
+        {rows.map((r) => (
+          <li key={r.id}>
+            <i style={{ background: getProtocolBarColor(r.id) }} />
+            {r.name}
+            <b>{r.count}</b>
+            <span>{total ? Math.round((100 * r.count) / total) : 0}%</span>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

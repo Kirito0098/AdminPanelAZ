@@ -1,14 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowRight,
-  ArrowRightLeft,
-  CheckCircle2,
-  FileText,
-  Files,
-  Loader2,
-  Server,
-  Zap,
-} from 'lucide-react'
+import { ArrowRightLeft, CheckCircle2, FileText, Files, Loader2, Server, Zap } from 'lucide-react'
 import { NodeStatusBadge } from '@/components/NodeSelector'
 import AppDialog from '@/components/shared/AppDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
@@ -16,14 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { TransferSummary } from './FileDesk'
 import type { EditFileTransferResult } from '@/api/client'
 import { pluralRu } from '@/lib/plural'
 import { ALL_NODES_ONLINE_PHRASE, NODES_ONLINE_PHRASE } from '@/lib/uiLabels'
@@ -33,6 +17,7 @@ import type { EditFileEntry, Node } from '@/types'
 interface TransferFilesDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  sourceLabel?: string
   sourceNode: Node | null
   nodes: Node[]
   files: EditFileEntry[]
@@ -76,9 +61,7 @@ function NodeCard({
       className={cn(
         'flex cursor-pointer items-center gap-3 rounded-lg border p-3 transition-colors',
         disabled && 'cursor-not-allowed opacity-60',
-        selected && !disabled
-          ? 'border-primary/50 bg-primary/5 ring-1 ring-primary/20'
-          : 'hover:bg-accent/50',
+        selected && !disabled ? 'border-primary/50 bg-primary/5 ring-1 ring-primary/20' : 'hover:bg-accent/50',
       )}
     >
       <input
@@ -110,6 +93,7 @@ export default function TransferFilesDialog({
   open,
   onOpenChange,
   sourceNode,
+  sourceLabel,
   nodes,
   files,
   activeFileKey,
@@ -128,31 +112,23 @@ export default function TransferFilesDialog({
   // а не на каждое обновление списка узлов NodeContext.
   const singleTargetInitRef = useRef(false)
 
-  const activeFile = useMemo(
-    () => files.find((file) => file.key === activeFileKey) ?? null,
-    [activeFileKey, files],
-  )
+  const activeFile = useMemo(() => files.find((file) => file.key === activeFileKey) ?? null, [activeFileKey, files])
 
   const targetCandidates = useMemo(
-    () => nodes.filter((node) => node.id !== sourceNode?.id),
+    () => nodes.filter((node) => node.node_kind !== 'proxy' && node.id !== sourceNode?.id),
     [nodes, sourceNode?.id],
   )
-  const onlineTargets = useMemo(
-    () => targetCandidates.filter((node) => node.status === 'online'),
-    [targetCandidates],
-  )
+  const onlineTargets = useMemo(() => targetCandidates.filter((node) => node.status === 'online'), [targetCandidates])
 
-  const selectedFileKeys = transferAllFiles
-    ? files.map((file) => file.key)
-    : activeFileKey
-      ? [activeFileKey]
-      : []
+  const selectedFileKeys = transferAllFiles ? files.map((file) => file.key) : activeFileKey ? [activeFileKey] : []
 
-  const targetCount = allOnline ? onlineTargets.length : targetNodeIds.length
-
-  const canSubmit =
+  const dnsOnly =
     selectedFileKeys.length > 0 &&
-    (allOnline ? onlineTargets.length > 0 : targetNodeIds.length > 0)
+    selectedFileKeys.every((k) => ['kresd_custom', 'kresd_custom2', 'kresd_custom3'].includes(k))
+  const currentTargets = onlineTargets.filter((node) => allOnline || targetNodeIds.includes(node.id))
+  const targetCount = currentTargets.length
+
+  const canSubmit = selectedFileKeys.length > 0 && targetCount > 0
 
   const summaryText = useMemo(() => {
     if (!canSubmit) return null
@@ -166,7 +142,7 @@ export default function TransferFilesDialog({
       setResult(null)
       setAllOnline(false)
       setRunDoall(false)
-      setTransferAllFiles(true)
+      setTransferAllFiles(!activeFileKey)
       setUseEditorContent(false)
       return
     }
@@ -178,7 +154,7 @@ export default function TransferFilesDialog({
     setRunDoall(false)
     setTransferAllFiles(false)
     setUseEditorContent(false)
-  }, [open])
+  }, [open, activeFileKey])
 
   useEffect(() => {
     if (!open || singleTargetInitRef.current) return
@@ -223,9 +199,10 @@ export default function TransferFilesDialog({
     try {
       const transferResult = await onTransfer({
         fileKeys: selectedFileKeys,
-        targetNodeIds: allOnline ? null : targetNodeIds,
-        allOnline,
-        runDoall,
+        // Передаём только показанные VPN-узлы. Состав сети может измениться до обработки запроса.
+        targetNodeIds: currentTargets.map((n) => n.id),
+        allOnline: false,
+        runDoall: runDoall && !dnsOnly,
         contentOverrides,
       })
       setResult(transferResult)
@@ -246,10 +223,10 @@ export default function TransferFilesDialog({
         if (!next && loading) return
         onOpenChange(next)
       }}
-      title="Перенести файлы на другие узлы"
-      description="Копирование конфигурации AntiZapret. Исходный узел не изменяется."
+      title="Копирование файлов"
+      description="На выбранных VPN-узлах файлы будут заменены. Исходный узел не изменится."
       icon={ArrowRightLeft}
-      className="max-w-xl"
+      className="fe-transfer max-w-2xl"
       footer={
         result ? (
           <Button type="button" onClick={handleClose}>
@@ -270,7 +247,7 @@ export default function TransferFilesDialog({
               ) : (
                 <>
                   <ArrowRightLeft size={16} />
-                  {summaryText ? `Перенести · ${summaryText}` : 'Перенести'}
+                  {summaryText ? `Копировать · ${summaryText}` : 'Копировать'}
                 </>
               )}
             </Button>
@@ -280,44 +257,19 @@ export default function TransferFilesDialog({
     >
       {!result ? (
         <div className="space-y-5">
-          <div className="flex items-center gap-3 rounded-lg border bg-muted/30 p-3">
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border bg-background px-3 py-2">
-              <Server size={16} className="shrink-0 text-primary" />
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium">{sourceNode?.name ?? 'Источник'}</div>
-                <div className="text-xs text-muted-foreground">Исходный узел</div>
-              </div>
-              {sourceNode && <NodeStatusBadge status={sourceNode.status} showLabel={false} />}
-            </div>
-
-            <ArrowRight size={18} className="shrink-0 text-muted-foreground" />
-
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-dashed bg-background px-3 py-2">
-              <Server size={16} className="shrink-0 text-muted-foreground" />
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium">
-                  {targetCount > 0
-                    ? allOnline
-                      ? `Все в сети (${onlineTargets.length})`
-                      : `${targetCount} выбрано`
-                    : 'Выберите узлы'}
-                </div>
-                <div className="text-xs text-muted-foreground">Целевые узлы</div>
-              </div>
-            </div>
+          <div className="fe-from">
+            <Server size={16} /> <span>Источник</span>
+            <strong>{sourceLabel || sourceNode?.name}</strong>
           </div>
-
           <section className="space-y-3">
-            <SectionTitle step={1} title="Что переносим" />
+            <SectionTitle step={1} title="Файлы" />
             <div className="grid gap-2 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={() => setTransferAllFiles(true)}
                 className={cn(
                   'rounded-lg border p-3 text-left transition-colors',
-                  transferAllFiles
-                    ? 'border-primary/50 bg-primary/5 ring-1 ring-primary/20'
-                    : 'hover:bg-accent/50',
+                  transferAllFiles ? 'border-primary/50 bg-primary/5 ring-1 ring-primary/20' : 'hover:bg-accent/50',
                 )}
               >
                 <div className="flex items-start gap-2">
@@ -325,7 +277,7 @@ export default function TransferFilesDialog({
                   <div>
                     <div className="text-sm font-medium">Все файлы</div>
                     <div className="mt-0.5 text-xs text-muted-foreground">
-                      {files.length} конфигурационных файлов с узла
+                      {files.length} файлов с узла, включая скрытые
                     </div>
                   </div>
                 </div>
@@ -337,9 +289,7 @@ export default function TransferFilesDialog({
                 disabled={!activeFileKey}
                 className={cn(
                   'rounded-lg border p-3 text-left transition-colors',
-                  !transferAllFiles
-                    ? 'border-primary/50 bg-primary/5 ring-1 ring-primary/20'
-                    : 'hover:bg-accent/50',
+                  !transferAllFiles ? 'border-primary/50 bg-primary/5 ring-1 ring-primary/20' : 'hover:bg-accent/50',
                   !activeFileKey && 'cursor-not-allowed opacity-60',
                 )}
               >
@@ -362,8 +312,8 @@ export default function TransferFilesDialog({
 
             {hasUnsavedChanges && transferAllFiles && (
               <SettingsAlert variant="warning" title="Несохранённые правки не войдут в перенос">
-                Текущий файл «{activeFile?.title}» изменён, но не сохранён на узле. При переносе всех
-                файлов используются версии с диска. Сохраните файл или выберите «Только открытый файл».
+                Текущий файл «{activeFile?.title}» изменён, но не сохранён на узле. При переносе всех файлов
+                используются версии с диска. Сохраните файл или выберите «Только открытый файл».
               </SettingsAlert>
             )}
 
@@ -374,29 +324,19 @@ export default function TransferFilesDialog({
                     Несохранённые правки
                   </Label>
                   <p className="text-xs text-muted-foreground">
-                    Перенести текст из редактора, а не версию с диска узла
+                    Копировать текущий текст из редактора вместо версии на диске
                   </p>
                 </div>
-                <Switch
-                  id="transfer-editor-content"
-                  checked={useEditorContent}
-                  onCheckedChange={setUseEditorContent}
-                />
+                <Switch id="transfer-editor-content" checked={useEditorContent} onCheckedChange={setUseEditorContent} />
               </div>
             )}
           </section>
 
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <SectionTitle step={2} title="Куда переносим" />
+              <SectionTitle step={2} title="Узлы назначения" />
               {!allOnline && onlineTargets.length > 1 && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 text-xs"
-                  onClick={selectAllOnlineNodes}
-                >
+                <Button type="button" variant="ghost" size="sm" className="h-7 text-xs" onClick={selectAllOnlineNodes}>
                   Выбрать все {NODES_ONLINE_PHRASE}
                 </Button>
               )}
@@ -411,9 +351,7 @@ export default function TransferFilesDialog({
                 <label
                   className={cn(
                     'flex cursor-pointer items-center gap-3 rounded-lg border p-3 transition-colors',
-                    allOnline
-                      ? 'border-primary/50 bg-primary/5 ring-1 ring-primary/20'
-                      : 'hover:bg-accent/50',
+                    allOnline ? 'border-primary/50 bg-primary/5 ring-1 ring-primary/20' : 'hover:bg-accent/50',
                     onlineTargets.length === 0 && 'cursor-not-allowed opacity-60',
                   )}
                 >
@@ -427,9 +365,7 @@ export default function TransferFilesDialog({
                   <div className="flex flex-1 items-center justify-between gap-2">
                     <div>
                       <div className="text-sm font-medium">{ALL_NODES_ONLINE_PHRASE}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {onlineTargets.length} доступно для переноса
-                      </div>
+                      <div className="text-xs text-muted-foreground">{onlineTargets.length} доступно для переноса</div>
                     </div>
                     <Badge variant="secondary" className="font-mono tabular-nums">
                       {onlineTargets.length}
@@ -456,26 +392,30 @@ export default function TransferFilesDialog({
 
           <section className="space-y-3">
             <SectionTitle step={3} title="После записи" />
-            <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
-              <div className="flex min-w-0 items-start gap-2">
-                <Zap size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
-                <div>
-                  <Label htmlFor="transfer-run-doall" className="cursor-pointer text-sm font-medium">
-                    Применить правила (doall.sh)
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    На каждом целевом узле после записи файлов
-                  </p>
+            {dnsOnly ? (
+              <p className="text-sm text-muted-foreground">Для DNS-политик обновление маршрутов VPN не требуется.</p>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
+                  <div className="flex min-w-0 items-start gap-2">
+                    <Zap size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
+                    <div>
+                      <Label htmlFor="transfer-run-doall" className="cursor-pointer text-sm font-medium">
+                        Применить правила (doall.sh)
+                      </Label>
+                      <p className="text-xs text-muted-foreground">На каждом целевом узле после записи файлов</p>
+                    </div>
+                  </div>
+                  <Switch id="transfer-run-doall" checked={runDoall} onCheckedChange={setRunDoall} />
                 </div>
-              </div>
-              <Switch id="transfer-run-doall" checked={runDoall} onCheckedChange={setRunDoall} />
-            </div>
 
-            {runDoall && (
-              <SettingsAlert variant="warning" title="Длительная операция">
-                doall.sh перезагрузит правила маршрутизации VPN — операция может занять несколько
-                минут на каждом узле.
-              </SettingsAlert>
+                {runDoall && (
+                  <SettingsAlert variant="warning" title="Длительная операция">
+                    doall.sh перезагрузит правила маршрутизации VPN — операция может занять несколько минут на каждом
+                    узле.
+                  </SettingsAlert>
+                )}
+              </>
             )}
           </section>
 
@@ -493,79 +433,7 @@ export default function TransferFilesDialog({
           )}
         </div>
       ) : (
-        <div className="space-y-4">
-          <SettingsAlert variant={result.success ? 'info' : 'warning'} title={result.message}>
-            С <strong>{result.source_node_name}</strong> скопировано{' '}
-            <strong>{result.files.length}</strong>{' '}
-            {pluralRu(result.files.length, ['файл', 'файла', 'файлов'])}. Успешно: {result.nodes_success}, ошибок:{' '}
-            {result.nodes_failed}, пропущено: {result.nodes_skipped}.
-          </SettingsAlert>
-
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="rounded-lg border p-3">
-              <div className="text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-                {result.nodes_success}
-              </div>
-              <div className="text-xs text-muted-foreground">Успешно</div>
-            </div>
-            <div className="rounded-lg border p-3">
-              <div className="text-2xl font-bold tabular-nums text-red-600 dark:text-red-400">
-                {result.nodes_failed}
-              </div>
-              <div className="text-xs text-muted-foreground">Ошибок</div>
-            </div>
-            <div className="rounded-lg border p-3">
-              <div className="text-2xl font-bold tabular-nums">{result.nodes_skipped}</div>
-              <div className="text-xs text-muted-foreground">Пропущено</div>
-            </div>
-          </div>
-
-          {result.per_node.length > 0 && (
-            <div className="overflow-hidden rounded-lg border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Узел</TableHead>
-                    <TableHead>Статус</TableHead>
-                    <TableHead className="text-right">Файлов</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {result.per_node.map((entry) => (
-                    <TableRow key={`${entry.node_id}-${entry.status}`}>
-                      <TableCell className="text-sm">
-                        {entry.node_name ?? `Узел #${entry.node_id}`}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={
-                            entry.status === 'success'
-                              ? 'default'
-                              : entry.status === 'failed'
-                                ? 'destructive'
-                                : 'secondary'
-                          }
-                        >
-                          {entry.status === 'success'
-                            ? 'Успех'
-                            : entry.status === 'failed'
-                              ? 'Ошибка'
-                              : 'Пропущен'}
-                        </Badge>
-                        {entry.error && (
-                          <p className="mt-1 text-xs text-muted-foreground">{entry.error}</p>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-sm">
-                        {entry.transferred_files?.length ?? 0}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </div>
+        <TransferSummary result={result} sourceLabel={sourceLabel} />
       )}
     </AppDialog>
   )

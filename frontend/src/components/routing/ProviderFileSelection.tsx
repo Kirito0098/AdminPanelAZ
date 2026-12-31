@@ -198,7 +198,7 @@ export default function ProviderFileSelection({
               key={provider.filename}
               title={`ID: ${slug} · файл списка: ${provider.filename}`}
               className={cn(
-                'group relative rounded-md border transition-all',
+                'rt-choice group relative rounded-md border transition-all',
                 selected
                   ? 'border-primary/60 bg-primary/10 shadow-sm'
                   : cn('bg-muted/15 hover:bg-muted/25', STATUS_RING[tone]),

@@ -361,6 +361,7 @@ def get_adapter_for_node(node: Node) -> NodeAdapter:
         api_key=api_key,
         mtls_enabled=mtls_enabled,
         node_id=node.id,
+        ssh_tunnel=resolve_transport_id(node) == TRANSPORT_SSH,
     )
 
 

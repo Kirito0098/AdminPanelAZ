@@ -1,4 +1,11 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Reply, SendHorizontal, Zap } from 'lucide-react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { ApiError } from '@/api/client'
 import {
   getMessageAttachment,
@@ -12,6 +19,18 @@ import { Textarea } from '@/components/ui/textarea'
 import { formatDate, formatTime } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import type { UserMessageItem } from '@/types'
+import './Messages.css'
+
+const REPLIES = [
+  ['Приветствие', 'Здравствуйте! Чем могу помочь?'],
+  ['Подключение', 'Скачайте конфигурацию для вашего устройства. Импортируйте файл в приложение VPN и включите подключение.'],
+  ['Диагностика', 'Уточните модель устройства и пришлите снимок ошибки. Скройте ключи, QR-коды и личные данные.'],
+] as const
+
+async function markLoadedRead(userId: number, items: UserMessageItem[]) {
+  const { marked } = await markMessagesRead(userId, items.map((item) => item.id))
+  if (marked > 0) window.dispatchEvent(new Event('messages-read'))
+}
 
 const MESSAGE_MAX_LEN = 4096
 const ADMIN_REPLY_PREFIX = 'Сообщение от администратора:'
@@ -25,6 +44,11 @@ function MessageAttachment({ userId, messageId }: { userId: number; messageId: n
   const [failed, setFailed] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
   const requestedRef = useRef(false)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   const load = useCallback(
     (retry = false) => {
@@ -34,7 +58,7 @@ function MessageAttachment({ userId, messageId }: { userId: number; messageId: n
       setLoading(true)
       getMessageAttachment(userId, messageId)
         .then((blob) => {
-          setUrl(URL.createObjectURL(blob))
+          if (mounted.current) setUrl(URL.createObjectURL(blob))
         })
         .catch(() => {
           setFailed(true)
@@ -152,8 +176,13 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
   const [loading, setLoading] = useState(true)
   const [warning, setWarning] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const bottomRef = useRef<HTMLDivElement>(null)
+  const logRef = useRef<HTMLDivElement>(null)
+  const replyRef = useRef<HTMLTextAreaElement>(null)
+  const prepend = useRef<{ first: number; height: number } | null>(null)
+  const [sendError, setSendError] = useState<string | null>(null)
+  const [insertError, setInsertError] = useState<string | null>(null)
   const loadTokenRef = useRef(0)
+  const conversationRef = useRef(0)
   const loadingRef = useRef(true)
   // Колбэки держим в ref: иначе inline-пропсы меняют identity `load` и запускают
   // бесконечный цикл «загрузка → markRead → onRead → ре-рендер → загрузка».
@@ -182,6 +211,13 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     const token = ++loadTokenRef.current
     // Смена диалога не должна показывать сообщения предыдущего абонента.
     setMessages([])
+    setBusy(false)
+    setLoadingOlder(false)
+    setHasOlder(false)
+    setWarning(null)
+    setSendError(null)
+    setInsertError(null)
+    prepend.current = null
     setDraftState(drafts.get(userId) ?? '')
     setError(null)
     setLoading(true)
@@ -191,10 +227,7 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
       if (token !== loadTokenRef.current) return
       applyLoaded(loaded)
       setHasOlder(loaded.length === PAGE_SIZE)
-      await markMessagesRead(
-        userId,
-        loaded.map((message) => message.id),
-      )
+      await markLoadedRead(userId, loaded)
       if (token !== loadTokenRef.current) return
       onReadRef.current?.()
     } catch (err) {
@@ -211,6 +244,10 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
 
   useEffect(() => {
     void load()
+    return () => {
+      loadTokenRef.current += 1
+      conversationRef.current += 1
+    }
   }, [load])
 
   const messagesRef = useRef<UserMessageItem[]>([])
@@ -230,10 +267,7 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
         prev.length >= next.length && prev[prev.length - 1]?.id === next[next.length - 1]?.id
       if (same) return
       applyLoaded(next)
-      await markMessagesRead(
-        userId,
-        next.map((message) => message.id),
-      )
+      await markLoadedRead(userId, next)
       if (token !== loadTokenRef.current) return
       onReadRef.current?.()
     } catch {
@@ -244,47 +278,83 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
   useEffect(() => {
     const timer = window.setInterval(() => {
       // Обновление отменило бы ещё идущую первую загрузку.
-      if (document.hidden || loadingRef.current) return
+      if (document.hidden || loadingRef.current || loadingOlder) return
       void refresh()
     }, 10_000)
     return () => window.clearInterval(timer)
-  }, [refresh])
+  }, [refresh, loadingOlder])
 
   const loadOlder = async () => {
     const first = messagesRef.current[0]
     if (!first || loadingOlder) return
     const token = loadTokenRef.current
+    const conversation = conversationRef.current
     setLoadingOlder(true)
     try {
       const older = await getUserMessages(userId, { limit: PAGE_SIZE, beforeId: first.id })
+      if (token !== loadTokenRef.current) return
+      if (older.length && logRef.current) {
+        prepend.current = { first: first.id, height: logRef.current.scrollHeight }
+      }
       setMessages((prev) => {
         if (prev[0]?.id !== first.id) return prev
         return [...older, ...prev]
       })
       setHasOlder(older.length === PAGE_SIZE)
+      if (older.length) {
+        await markLoadedRead(userId, older)
+        if (token === loadTokenRef.current) onReadRef.current?.()
+      }
     } catch (err) {
       if (token === loadTokenRef.current) {
         setError(err instanceof ApiError ? err.message : 'Не удалось загрузить более ранние сообщения')
       }
     } finally {
-      setLoadingOlder(false)
+      if (conversation === conversationRef.current) setLoadingOlder(false)
     }
   }
 
   // К последнему сообщению прокручиваем, когда оно сменилось, а не когда догрузили начало.
   const lastMessageId = messages[messages.length - 1]?.id
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: 'end' })
+  const firstMessageId = messages[0]?.id
+  useLayoutEffect(() => {
+    const log = logRef.current
+    if (log) log.scrollTop = log.scrollHeight
   }, [lastMessageId])
+
+  useLayoutEffect(() => {
+    const log = logRef.current
+    if (log && prepend.current && firstMessageId !== prepend.current.first) {
+      log.scrollTop += log.scrollHeight - prepend.current.height
+      prepend.current = null
+    }
+  }, [firstMessageId])
+
+  const insertText = (text: string, before = false) => {
+    const next = before ? text + draft : [draft, text].filter(Boolean).join('\n')
+    if (next.length > REPLY_MAX_LEN) {
+      setInsertError('Сократите черновик, чтобы вставить текст.')
+      return
+    }
+    setInsertError(null)
+    setDraft(next)
+    replyRef.current?.focus()
+  }
 
   const submit = async () => {
     const text = draft.trim()
     if (!text || busy) return
+    const conversation = conversationRef.current
     setBusy(true)
-    setError(null)
+    setSendError(null)
+    setInsertError(null)
     setWarning(null)
     try {
       const result = await sendUserMessage(userId, text)
+      if (conversation !== conversationRef.current) {
+        if (drafts.get(userId) === draft) drafts.delete(userId)
+        return
+      }
       setMessages((prev) =>
         prev.some((message) => message.id === result.message.id) ? prev : [...prev, result.message],
       )
@@ -292,15 +362,16 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
       if (!result.delivered) setWarning(result.warning ?? 'Сообщение не доставлено')
       onSentRef.current?.()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Не удалось отправить сообщение')
+      if (conversation !== conversationRef.current) return
+      setSendError(err instanceof ApiError ? err.message : 'Не удалось отправить сообщение')
     } finally {
-      setBusy(false)
+      if (conversation === conversationRef.current) setBusy(false)
     }
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <div className="min-h-[12rem] flex-1 space-y-2 overflow-y-auto rounded-lg border bg-muted/20 p-3">
+    <div className="mail-chat flex min-h-0 flex-1 flex-col">
+      <div ref={logRef} className="mail-log" role="log" aria-label="Переписка">
         {loading && <p className="text-xs text-muted-foreground">Загрузка…</p>}
         {!loading && !error && messages.length === 0 && (
           <p className="text-xs text-muted-foreground">Сообщений пока нет.</p>
@@ -335,14 +406,22 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
                 </div>
               )}
               <div className={cn('flex', message.direction === 'out' ? 'justify-end' : 'justify-start')}>
-                <div
-                  className={cn(
-                    'max-w-[80%] rounded-lg border px-3 py-2 text-sm',
-                    message.direction === 'out'
-                      ? 'border-primary/30 bg-primary text-primary-foreground'
-                      : 'bg-background',
+                <div className={cn('mail-bubble', message.direction === 'out' && 'sent')}>
+                  {message.text && (
+                    <button
+                      type="button"
+                      className="mail-quote"
+                      disabled={busy}
+                      title="Вставить цитату в ответ"
+                      aria-label="Цитировать сообщение"
+                      onClick={() => {
+                        const text = message.text.length > 240 ? message.text.slice(0, 240) + '…' : message.text
+                        insertText('«' + text + '»\n', true)
+                      }}
+                    >
+                      <Reply size={15} />
+                    </button>
                   )}
-                >
                   <p className="whitespace-pre-wrap break-words">{message.text}</p>
                   {message.attachment_url && (
                     <MessageAttachment userId={userId} messageId={message.id} />
@@ -356,17 +435,53 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
             </Fragment>
           )
         })}
-        <div ref={bottomRef} />
       </div>
       {warning && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{warning}</p>}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      <div className="flex flex-col gap-1">
+      {sendError && <p role="alert" className="text-destructive-text">{sendError}</p>}
+      {insertError && <p role="status" className="text-muted-foreground">{insertError}</p>}
+      <div className="mail-compose flex flex-col gap-1">
+        <div className="mail-tip">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className="mail-template" disabled={busy}>
+                <Zap size={15} /> Шаблоны
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="start"
+              className="w-[min(320px,85vw)]"
+              onCloseAutoFocus={(event) => {
+                event.preventDefault()
+                replyRef.current?.focus()
+              }}
+            >
+              {REPLIES.map(([label, text]) => (
+                <DropdownMenuItem
+                  key={label}
+                  className="flex-col items-start gap-1 px-3 py-2"
+                  onSelect={() => insertText(text)}
+                >
+                  <strong className="font-medium">{label}</strong>
+                  <span className="text-xs text-muted-foreground">{text}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <span>Shift + Enter · новая строка</span>
+        </div>
         <div className="flex items-end gap-2">
           <Textarea
+            ref={replyRef}
+            disabled={busy}
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setInsertError(null)
+              setSendError(null)
+              setDraft(event.target.value)
+            }}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
                 void submit()
               }
@@ -383,7 +498,8 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
             onClick={() => void submit()}
             disabled={busy || !draft.trim()}
           >
-            {busy ? 'Отправка…' : 'Отправить'}
+            <SendHorizontal size={17} aria-hidden />
+            <span>{busy ? 'Отправка…' : sendError ? 'Повторить' : 'Отправить'}</span>
           </Button>
         </div>
         {draft.length > 3800 && (

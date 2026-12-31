@@ -119,67 +119,73 @@ export default function DeployPreviewPanel({ preview, loading }: DeployPreviewPa
               {node.error}
             </p>
           )}
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Файл</TableHead>
-                <TableHead>Include-файл</TableHead>
-                <TableHead className="text-right">Контроллер</TableHead>
-                <TableHead className="text-right">Узел</TableHead>
-                <TableHead className="text-right">+ / −</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {(node.files ?? []).map((file) => {
-                const includeStatus = file.include_status
-                const includeMeta = includeStatus ? INCLUDE_STATUS_META[includeStatus] : null
-                return (
-                  <TableRow key={`${node.node_id}-${file.file}`}>
-                    <TableCell className="font-mono text-xs">
-                      {file.file}
-                      {file.status === 'error' && (
-                        <span className="ml-2 font-sans text-[11px] text-destructive">
-                          {file.error ?? 'не прочитан'}
-                        </span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      {file.include_file ? (
-                        <span className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-[11px]">{file.include_file}</span>
-                          {includeMeta && (
-                            <Badge variant={includeMeta.variant} className="text-[10px]">
-                              {includeMeta.label}
-                            </Badge>
-                          )}
-                          {file.include_cidr_count != null && (
-                            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                              {file.include_cidr_count}
-                            </span>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs">
-                      {file.controller_cidr_count ?? '—'}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs">{file.node_cidr_count ?? '—'}</TableCell>
-                    <TableCell className="text-right font-mono text-xs">
-                      {file.diff?.changed ? (
-                        <span className="text-amber-700 dark:text-amber-300">
-                          +{file.diff.added} / −{file.diff.removed}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">0</span>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableBody>
-          </Table>
+          <details className="rt-files">
+            <summary>
+              Файлы · {node.files?.length ?? 0}
+              <span>Изменятся · {node.files?.filter((file) => file.diff?.changed).length ?? 0}</span>
+            </summary>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Файл</TableHead>
+                  <TableHead>Include-файл</TableHead>
+                  <TableHead className="text-right">Контроллер</TableHead>
+                  <TableHead className="text-right">Узел</TableHead>
+                  <TableHead className="text-right">+ / −</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(node.files ?? []).map((file) => {
+                  const includeStatus = file.include_status
+                  const includeMeta = includeStatus ? INCLUDE_STATUS_META[includeStatus] : null
+                  return (
+                    <TableRow key={`${node.node_id}-${file.file}`}>
+                      <TableCell className="font-mono text-xs">
+                        {file.file}
+                        {file.status === 'error' && (
+                          <span className="ml-2 font-sans text-[11px] text-destructive">
+                            {file.error ?? 'не прочитан'}
+                          </span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {file.include_file ? (
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[11px]">{file.include_file}</span>
+                            {includeMeta && (
+                              <Badge variant={includeMeta.variant} className="text-[10px]">
+                                {includeMeta.label}
+                              </Badge>
+                            )}
+                            {file.include_cidr_count != null && (
+                              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                {file.include_cidr_count}
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-xs">
+                        {file.controller_cidr_count ?? '—'}
+                      </TableCell>
+                      <TableCell className="text-right font-mono text-xs">{file.node_cidr_count ?? '—'}</TableCell>
+                      <TableCell className="text-right font-mono text-xs">
+                        {file.diff?.changed ? (
+                          <span className="text-amber-700 dark:text-amber-300">
+                            +{file.diff.added} / −{file.diff.removed}
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">0</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </details>
         </div>
       ))}
     </div>

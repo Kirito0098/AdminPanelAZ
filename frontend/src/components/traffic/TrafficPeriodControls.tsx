@@ -2,12 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Calendar, type DateRange } from '@/components/ui/calendar'
 import { Button } from '@/components/ui/button'
-import {
-  availableDateBounds,
-  formatLocalDate,
-  parseLocalDate,
-  validateCustomRange,
-} from '@/lib/trafficPeriod'
+import { availableDateBounds, formatLocalDate, parseLocalDate, validateCustomRange } from '@/lib/trafficPeriod'
 import { cn } from '@/lib/utils'
 
 /** Widest preset set; overview omits `1h` via default `presets`. */
@@ -29,10 +24,7 @@ export const CHART_PERIOD_PRESETS: { id: TrafficPeriodPreset; label: string }[] 
   { id: '30d', label: '30д' },
 ]
 
-export function presetFitsRetention(
-  preset: TrafficPeriodPreset,
-  retentionDays: number | null,
-): boolean {
+export function presetFitsRetention(preset: TrafficPeriodPreset, retentionDays: number | null): boolean {
   return retentionDays == null || PRESET_DAYS[preset] <= retentionDays
 }
 
@@ -95,10 +87,7 @@ export default function TrafficPeriodControls({
   disabled = false,
 }: Props) {
   const customEnabled = retentionDays != null && retentionDays >= 1 && !disabled
-  const visiblePresets = useMemo(
-    () => filterPresetsForRetention(presets, retentionDays),
-    [presets, retentionDays],
-  )
+  const visiblePresets = useMemo(() => filterPresetsForRetention(presets, retentionDays), [presets, retentionDays])
   // Popover open state is independent of mode: custom mode can stay active with the
   // calendar closed so the table/chart layout is not pushed aside.
   const [open, setOpen] = useState(false)
@@ -119,10 +108,7 @@ export default function TrafficPeriodControls({
       const anchor = rootRef.current
       if (!anchor) return
       const rect = anchor.getBoundingClientRect()
-      const left = Math.min(
-        Math.max(8, rect.right - PANEL_WIDTH),
-        window.innerWidth - PANEL_WIDTH - 8,
-      )
+      const left = Math.min(Math.max(8, rect.right - PANEL_WIDTH), window.innerWidth - PANEL_WIDTH - 8)
       const estimatedHeight = 360
       let top = rect.bottom + 6
       if (top + estimatedHeight > window.innerHeight - 8) {
@@ -167,8 +153,8 @@ export default function TrafficPeriodControls({
   }, [retentionDays])
 
   const selected: DateRange = useMemo(() => {
-    const from = customFrom ? parseLocalDate(customFrom) ?? undefined : undefined
-    const to = customTo ? parseLocalDate(customTo) ?? undefined : undefined
+    const from = customFrom ? (parseLocalDate(customFrom) ?? undefined) : undefined
+    const to = customTo ? (parseLocalDate(customTo) ?? undefined) : undefined
     return { from: from ?? undefined, to: to ?? undefined }
   }, [customFrom, customTo])
 
@@ -220,9 +206,7 @@ export default function TrafficPeriodControls({
   const handleApply = () => {
     if (retentionDays == null || !customFrom || !customTo) {
       onNotifyError?.(
-        retentionDays == null
-          ? 'Срок хранения ещё не загружен.'
-          : 'Выберите даты начала и конца периода.',
+        retentionDays == null ? 'Срок хранения ещё не загружен.' : 'Выберите даты начала и конца периода.',
       )
       return
     }
@@ -237,9 +221,10 @@ export default function TrafficPeriodControls({
     setOpen(false)
   }
 
+  const dateLabel = (value: string) => value.split('-').reverse().join('.').slice(0, 5)
   const rangeLabel =
     customFrom && customTo
-      ? `${customFrom} — ${customTo}`
+      ? `${dateLabel(customFrom)} — ${dateLabel(customTo)}`
       : customFrom
         ? `${customFrom} — …`
         : 'Выберите период'
@@ -251,7 +236,7 @@ export default function TrafficPeriodControls({
             ref={panelRef}
             role="dialog"
             aria-label="Свой период"
-            className="fixed z-[80] rounded-md border bg-background p-2 shadow-lg"
+            className="relay-period fixed z-[80] rounded-md border bg-background p-2 shadow-lg"
             style={{ top: panelPos.top, left: panelPos.left, width: PANEL_WIDTH }}
           >
             <Calendar
@@ -263,12 +248,7 @@ export default function TrafficPeriodControls({
             />
             <div className="mt-2 flex items-center justify-between gap-2 px-1">
               <span className={cn('text-xs text-muted-foreground')}>{rangeLabel}</span>
-              <Button
-                type="button"
-                size="sm"
-                disabled={disabled || !customFrom || !customTo}
-                onClick={handleApply}
-              >
+              <Button type="button" size="sm" disabled={disabled || !customFrom || !customTo} onClick={handleApply}>
                 Применить
               </Button>
             </div>
@@ -301,11 +281,7 @@ export default function TrafficPeriodControls({
           onClick={handleCustomClick}
           aria-expanded={open}
           aria-haspopup="dialog"
-          title={
-            retentionDays == null
-              ? 'Срок хранения ещё не загружен'
-              : 'Свой период'
-          }
+          title={retentionDays == null ? 'Срок хранения ещё не загружен' : 'Свой период'}
         >
           Свой
         </Button>
