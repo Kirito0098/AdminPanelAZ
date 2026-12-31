@@ -158,7 +158,7 @@ def test_admin_thread_poll_can_skip_mark_read(client, db, monkeypatch):
     client.app.dependency_overrides[require_tg_mini_admin] = lambda: admin
     marked: list[int] = []
     monkeypatch.setattr(
-        tg_messages.chat, "mark_read", lambda session, user_id: marked.append(user_id) or 0
+        tg_messages.chat, "mark_read", lambda session, user_id, ids: marked.extend(ids) or 0
     )
 
     quiet = client.get(f"/api/tg-mini/messages/{ivan.id}?mark_read=0")
@@ -166,7 +166,7 @@ def test_admin_thread_poll_can_skip_mark_read(client, db, monkeypatch):
 
     assert quiet.status_code == status.HTTP_200_OK, quiet.text
     assert opening.status_code == status.HTTP_200_OK, opening.text
-    assert marked == [ivan.id], marked
+    assert marked == [opening.json()[0]["id"]]
 
 
 def test_my_message_limits_expose_backend_constants(client, db):
@@ -179,3 +179,22 @@ def test_my_message_limits_expose_backend_constants(client, db):
         "admin_reply_prefix": tg_messages.chat.REPLY_PREFIX,
         "admin_reply_max_len": tg_messages.chat.MESSAGE_MAX_LEN - len(tg_messages.chat.REPLY_PREFIX) - 1,
     }
+
+def test_visible_receipts_are_scoped_by_thread_direction_and_page(client, db):
+    admin = _user(db, "boss", UserRole.admin, "999")
+    one = _user(db, "one", telegram_id="111")
+    two = _user(db, "two", telegram_id="222")
+    client.app.dependency_overrides[require_tg_mini_admin] = lambda: admin
+    client.app.dependency_overrides[get_tg_mini_user] = lambda: one
+    rows = [UserMessage(user_id=u.id, direction=d, text="x") for u, d in
+            [(one, "out"), (one, "out"), (two, "out"), (one, "in"), (one, "in"), (two, "in"), (two, "out")]]
+    db.add_all(rows)
+    db.commit()
+    ids = [row.id for row in rows]
+    root = "/api/tg-mini/messages"
+    assert [r["user_id"] for r in client.get(root + "/threads?pending=true&limit=1").json()] == [one.id]
+    assert client.post(f"{root}/{one.id}/read", json={"ids": [ids[4], ids[5], ids[0]]}).json() == {"marked": 1}
+    assert client.post("/api/tg-mini/me/messages/read", json={"ids": ids[1:4]}).json() == {"marked": 1}
+    assert client.get(root + "/unread-count").json()["count"] == 2
+    assert client.get("/api/tg-mini/me/messages/unread").json()["count"] == 1
+    assert client.post(f"{root}/{one.id}/read", json={"ids": []}).status_code == 422

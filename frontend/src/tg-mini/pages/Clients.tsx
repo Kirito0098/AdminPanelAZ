@@ -12,6 +12,7 @@ import {
   Trash2,
   UserRound,
 } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -44,7 +45,7 @@ import {
   updateUser,
 } from '@/api/users'
 import { getTgNodes } from '@/tg-mini/api'
-import { formatDate, formatDateTime } from '@/lib/datetime'
+import { formatDate, formatDateTime, parseTimestamp } from '@/lib/datetime'
 import { clientStatus } from '@/tg-mini/lib/clientStatus'
 import { clientsSubtitle } from '@/tg-mini/lib/subtitles'
 import { parseTrafficLimitGb } from '@/tg-mini/lib/trafficLimit'
@@ -92,11 +93,17 @@ function accessLabel(user: User): string {
 
 /** Admin «Абоненты» — аккаунты абонентов (паритет с веб «Пользователи», без CSV). */
 export default function Clients() {
+  const { features } = useTgAuth()
+  const [params, setParams] = useSearchParams()
+  const filter = params.get('filter')
+  const overviewLabel = filter === 'online' ? 'Онлайн за 5 мин'
+    : filter === 'expiring' ? 'Срок истекает в ближайшие 7 дней'
+    : filter === 'limit' ? 'Блокировка по трафику' : null
   const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState<StatusFilter>('all')
+  const [status, setStatus] = useState<StatusFilter>(filter === 'expired' ? 'expired' : 'all')
   const [selected, setSelected] = useState<User | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -120,7 +127,32 @@ export default function Clients() {
     void load()
   }, [load])
 
-  const subscribers = useMemo(() => users.filter((user) => user.role !== 'admin'), [users])
+  useEffect(() => {
+    if (params.get('create') === '1' && features.user_provisioning) {
+      setCreateOpen(true)
+      setParams({}, { replace: true })
+    }
+  }, [params, setParams, features.user_provisioning])
+
+  const subscribers = useMemo(() => {
+    const now = Date.now()
+    return users.filter((user) => {
+      if (user.role === 'admin') return false
+      if (filter === 'online') return user.online
+      if (filter === 'limit') return user.traffic_limit_blocked
+      if (filter === 'expiring') {
+        const until = parseTimestamp(user.access_until)
+        return until && clientStatus(user, now) === 'active' && until.getTime() <= now + 7 * 86400000
+      }
+      return true
+    })
+  }, [users, filter])
+
+  const clearFilters = () => {
+    setSearch('')
+    setStatus('all')
+    setParams({}, { replace: true })
+  }
 
   const counts = useMemo(() => {
     const totals = { all: subscribers.length, active: 0, suspended: 0, expired: 0 }
@@ -170,10 +202,23 @@ export default function Clients() {
         refreshing={loading}
       />
 
-      <Button type="button" className="w-full gap-2" onClick={() => setCreateOpen(true)}>
-        <Plus size={18} aria-hidden />
-        Создать абонента
-      </Button>
+      {features.user_provisioning && (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" className="flex-1 gap-2" onClick={() => setCreateOpen(true)}>
+            <Plus size={18} aria-hidden />
+            Создать абонента
+          </Button>
+          <Link className="inline-flex items-center rounded-lg border px-4 text-sm font-medium" to="/requests">
+            Заявки
+          </Link>
+        </div>
+      )}
+      {overviewLabel && (
+        <div className="flex items-center justify-between gap-2 text-sm">
+          <span>{overviewLabel}</span>
+          <Button type="button" variant="ghost" onClick={clearFilters}>Сбросить</Button>
+        </div>
+      )}
 
       {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
 
@@ -210,9 +255,9 @@ export default function Clients() {
       ) : !error && filtered.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <UserRound size={22} className="text-muted-foreground" aria-hidden />
-          <p className="text-sm font-medium">{subscribers.length ? 'Абоненты не найдены' : 'Пока нет абонентов'}</p>
+          <p className="text-sm font-medium">{subscribers.length || overviewLabel ? 'Абоненты не найдены' : 'Пока нет абонентов'}</p>
           {subscribers.length > 0 && (
-            <Button type="button" variant="outline" onClick={() => { setSearch(''); setStatus('all') }}>
+            <Button type="button" variant="outline" onClick={clearFilters}>
               Сбросить фильтры
             </Button>
           )}
@@ -247,7 +292,7 @@ export default function Clients() {
                   <span>{accessLabel(user)}</span>
                 </span>
                 <span className="tm-line">
-                  <span>Трафик</span>
+                  <span>{user.traffic_limit_blocked ? 'Трафик заблокирован' : 'Трафик'}</span>
                   <span>
                     {formatBytes(user.traffic_consumed_bytes ?? 0)}
                     {user.traffic_limit_bytes
@@ -393,10 +438,9 @@ function ClientActionsDialog({
     setVisibility(user?.visible_vpn_profiles?.protocols ?? [])
   }, [user])
 
-  const extend = (days: number) => {
-    if (user?.access_until) onExtend(days)
-    else setTermDays(days)
-  }
+  const nextExpiry = termDays === null ? null : new Date(
+    Math.max(Date.now(), parseTimestamp(user?.access_until)?.getTime() ?? 0) + termDays * 86400000,
+  )
 
   const loadHistory = (userId: number) => {
     setDetailLoading(true)
@@ -490,26 +534,28 @@ function ClientActionsDialog({
 
           {tab === 'actions' && (
             <>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="flex-1 gap-1.5"
-                  disabled={busy}
-                  onClick={() => extend(30)}
-                >
-                  <CalendarPlus size={15} /> +30 дн.
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="flex-1 gap-1.5"
-                  disabled={busy}
-                  onClick={() => extend(60)}
-                >
-                  <CalendarPlus size={15} /> +60 дн.
-                </Button>
-              </div>
+              {features.user_provisioning && (
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="flex-1 gap-1.5"
+                    disabled={busy}
+                    onClick={() => setTermDays(30)}
+                  >
+                    <CalendarPlus size={15} /> +30 дн.
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="flex-1 gap-1.5"
+                    disabled={busy}
+                    onClick={() => setTermDays(60)}
+                  >
+                    <CalendarPlus size={15} /> +60 дн.
+                  </Button>
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <Label htmlFor="traffic-limit">Лимит трафика, ГБ</Label>
@@ -755,9 +801,9 @@ function ClientActionsDialog({
         />
         <MiniConfirmDialog
           open={termDays !== null}
-          title="Поставить срок?"
-          description={`Сейчас доступ бессрочный. После продления он закончится через ${termDays} дн.`}
-          confirmLabel="Поставить срок"
+          title={user?.access_until ? `Продлить доступ на ${termDays} дн.?` : 'Заменить бессрочный доступ?'}
+          description={`${user?.username} · ${termDays} дн. Доступ до ${formatDateTime(nextExpiry)}. Счётчик трафика обнулится.`}
+          confirmLabel={user?.access_until ? 'Продлить' : 'Установить срок'}
           busy={busy}
           onConfirm={() => {
             if (termDays !== null) onExtend(termDays)

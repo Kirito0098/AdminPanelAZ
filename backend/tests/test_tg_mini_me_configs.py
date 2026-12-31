@@ -576,3 +576,24 @@ def test_stale_replica_policy_does_not_keep_a_plan_name(db, nodes):
     plan_remove_index(db, ivan, 2, confirm_deletions=True)
 
     assert json.loads(ivan.plan_config_indexes) == [1]
+
+
+def test_subscriber_requests_require_current_owner_and_telegram_link(tg_client, db):
+    from app.models import UserAccessRequest
+
+    ivan = _me_user(db, telegram_id="111")
+    other = _me_user(db, username="petr", telegram_id="222")
+    tg_client.app.dependency_overrides[get_tg_mini_user] = lambda: ivan
+    request = UserAccessRequest(user_id=ivan.id, telegram_id="111", request_type="extend_access", receipt_file_id="secret")
+    db.add(request)
+    db.flush()
+    db.add_all([
+        UserAccessRequest(user_id=ivan.id, telegram_id="222", request_type="extend_access"),
+        UserAccessRequest(user_id=other.id, telegram_id="111", request_type="add_config"),
+    ])
+    db.commit()
+
+    actions = tg_client.get("/api/tg-mini/me/configs").json()["subscriber_actions"]
+    assert actions["renew"] == {"id": request.id, "state": "pending", "receipt_received": True, "reason": None}
+    assert actions["pay_url"] is None
+    assert actions["device"] is None

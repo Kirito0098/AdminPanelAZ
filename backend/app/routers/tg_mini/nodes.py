@@ -83,3 +83,10 @@ def mini_activate_node(
         "node": _serialize_tg_node(node, active_id=active_id, db=db),
         "health": health,
     }
+
+
+@router.get("/overview")
+def mini_admin_overview(db: Session = Depends(get_db), _: User = Depends(require_tg_mini_admin)):
+    from app.services.tg_mini_overview import admin_overview
+
+    return admin_overview(db)

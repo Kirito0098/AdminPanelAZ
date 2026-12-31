@@ -1,0 +1,38 @@
+.subscriber-select {
+  display: block;
+  width: 100%;
+  margin-top: .5rem;
+  padding: .65rem;
+  min-height: 44px;
+  color: hsl(var(--foreground));
+  background: hsl(var(--background));
+  border: 1px solid hsl(var(--border));
+  border-radius: .625rem;
+  font-size: 1rem;
+  text-overflow: ellipsis;
+}
+
+.subscriber-devices, .subscriber-renew summary {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  min-height: 44px;
+  font-size: .875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.subscriber-devices {
+  padding-top: .75rem;
+  border-top: 1px solid hsl(var(--border));
+}
+
+.subscriber-devices span {
+  margin-left: auto;
+  color: hsl(var(--muted-foreground));
+  font-weight: 400;
+}
+
+.subscriber-renew summary::-webkit-details-marker { display: none; }
+.subscriber-renew summary svg:last-child { margin-left: auto; }
+.subscriber-renew[open] summary svg:last-child { transform: rotate(90deg); }

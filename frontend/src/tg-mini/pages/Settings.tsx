@@ -399,7 +399,7 @@ export default function Settings() {
   }
   return (
     <div className="tg-mini-dashboard space-y-3">
-      <MiniPageHeader title="Настройки" onRefresh={refresh} refreshing={refreshing} />
+      <MiniPageHeader title={isAdmin ? "Настройки" : "Профиль"} onRefresh={refresh} refreshing={refreshing} />
       {error && (
         <div className="tg-mini-inline-alert" role="alert">
           {error}
@@ -428,16 +428,16 @@ export default function Settings() {
               </p>
             </div>
           </div>
-          <div className="mini-account">
-            <div>
-              <span>{LABEL_TELEGRAM_ID}</span>
-              {notify?.telegram_id ? (
-                <CopyableValue value={notify.telegram_id} label={LABEL_TELEGRAM_ID} />
-              ) : (
-                <span>{notify ? 'Не привязан' : '—'}</span>
-              )}
-            </div>
-            {isAdmin && (
+          {isAdmin && (
+            <div className="mini-account">
+              <div>
+                <span>{LABEL_TELEGRAM_ID}</span>
+                {notify?.telegram_id ? (
+                  <CopyableValue value={notify.telegram_id} label={LABEL_TELEGRAM_ID} />
+                ) : (
+                  <span>{notify ? 'Не привязан' : '—'}</span>
+                )}
+              </div>
               <div>
                 <span>IP сервера</span>
                 {settings?.server_ip ? (
@@ -446,16 +446,14 @@ export default function Settings() {
                   <span>Не задан</span>
                 )}
               </div>
-            )}
-            {isAdmin && (
               <div>
                 <span>Telegram-бот</span>
                 <span>
                   {(telegram?.bot_token_set ?? settings?.bot_configured) ? 'Настроен' : 'Нет токена'}
                 </span>
               </div>
-            )}
-          </div>
+            </div>
+          )}
           {notify && !notify.telegram_id && (
             <p className="text-xs text-muted-foreground">
               Отправьте боту команду /link с кодом из раздела «Мой профиль» в веб-панели.

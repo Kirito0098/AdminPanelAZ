@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import func, or_, true
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.auth import bearer_session_id, get_current_user, get_password_hash, require_admin, tg_mini_token_allowed
@@ -18,7 +18,6 @@ from app.models import (
     BackgroundTask,
     Node,
     NodeStatus,
-    TrafficSessionState,
     User,
     UserAccessRequest,
     UserActionLog,
@@ -118,6 +117,7 @@ from app.services.node_manager import get_adapter_for_node, node_metadata_dict
 from app.services.node_sync.groups import require_ha_primary_for_client_ops
 from app.services.config_provisioning import deprovision_config
 from app.services.chart_timezone import resolve_chart_timezone
+from app.services.traffic.active_clients import db_online_owner_ids
 from app.services.traffic.user_stats import collect_user_traffic
 from app.services.node_sync.policy_sync import maybe_replicate_policy_op
 from app.services.user_blocks import (
@@ -520,33 +520,10 @@ def _user_list_online(db: Session, users: list[User]) -> dict[int, bool]:
     """Есть ли у абонента активная VPN-сессия (по owned-конфигам)."""
     if not get_feature_service().is_enabled("traffic_sync"):
         return {}
-    ids = [u.id for u in users]
-    if not ids:
+    if not users:
         return {}
-    owned = (
-        db.query(VpnConfig.owner_id, VpnConfig.client_name)
-        .filter(VpnConfig.owner_id.in_(ids), VpnConfig.ha_primary_config_id.is_(None))
-        .all()
-    )
-    names_by_user: dict[int, set[str]] = {}
-    for owner_id, client_name in owned:
-        name = (client_name or "").strip()
-        if name:
-            names_by_user.setdefault(owner_id, set()).add(name)
-    all_names = {n for names in names_by_user.values() for n in names}
-    if not all_names:
-        return {}
-    threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=5)
-    # Few sessions are active but the history is long: read the active ones through the partial index
-    # (needs ``= 1`` and no filter by name) and match names here.
-    active_names = {
-        name
-        for name, last_seen_at in db.query(TrafficSessionState.common_name, TrafficSessionState.last_seen_at).filter(
-            TrafficSessionState.is_active == true()
-        )
-        if last_seen_at is not None and last_seen_at >= threshold
-    }
-    return {u.id: bool(names_by_user.get(u.id, set()) & active_names) for u in users}
+    online = db_online_owner_ids(db, datetime.now(timezone.utc).replace(tzinfo=None))
+    return {user.id: user.id in online for user in users}
 
 
 @router.post("", response_model=UserResponse, status_code=status.HTTP_201_CREATED)

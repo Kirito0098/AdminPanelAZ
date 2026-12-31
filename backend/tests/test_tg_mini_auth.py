@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -79,4 +80,31 @@ def test_mini_app_login_respects_disabled_audit_log(monkeypatch):
         assert db.query(UserActionLog).count() == 0
     finally:
         db.close()
+        engine.dispose()
+
+
+@pytest.mark.parametrize("code", ["tg_expired", "tg_invalid", "tg_disabled", "tg_unlinked"])
+def test_failed_mini_app_auth_has_distinct_reason_and_no_session(monkeypatch, code):
+    engine, factory = _sqlite_factory()
+    try:
+        with factory() as db:
+            client = _mini_app_client(monkeypatch, db)
+            monkeypatch.setattr(tg_mini_root.admin_notify_service, "send_tg_login_unlinked", lambda *a, **k: None)
+            if code == "tg_disabled":
+                user = _mini_app_user(db)
+                user.is_active = False
+                db.commit()
+            if code in {"tg_expired", "tg_invalid"}:
+                def reject(*args, **kwargs):
+                    if code == "tg_expired":
+                        raise tg_mini_auth.TelegramInitDataExpired()
+                    raise ValueError()
+
+                monkeypatch.setattr(tg_mini_root, "_verify_telegram_init_data", reject)
+            response = client.post("/api/tg-mini/auth", json={"init_data": "signed"})
+            assert response.status_code == 401
+            assert response.json()["detail"]["code"] == code
+            assert "access_token" not in response.json()
+            assert not response.cookies
+    finally:
         engine.dispose()

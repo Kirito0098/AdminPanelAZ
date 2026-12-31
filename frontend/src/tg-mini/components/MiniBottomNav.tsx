@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   FileKey,
-  KeyRound,
-  Inbox,
+  LayoutDashboard,
+  Ellipsis,
+  Smartphone,
+  Shield,
   MessagesSquare,
   Settings,
   Users,
@@ -27,38 +29,22 @@ interface MiniTabItem {
 
 function userTabs(unreadMessages: number): MiniTabItem[] {
   return [
-    { to: '/', label: 'Конфиги', icon: FileKey, end: true },
-    {
-      to: '/messages',
-      label: 'Чат',
-      icon: MessagesSquare,
-      badge: unreadMessages,
-      badgeLabel: 'непрочитанных',
-      featureKey: 'user_messaging',
-    },
-    { to: '/settings', label: 'Настройки', icon: Settings },
+    { to: '/', label: 'Мой VPN', icon: Shield, end: true },
+    { to: '/devices', label: 'Устройства', icon: Smartphone },
+    { to: '/messages', label: 'Поддержка', icon: MessagesSquare, badge: unreadMessages,
+      badgeLabel: 'непрочитанных', featureKey: 'user_messaging' },
+    { to: '/settings', label: 'Профиль', icon: Settings },
   ]
 }
 
 function adminTabs(pendingRequests: number, unreadMessages: number): MiniTabItem[] {
   return [
-    { to: '/', label: 'Конфиги', icon: FileKey, end: true },
-    { to: '/clients', label: 'Абоненты', icon: Users },
-    {
-      to: '/requests',
-      label: 'Заявки',
-      icon: Inbox,
-      badge: pendingRequests,
-    },
-    {
-      to: '/messages',
-      label: 'Обращения',
-      icon: MessagesSquare,
-      badge: unreadMessages,
-      badgeLabel: 'непрочитанных',
-      featureKey: 'user_messaging',
-    },
-    { to: '/unlock-codes', label: 'Ключи продления', shortLabel: 'Ключи', icon: KeyRound, featureKey: 'unlock_codes' },
+    { to: '/', label: 'Обзор', icon: LayoutDashboard, end: true, badge: pendingRequests, badgeLabel: 'заявок' },
+    { to: '/clients', label: 'Абоненты', icon: Users, featureKey: 'user_management' },
+    { to: '/configs', label: 'Конфиги', icon: FileKey },
+    { to: '/messages', label: 'Обращения', icon: MessagesSquare, badge: unreadMessages,
+      badgeLabel: 'непрочитанных', featureKey: 'user_messaging' },
+    { to: '/more', label: 'Ещё', icon: Ellipsis },
   ]
 }
 
@@ -90,17 +76,19 @@ export default function MiniBottomNav({ isAdmin, features }: MiniBottomNavProps)
   const [pendingRequests, setPendingRequests] = useState(0)
   const [unreadMessages, setUnreadMessages] = useState(0)
   const { pathname } = useLocation()
+  const requestsEnabled = isAdmin && Boolean(features?.user_provisioning)
   const chatEnabled = Boolean(features?.user_messaging)
 
   // restartKey: после одобрения заявки счётчик не должен ждать следующего
   // опроса — смена экрана обновляет бейдж сразу (Fider #46).
   const loadPending = () => {
+    if (!requestsEnabled) return
     void getRequestsCount('pending')
       .then((count) => setPendingRequests(count))
       .catch(() => {})
   }
   useIntervalWhenVisible(loadPending, 60_000, {
-    enabled: isAdmin,
+    enabled: requestsEnabled,
     runOnMount: true,
     onBecomeVisible: loadPending,
     restartKey: pathname,
@@ -110,12 +98,17 @@ export default function MiniBottomNav({ isAdmin, features }: MiniBottomNavProps)
     if (!chatEnabled) setUnreadMessages(0)
   }, [chatEnabled])
 
-  const loadUnread = () => {
+  const loadUnread = useCallback(() => {
     const request = isAdmin ? getTgMessagesUnreadTotal() : getTgMeMessagesUnread()
     void request
       .then((data) => setUnreadMessages(data.count))
       .catch(() => {})
-  }
+  }, [isAdmin])
+  useEffect(() => {
+    if (!chatEnabled) return
+    window.addEventListener('mini:messages-read', loadUnread)
+    return () => window.removeEventListener('mini:messages-read', loadUnread)
+  }, [chatEnabled, loadUnread])
   useIntervalWhenVisible(loadUnread, 30_000, {
     enabled: chatEnabled,
     runOnMount: true,
@@ -123,7 +116,7 @@ export default function MiniBottomNav({ isAdmin, features }: MiniBottomNavProps)
     restartKey: pathname,
   })
 
-  const tabs = miniTabsForRole(isAdmin, pendingRequests, unreadMessages, features)
+  const tabs = miniTabsForRole(isAdmin, requestsEnabled ? pendingRequests : 0, unreadMessages, features)
   const compact = tabs.length > 3
 
   return (
@@ -134,12 +127,12 @@ export default function MiniBottomNav({ isAdmin, features }: MiniBottomNavProps)
         return (
           <NavLink
             key={tab.to}
-            to={tab.to === '/' && pathname === '/configs' ? '/configs' : tab.to}
+            to={tab.to}
             end={tab.end}
             title={tab.label}
             aria-label={tab.badge ? [tab.label, tab.badge, tab.badgeLabel ?? 'ожидает'].join(' ') : tab.label}
             onClick={hapticSelect}
-            className={({ isActive }) => cn('tg-mini-tab', isActive && 'is-active')}
+            className={({ isActive }) => cn('tg-mini-tab', (isActive || (tab.to === '/more' && ['/settings', '/unlock-codes'].includes(pathname)) || (tab.to === '/' && pathname === '/requests')) && 'is-active')}
           >
             <span className="tg-mini-tab-icon-wrap">
               <Icon size={compact ? 20 : 22} className="tg-mini-tab-icon" aria-hidden />

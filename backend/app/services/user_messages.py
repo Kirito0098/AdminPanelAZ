@@ -128,6 +128,7 @@ def list_threads(
     *,
     query: str | None = None,
     unread_only: bool = False,
+    awaiting_reply: bool = False,
     limit: int = 50,
     offset: int = 0,
     before_last_message_id: int | None = None,
@@ -161,6 +162,8 @@ def list_threads(
     )
     if query:
         rows = rows.filter(User.username.ilike(f"%{query}%"))
+    if awaiting_reply:
+        rows = rows.filter(UserMessage.direction == DIRECTION_IN)
     if unread_only:
         rows = rows.filter(func.coalesce(unread.c.unread_count, 0) > 0)
     if before_last_message_id is not None:
@@ -222,17 +225,18 @@ def unread_for_user_side(db: Session, *, user_id: int) -> int:
     return int(count or 0)
 
 
-def mark_read_by_user(db: Session, *, user_id: int) -> int:
-    """Отметить ответы администратора прочитанными абонентом."""
-    updated = (
-        db.query(UserMessage)
-        .filter(
-            UserMessage.user_id == user_id,
-            UserMessage.direction == DIRECTION_OUT,
-            UserMessage.read_by_user_at.is_(None),
-        )
-        .update({UserMessage.read_by_user_at: _now()}, synchronize_session=False)
+def mark_read_by_user(db: Session, *, user_id: int, ids: list[int] | None = None) -> int:
+    """Отметить показанные ответы администратора. Старые клиенты не передают ids."""
+    query = db.query(UserMessage).filter(
+        UserMessage.user_id == user_id,
+        UserMessage.direction == DIRECTION_OUT,
+        UserMessage.read_by_user_at.is_(None),
     )
+    if ids is not None:
+        if not ids:
+            return 0
+        query = query.filter(UserMessage.id.in_(set(ids)))
+    updated = query.update({UserMessage.read_by_user_at: _now()}, synchronize_session=False)
     db.commit()
     return int(updated or 0)
 

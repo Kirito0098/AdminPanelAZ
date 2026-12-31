@@ -25,6 +25,18 @@ async def handle_start(ctx: BotContext, *, payload: str | None = None, refresh_c
 
 async def _show_start(ctx: BotContext, payload: str | None) -> None:
     reset_user_flows(ctx.telegram_user_id)
+    if ctx.user is None and str(ctx.chat_id) == ctx.telegram_user_id:
+        # Public links only navigate. Applying and cancelling both require a separate tap in chat.
+        action = {
+            "guest_access": "how_to_connect",
+            "guest_status": "my_request",
+            "guest_link": "link_code",
+        }.get(payload)
+        if action:
+            from app.services.telegram_bot_handlers.menu import _dispatch_action
+
+            await _dispatch_action(ctx, action)
+            return
     if payload and payload.startswith("node_"):
         from app.services.telegram_bot_handlers.nodes import handle_node_detail
 
@@ -38,6 +50,12 @@ async def _show_start(ctx: BotContext, payload: str | None) -> None:
         from app.services.telegram_bot_handlers.chat import handle_admin_chat
 
         await handle_admin_chat(ctx)
+        return
+    if payload == "add_device":
+        from app.services.telegram_bot_handlers.subscriber import handle_subscriber_action
+
+        # Show the existing confirmation screen. Opening a link must not submit a request.
+        await handle_subscriber_action(ctx, "devices")
         return
     if payload == "pay":
         from app.services.telegram_bot_handlers.access_requests import handle_pay_request

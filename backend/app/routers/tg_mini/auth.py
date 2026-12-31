@@ -12,7 +12,7 @@ from app.services.action_log import log_action
 from app.services.tg_mini_asset_marker import set_tg_mini_asset_marker_cookie
 from app.services.tg_mini_auth_rate_limit import tg_mini_auth_rate_limit_service
 
-from .helpers import TelegramAuthRequest
+from .helpers import TelegramAuthRequest, TelegramInitDataExpired
 
 router = APIRouter()
 
@@ -38,14 +38,25 @@ def tg_auth(
         max_age_raw = root._get_setting(db, "telegram_auth_max_age_seconds")
         max_age = int(max_age_raw) if max_age_raw.isdigit() else 300
         tg_user = root._verify_telegram_init_data(payload.init_data, token, max_age=max_age)
+    except TelegramInitDataExpired as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "tg_expired", "message": "Срок входа истёк. Откройте приложение заново."},
+        ) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "tg_invalid", "message": "Не удалось проверить данные Telegram"},
+        ) from exc
     tg_id = str(tg_user.get("id") or "").strip()
     if not tg_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="init_data не содержит пользователя Telegram")
     user = db.query(User).filter(User.telegram_id == tg_id).first()
     if user is not None and not user.is_active:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Пользователь отключён")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "tg_disabled", "message": "Пользователь отключён"},
+        )
     if not user:
         root.admin_notify_service.send_tg_login_unlinked(
             db,
@@ -56,7 +67,7 @@ def tg_auth(
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Этот Telegram аккаунт не привязан ни к одному пользователю панели",
+            detail={"code": "tg_unlinked", "message": "Этот аккаунт Telegram не привязан к панели"},
         )
     if get_settings().audit_log_enabled:
         log_action(

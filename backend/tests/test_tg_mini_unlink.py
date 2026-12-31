@@ -81,7 +81,7 @@ def test_tg_auth_does_not_auto_relink_tg_username(monkeypatch):
         tg_auth(payload=payload, request=request, response=Response(), db=db)
 
     assert exc.value.status_code == 401
-    assert "не привязан" in exc.value.detail
+    assert exc.value.detail["code"] == "tg_unlinked"
     assert orphan.telegram_id is None
     db.commit.assert_not_called()
     notify.assert_called_once()

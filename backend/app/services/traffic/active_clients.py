@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime, timedelta
 from threading import Lock
 
 from sqlalchemy import true
 from sqlalchemy.orm import Session
 
-from app.models import Node, TrafficSessionState
+from app.models import Node, TrafficSessionState, User, UserRole, VpnConfig
+from app.services.protocols import protocol_from_profile
 from app.services.node_manager import is_vpn_node, get_adapter_for_node
 from app.services.traffic.collector import _summary_protocol_key, protocol_type_from_profile
 from app.services.wireguard_status import wireguard_peer_is_online
@@ -114,3 +116,29 @@ def live_active_names_for_node(
 ) -> set[str]:
     """Protocol-agnostic union of :func:`live_active_names_by_protocol_for_node`."""
     return union_active_names(live_active_names_by_protocol_for_node(db, node, ttl_seconds=ttl_seconds))
+
+
+def db_online_owner_ids(db: Session, now: datetime, *, subscribers_only: bool = False) -> set[int]:
+    """Match fresh sessions to their owners by node, name and VPN family.
+
+    HA shadows share the primary's owner. Sessions on either node count once.
+    """
+    rows = (
+        db.query(VpnConfig.owner_id, VpnConfig.vpn_type, TrafficSessionState.profile)
+        .select_from(TrafficSessionState)
+        .join(
+            VpnConfig,
+            (VpnConfig.node_id == TrafficSessionState.node_id)
+            & (VpnConfig.client_name == TrafficSessionState.common_name),
+        )
+        .filter(
+            TrafficSessionState.is_active == true(),
+            TrafficSessionState.last_seen_at >= now - timedelta(minutes=5),
+            TrafficSessionState.common_name != "",
+        )
+    )
+    if subscribers_only:
+        rows = rows.join(User, User.id == VpnConfig.owner_id).filter(
+            User.role == UserRole.user, User.provision_state != "pending_deletion"
+        )
+    return {owner_id for owner_id, vpn_type, profile in rows if vpn_type.value == protocol_from_profile(profile)}

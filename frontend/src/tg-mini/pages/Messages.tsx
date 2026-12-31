@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronLeft, Loader2, MessagesSquare, Search, Send, X } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -14,6 +14,7 @@ import {
   getTgMessageThread,
   getTgMessageThreads,
   markTgMeMessagesRead,
+  markTgThreadRead,
   sendTgMeMessage,
   sendTgMessageThread,
 } from '@/tg-mini/api'
@@ -31,9 +32,13 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.message : fallback
 }
 
-/** Лента приходит по возрастанию id (новые в конце) — сравниваем хвост, чтобы не дёргать DOM зря. */
-function sameFeed(prev: UserMessageItem[], next: UserMessageItem[]): boolean {
-  return prev.length === next.length && prev[prev.length - 1]?.id === next[next.length - 1]?.id
+// A polling page overlaps the loaded tail. Keep messages pushed out of that page.
+function mergeFeed(prev: UserMessageItem[], next: UserMessageItem[]): UserMessageItem[] {
+  if (!prev.length || !next.length) return next
+  const last = prev[prev.length - 1].id
+  if (next[next.length - 1].id === last) return prev
+  const overlap = next.findIndex((row) => row.id === last)
+  return overlap < 0 ? next : [...prev, ...next.slice(overlap + 1)]
 }
 
 function useMessageLimits(): MessageLimits | undefined {
@@ -54,7 +59,58 @@ function useMessageLimits(): MessageLimits | undefined {
   return limits
 }
 
+// Keep the read cursor local to this mounted conversation. A long message is
+// acknowledged when its final line enters the visible feed, not when fetched.
+function useReadReceipts(
+  container: React.RefObject<HTMLDivElement>,
+  messages: UserMessageItem[],
+  userId?: number,
+  onRead?: () => void,
+) {
+  const submitted = useRef(new Set<number>())
+  const callback = useRef(onRead)
+  callback.current = onRead
+  useEffect(() => {
+    const node = container.current
+    if (!node) return
+    const check = () => {
+      if (document.hidden) return
+      const box = node.getBoundingClientRect()
+      const ids: number[] = []
+      for (const row of node.querySelectorAll<HTMLElement>('[data-incoming]')) {
+        const id = Number(row.dataset.incoming)
+        if (submitted.current.has(id)) continue
+        const rect = row.getBoundingClientRect()
+        if (rect.bottom <= Math.max(0, box.top) || rect.bottom > Math.min(innerHeight, box.bottom) + 1) continue
+        ids.push(id)
+        submitted.current.add(id)
+      }
+      if (!ids.length) return
+      const receipt = userId ? markTgThreadRead(userId, ids) : markTgMeMessagesRead(ids)
+      void receipt.then(() => {
+        callback.current?.()
+        window.dispatchEvent(new Event('mini:messages-read'))
+      }).catch(() => ids.forEach((id) => submitted.current.delete(id)))
+    }
+    check()
+    node.addEventListener('scroll', check, { passive: true })
+    window.addEventListener('scroll', check, { passive: true })
+    window.addEventListener('resize', check)
+    document.addEventListener('visibilitychange', check)
+    const timer = window.setInterval(check, POLL_MS)
+    return () => {
+      node.removeEventListener('scroll', check)
+      window.removeEventListener('scroll', check)
+      window.removeEventListener('resize', check)
+      document.removeEventListener('visibilitychange', check)
+      window.clearInterval(timer)
+    }
+  }, [container, messages, userId])
+}
+
 interface ChatFeedProps {
+  userId?: number
+  onRead?: () => void
   messages: UserMessageItem[]
   /** Направление собственных сообщений: у абонента 'in', у админа 'out'. */
   ownDirection: 'in' | 'out'
@@ -71,7 +127,9 @@ interface ChatFeedProps {
 }
 
 function ChatFeed({
-  messages,
+  messages: recent,
+  userId,
+  onRead,
   ownDirection,
   loading,
   sending,
@@ -88,12 +146,51 @@ function ChatFeed({
   const follow = useRef(true)
   const limits = useMessageLimits()
 
+  const [history, setHistory] = useState<UserMessageItem[]>([])
+  const [earlier, setEarlier] = useState(true)
+  const [fetching, setFetching] = useState(false)
+  const [historyError, setHistoryError] = useState(false)
+  const anchor = useRef<{ id: number; top: number } | null>(null)
+  const firstRecent = recent[0]?.id ?? 0
+  const messages = useMemo(() => [...history.filter((row) => row.id < firstRecent), ...recent],
+    [firstRecent, history, recent])
+  const hasOlder = earlier && (history.length > 0 || recent.length >= FEED_LIMIT)
+  const loadOlder = async () => {
+    if (fetching || !messages.length) return
+    setFetching(true)
+    setHistoryError(false)
+    const beforeId = messages[0].id
+    const params = { beforeId, limit: FEED_LIMIT }
+    try {
+      const rows = userId
+        ? await getTgMessageThread(userId, { ...params, markRead: false })
+        : await getTgMeMessages(params)
+      const first = feed.current?.querySelector<HTMLElement>(`[data-message="${beforeId}"]`)
+      if (first) anchor.current = { id: beforeId, top: first.getBoundingClientRect().top }
+      setHistory((prev) => [...rows, ...prev])
+      setEarlier(rows.length === FEED_LIMIT)
+    } catch {
+      setHistoryError(true)
+    } finally {
+      setFetching(false)
+    }
+  }
+  useLayoutEffect(() => {
+    const saved = anchor.current
+    if (!saved || !feed.current) return
+    const first = feed.current.querySelector<HTMLElement>(`[data-message="${saved.id}"]`)
+    if (first) feed.current.scrollTop += first.getBoundingClientRect().top - saved.top
+    anchor.current = null
+  }, [history])
+
   const limit = feedMaxLength(ownDirection, limits)
   const latest = messages[messages.length - 1]
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = feed.current
     if (node && (follow.current || latest?.direction === ownDirection)) node.scrollTop = node.scrollHeight
   }, [latest?.id, latest?.direction, ownDirection])
+
+  useReadReceipts(feed, messages, userId, onRead)
 
   return (
     <div className="tg-mini-chat">
@@ -105,6 +202,12 @@ function ChatFeed({
           follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 50
         }}
       >
+        {hasOlder && (
+          <Button type="button" className="shrink-0 self-center" variant="ghost" disabled={fetching}
+            onClick={() => void loadOlder()}>
+            {fetching ? 'Загрузка…' : historyError ? 'Повторить загрузку' : 'Загрузить предыдущие'}
+          </Button>
+        )}
         {loading && messages.length === 0 ? (
           <p className="tg-mini-chat-note">Загрузка…</p>
         ) : messages.length === 0 && !error ? (
@@ -117,7 +220,9 @@ function ChatFeed({
           messages.map((message) => {
             const own = message.direction === ownDirection
             return (
-              <div key={message.id} className={cn('tg-mini-chat-row', own && 'is-own')}>
+              <div key={message.id} data-message={message.id}
+                data-incoming={!own && !(userId && message.read_by_admin_at) ? message.id : undefined}
+                className={cn('tg-mini-chat-row', own && 'is-own')}>
                 <div className={cn('tg-mini-chat-bubble', own && 'is-own')}>
                   <p className="tg-mini-chat-text">{message.text}</p>
                   <p className="tg-mini-chat-time">
@@ -197,33 +302,20 @@ function SubscriberChat() {
   const [sending, setSending] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const feedKeyRef = useRef<string | null>(null)
-
-  const markRead = useCallback(() => {
-    void markTgMeMessagesRead().catch(() => {
-      // Счётчик непрочитанных не критичен — следующая загрузка повторит.
-    })
-  }, [])
-
   const load = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true)
       try {
         const next = await getTgMeMessages({ limit: FEED_LIMIT })
-        const key = next.length ? `${next.length}:${next[next.length - 1].id}` : '0'
-        const changed = key !== feedKeyRef.current
-        feedKeyRef.current = key
-        setMessages((prev) => (sameFeed(prev, next) ? prev : next))
+        setMessages((prev) => mergeFeed(prev, next))
         setError(null)
-        // Тихий опрос раз в 7 с не должен писать «прочитано», если ничего не пришло.
-        if (changed) markRead()
       } catch (err) {
         if (!silent) setError(errorText(err, 'Не удалось загрузить переписку'))
       } finally {
         if (!silent) setLoading(false)
       }
     },
-    [markRead],
+    [],
   )
 
   useEffect(() => {
@@ -262,7 +354,7 @@ function SubscriberChat() {
   return (
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
-        title="Чат"
+        title="Поддержка"
         subtitle="Переписка с администратором"
         onRefresh={() => void refresh()}
         refreshing={refreshing}
@@ -311,12 +403,10 @@ function AdminThreadFeed({ thread, onActivity, draft, setDraft }: AdminThreadFee
       try {
         const next = await getTgMessageThread(thread.user_id, {
           limit: FEED_LIMIT,
-          markRead: !silent,
+          markRead: false,
         })
-        setMessages((prev) => (sameFeed(prev, next) ? prev : next))
+        setMessages((prev) => mergeFeed(prev, next))
         setError(null)
-        // Открытие диалога помечает входящие прочитанными на сервере — обновляем список.
-        if (!silent) onActivityRef.current()
       } catch (err) {
         if (!silent) setError(errorText(err, 'Не удалось загрузить переписку'))
       } finally {
@@ -357,6 +447,8 @@ function AdminThreadFeed({ thread, onActivity, draft, setDraft }: AdminThreadFee
     <ChatFeed
       messages={messages}
       ownDirection="out"
+      userId={thread.user_id}
+      onRead={onActivity}
       loading={loading}
       sending={sending}
       draft={draft}
@@ -372,31 +464,42 @@ function AdminThreadFeed({ thread, onActivity, draft, setDraft }: AdminThreadFee
 }
 
 /** Админ: список диалогов и лента выбранного абонента. */
-function AdminChat() {
+function AdminChat({ unread }: { unread: boolean }) {
   const [threads, setThreads] = useState<MessageThread[]>([])
-  const [filter, setFilter] = useState<'all' | 'pending' | 'unread'>('all')
+  const [pages, setPages] = useState<number[]>([])
+  const [hasNext, setHasNext] = useState(false)
+  const [filter, changeFilter] = useState<'all' | 'pending' | 'unread'>(unread ? 'unread' : 'all')
   const [drafts, setDrafts] = useState<Record<number, string>>({})
   const request = useRef(0)
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
+  const setFilter = (value: typeof filter) => {
+    setPages([])
+    changeFilter(value)
+  }
   const [selected, setSelected] = useState<MessageThread | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setQuery(search.trim()), 300)
+    if (search.trim() === query) return
+    const timer = window.setTimeout(() => {
+      setPages([])
+      setQuery(search.trim())
+    }, 300)
     return () => window.clearTimeout(timer)
-  }, [search])
+  }, [search, query])
 
   const loadThreads = useCallback(
     async (silent = false) => {
       const id = ++request.current
       if (!silent) setLoading(true)
       try {
-        const data = await getTgMessageThreads({ q: query || undefined })
+        const data = await getTgMessageThreads({ q: query || undefined, filter, before: pages[pages.length - 1], limit: FEED_LIMIT + 1 })
         if (request.current !== id) return
-        setThreads(data)
+        setThreads(data.slice(0, FEED_LIMIT))
+        setHasNext(data.length > FEED_LIMIT)
         setError(null)
       } catch (err) {
         if (request.current === id && !silent) setError(errorText(err, 'Не удалось загрузить диалоги'))
@@ -404,7 +507,7 @@ function AdminChat() {
         if (request.current === id) setLoading(false)
       }
     },
-    [query],
+    [query, filter, pages],
   )
 
   useEffect(() => {
@@ -471,25 +574,20 @@ function AdminChat() {
     )
   }
 
-  const groups = {
-    all: threads,
-    pending: threads.filter((thread) => thread.last_direction === 'in'),
-    unread: threads.filter((thread) => thread.unread_count > 0),
-  }
-  const visible = groups[filter]
+  const visible = threads
   const labels = { all: 'Все', pending: 'Без ответа', unread: 'Новые' }
   return (
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
         title="Обращения"
-        subtitle={threadsSubtitle(threads.length)}
+        subtitle={hasNext || pages.length ? `Страница ${pages.length + 1}` : threadsSubtitle(threads.length)}
         onRefresh={() => void refresh()}
         refreshing={refreshing}
       />
       <div className="mini-sections" role="group" aria-label="Фильтр обращений">
         {(['all', 'pending', 'unread'] as const).map((key) => (
           <button key={key} type="button" aria-pressed={key === filter} onClick={() => setFilter(key)}>
-            {labels[key]} <span>{groups[key].length}</span>
+            {labels[key]}
           </button>
         ))}
       </div>
@@ -498,6 +596,7 @@ function AdminChat() {
         <Input
           value={search}
           onChange={(event) => setSearch(event.target.value)}
+          maxLength={64}
           placeholder="Поиск по логину"
           className="tg-mini-search-input pr-11"
           aria-label="Поиск диалогов"
@@ -520,7 +619,7 @@ function AdminChat() {
         <div className="tg-mini-filter-empty">
           <MessagesSquare size={24} className="text-primary" aria-hidden />
           <p className="text-sm font-medium">
-            {query
+            {pages.length ? 'На этой странице больше нет обращений' : query
               ? 'Нет совпадений'
               : filter === 'pending'
                 ? 'Все обращения получили ответ'
@@ -586,11 +685,19 @@ function AdminChat() {
           </div>
         )
       )}
+      {(hasNext || pages.length > 0) && (
+        <div className="flex items-center justify-between gap-2">
+          <Button type="button" variant="outline" disabled={!pages.length || loading}
+            onClick={() => setPages((prev) => prev.slice(0, -1))}>Назад</Button>
+          <Button type="button" variant="outline" disabled={!hasNext || loading}
+            onClick={() => setPages((prev) => [...prev, threads[threads.length - 1].last_message_id])}>Далее</Button>
+        </div>
+      )}
     </div>
   )
 }
 
-export default function Messages() {
+export default function Messages({ unread = false }: { unread?: boolean }) {
   const { isAdmin } = useTgAuth()
-  return isAdmin ? <AdminChat /> : <SubscriberChat />
+  return isAdmin ? <AdminChat unread={unread} /> : <SubscriberChat />
 }

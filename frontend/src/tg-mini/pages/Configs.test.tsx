@@ -93,23 +93,23 @@ afterEach(() => {
 describe('UserConfigs error state', () => {
   it('shows a retry and no empty state when the load fails', async () => {
     api.getTgMeConfigs.mockRejectedValueOnce(new ApiError('Сеть недоступна', 500))
-    render(<Configs />)
+    render(<Configs devices />)
 
     expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy()
-    expect(screen.queryByText('Нет конфигов')).toBeNull()
+    expect(screen.queryByText('Пока нет профилей')).toBeNull()
   })
 })
 
 describe('UserConfigs', () => {
   it('offers exactly the subscriber create button and no unreachable admin parts', async () => {
-    render(<Configs />)
+    render(<Configs devices />)
 
-    expect(await screen.findByRole('button', { name: /Добавить конфиг/ })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: /Добавить устройство/ })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Создать конфиг/ })).toBeNull()
   })
 
   it('removes a plan name only after explicit confirmation and passes confirm_deletions', async () => {
-    render(<Configs />)
+    render(<Configs devices />)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Удалить имя ivan-2' }))
     expect(screen.getByRole('button', { name: 'Удалить' })).toBeTruthy()
@@ -128,9 +128,9 @@ describe('UserConfigs', () => {
       status: 'failed',
       message: 'сервер не ответил',
     } as never)
-    render(<Configs />)
+    render(<Configs devices />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /Добавить конфиг/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Добавить устройство/ }))
 
     expect(await screen.findByText('сервер не ответил')).toBeTruthy()
     expect(api.getTgMeTask).toHaveBeenCalledWith('task-2')

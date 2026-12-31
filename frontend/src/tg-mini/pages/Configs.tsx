@@ -27,6 +27,7 @@ import { useBackgroundTaskPoll } from '@/hooks/useBackgroundTaskPoll'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import { getConfigQuota } from '@/api/configs'
 import {
+  type SubscriberActions,
   createTgMePlanConfig,
   deleteTgMePlanConfig,
   getTgConfigFiles,
@@ -36,9 +37,10 @@ import {
   sendTgConfig,
 } from '@/tg-mini/api'
 import { closedAccessCopy } from '@/lib/closedAccess'
+import { protocolLabel } from '@/lib/vpnTypes'
 import { formatDate } from '@/lib/datetime'
 import { pluralRu } from '@/lib/plural'
-import { configsSubtitle } from '@/tg-mini/lib/subtitles'
+import { ConnectCard, RequestStatus } from '@/tg-mini/components/SubscriberActions'
 import { formatBytes } from '@/lib/trafficFormat'
 import { cn } from '@/lib/utils'
 import { openExternalLink } from '@/tg-mini/lib/shareDownloadLink'
@@ -69,9 +71,9 @@ function ConfigsSkeleton() {
   )
 }
 
-export default function Configs() {
+export default function Configs({ devices = false }: { devices?: boolean }) {
   const { isAdmin } = useTgAuth()
-  if (!isAdmin) return <UserConfigs />
+  if (!isAdmin) return <UserConfigs key={String(devices)} devices={devices} />
   return (
     <Suspense fallback={<ConfigsSkeleton />}>
       <AdminConfigs />
@@ -103,7 +105,8 @@ function FeedbackLine({ feedback }: { feedback: Feedback }) {
   )
 }
 
-function UserConfigs() {
+function UserConfigs({ devices }: { devices: boolean }) {
+  const [actions, setActions] = useState<SubscriberActions | null>(null)
   const { isAdmin, settings, features, featuresReady } = useTgAuth()
   const [configs, setConfigs] = useState<TgMeConfig[]>([])
   const [closedAccess, setClosedAccess] = useState<ClosedAccessView | null>(null)
@@ -146,6 +149,7 @@ function UserConfigs() {
     try {
       const [data, quotaData] = await Promise.all([getTgMeConfigs(), getConfigQuota()])
       if (request !== listRequest.current) return
+      setActions(data.subscriber_actions ?? null)
       setConfigs(data.configs)
       setClosedAccess(data.closed_access ?? null)
       setStatus(data.status ?? null)
@@ -191,6 +195,11 @@ function UserConfigs() {
 
   useEffect(() => {
     void load()
+    const onReturn = () => {
+      if (document.visibilityState === 'visible') void load({ silent: true })
+    }
+    document.addEventListener('visibilitychange', onReturn)
+    return () => document.removeEventListener('visibilitychange', onReturn)
   }, [load])
 
   useEffect(() => {
@@ -261,6 +270,11 @@ function UserConfigs() {
     const request = ++sheetRequest.current
     setFiles([])
     setSelectedPath('')
+    if (features.qr_downloads === false) {
+      setFeedback({ tone: 'error', text: 'Выдача профилей отключена администратором.' })
+      setSheetLoading(false)
+      return
+    }
     setSheetLoading(true)
     try {
       const data = await getTgConfigFiles(entry.config_id)
@@ -297,7 +311,7 @@ function UserConfigs() {
   }
 
   const handleSend = async (destination: 'self' | 'owner') => {
-    if (!activeConfig || !selectedPath) return
+    if (!activeConfig || !selectedPath || features.qr_downloads === false) return
     const request = sheetRequest.current
     setActionLoading(true)
     setFeedback(null)
@@ -398,9 +412,12 @@ function UserConfigs() {
     try {
       const result = await redeemTgMeCode(code)
       setRedeemCode('')
+      const deadlines = Object.entries(result.access_until_by_protocol ?? {})
+        .filter(([protocol]) => protocolOptions.some(option => option === protocol))
+        .map(([protocol, until]) => protocolLabel(protocol) + ' · ' + (until ? 'до ' + formatDate(until) : 'бессрочно'))
       setRedeemFeedback({
         tone: 'success',
-        text: `Ключ принят: доступ продлён на ${result.grant_days} дн.`,
+        text: ['Ключ принят', ...deadlines].join(' · '),
       })
       void load({ silent: true })
     } catch (err) {
@@ -418,13 +435,16 @@ function UserConfigs() {
   }
 
   const nodeCount = visibleGroups.reduce((count, group) => count + group.nodes.length, 0)
-  const groupCount = visibleGroups.length
+  const quotaLabel = !quota ? '' : unlimited || limit == null ? String(used) : used + ' из ' + limit
+  const downloads = features.qr_downloads !== false
+  const deviceUrl = actions?.device_url
   const accessCopy = closedAccessCopy(closedAccess)
   // t.me-ссылка на бота: открываем через Telegram WebApp API (в WebView обычный <a> не работает).
   const contactUrl = closedAccess?.contact_url ?? null
   // Deep-link в бота: ?start=chat включает режим переписки, ?start=pay создаёт заявку с чеком.
   const chatUrl = contactUrl ? `${contactUrl}?start=chat` : null
-  const payUrl = contactUrl ? `${contactUrl}?start=pay` : null
+  const payUrl = actions ? actions.pay_url : accessCopy?.canPay && contactUrl ? contactUrl + '?start=pay' : null
+  const canRedeem = actions?.can_redeem ?? (accessCopy?.canRedeem && features.unlock_codes !== false)
 
   const statusAccessLabel = !status
     ? null
@@ -455,15 +475,13 @@ function UserConfigs() {
   return (
     <div className="tg-mini-dashboard mc-page space-y-3">
       <MiniPageHeader
-        title="Конфиги"
-        subtitle={
-          nodeCount > 0 ? configsSubtitle(nodeCount, groupCount) : 'Создайте или получите конфиг'
-        }
+        title={devices ? 'Устройства' : 'Мой VPN'}
+        subtitle={devices && quotaLabel ? 'Использовано устройств · ' + quotaLabel : undefined}
         onRefresh={() => void load({ silent: true })}
         refreshing={refreshing}
       />
 
-      {status && (
+      {!devices && status && (
         <Card className="mc-summary">
           <CardContent className="p-0">
             <div className="mc-stat">
@@ -508,228 +526,217 @@ function UserConfigs() {
         </Card>
       )}
 
-      {accessCopy && closedAccess && (
-        <div
-          className={cn(
-            'tg-mini-feedback',
-            accessCopy.tone === 'danger' ? 'is-error' : 'is-info',
-          )}
-          role="status"
-        >
-          <KeyRound size={18} className="shrink-0" aria-hidden />
-          <div className="min-w-0 flex-1 space-y-2">
-            <p className="text-sm font-medium leading-snug">{accessCopy.title}</p>
-            {accessCopy.description && (
-              <p className="text-xs leading-snug text-muted-foreground">{accessCopy.description}</p>
-            )}
-            {accessCopy.canRedeem && (
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  value={redeemCode}
-                  onChange={(e) => setRedeemCode(e.target.value)}
-                  placeholder="Введите ключ"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label="Ключ продления"
-                />
-                <Button type="button" onClick={handleRedeem} disabled={redeeming || !redeemCode.trim()}>
-                  {redeeming ? 'Проверка…' : 'Продлить'}
-                </Button>
-              </div>
-            )}
-            {accessCopy.canContact && chatUrl && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => openExternalLink(chatUrl)}
-              >
-                Написать администратору
-              </Button>
-            )}
-            {accessCopy.canPay && payUrl && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => openExternalLink(payUrl)}
-              >
-                Оплатить и прислать чек
-              </Button>
-            )}
-            {accessCopy.canRequest && !accessCopy.canPay && payUrl && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => openExternalLink(payUrl)}
-              >
-                Запросить продление
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {redeemFeedback && <FeedbackLine feedback={redeemFeedback} />}
-
-      {planFeedback && !planDelete && <FeedbackLine feedback={planFeedback} />}
-
-      {!isAdmin && canCreate && (
-        <Button type="button" className="w-full gap-2" onClick={handlePlanAdd} disabled={planAdding || planApplying || planDeleting || !!planDelete}>
-          <Plus size={18} aria-hidden />
-          {planAdding || planApplying ? 'Применяем изменения…' : 'Добавить конфиг'}
-        </Button>
-      )}
-
-      {!isAdmin && !canCreate && !error && (
-        <p className="text-xs text-muted-foreground">
-          {createDisabledByAdmin
-            ? 'Создание новых конфигов отключено администратором.'
-            : subscriptionExpired
-              ? 'Срок доступа истёк — обратитесь к администратору для продления.'
-              : 'Запросите ещё конфиг у администратора.'}
-        </p>
-      )}
-
-      {quota && !unlimited && limit != null && (
-        <p className="text-xs text-muted-foreground">
-          Занято имён · {used} из {limit}{quotaReached ? ' · лимит достигнут' : ''}
-        </p>
-      )}
-
       {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
-
-      {nodeCount > 0 && (
+      {!devices && !error && (
         <>
-          <MiniListToolbar
-            search={search}
-            onSearchChange={setSearch}
-            searchPlaceholder="Имя или сервер"
-            protocol={protocol}
-            onProtocolChange={setProtocol}
-            protocolCounts={protocolCounts}
-            protocolOptions={protocolOptions}
-          />
-
-          {hasActiveFilters && (
-            <div className="mc-results">
-              <span role="status">Найдено {resultCount} из {nodeCount}</span>
-              <button type="button" onClick={resetFilters}>Сбросить</button>
+          {accessCopy && (
+            <div className={cn('tg-mini-feedback', accessCopy.tone === 'danger' ? 'is-error' : 'is-info')} role="status">
+              <div className="space-y-2">
+                <p className="text-sm font-medium">{accessCopy.title}</p>
+                {accessCopy.canContact && chatUrl && (
+                  <Button variant="outline" onClick={() => openExternalLink(chatUrl)}>Написать администратору</Button>
+                )}
+              </div>
             </div>
           )}
-        </>
-      )}
-
-      {!error && visibleGroups.length === 0 ? (
-        <div className="tg-mini-filter-empty">
-          <FileKey size={22} className="text-muted-foreground" aria-hidden />
-          <p className="text-sm font-medium">Нет конфигов</p>
-          <p className="text-xs text-muted-foreground">
-            {canCreate ? 'Добавьте первый конфиг кнопкой выше' : 'Конфиги появятся после создания в панели'}
-          </p>
-        </div>
-      ) : !error && !resultCount ? (
-        <div className="tg-mini-filter-empty">
-          <Search size={20} className="text-muted-foreground" aria-hidden />
-          <p className="text-sm font-medium">Ничего не найдено</p>
-          <p className="text-xs text-muted-foreground">Измените поиск или сбросьте фильтр</p>
-        </div>
-      ) : (
-        <>
-          {filteredGroups.map((group) => (
-            <Card key={group.name} className="tg-mini-config-card mc-list">
-              <CardContent className="p-0">
-                <div className="mc-group">
-                  <FileKey size={18} aria-hidden />
-                  <h3>{group.name}</h3>
-                  <span>
-                    {group.nodes.length} {pluralRu(group.nodes.length, ['профиль', 'профиля', 'профилей'])}
-                  </span>
-                </div>
-                {group.nodes.map((entry) => (
-                  <button
-                    key={entry.config_id}
-                    type="button"
-                    className="mc-row"
-                    onClick={() => void openActions({ ...entry, clientName: group.name })}
-                  >
-                    <Server className="text-muted-foreground" size={16} aria-hidden />
-                    <span className="mc-name">
-                      <span className="sr-only">{group.name} · </span>
-                      {entry.node_label}
-                    </span>
-                    <ProtocolBadge protocol={entry.vpn_type} />
-                    <ChevronRight className="text-muted-foreground" size={17} aria-hidden />
-                  </button>
-                ))}
+          <ConnectCard groups={visibleGroups} downloads={downloads} quotaLabel={quotaLabel}
+            onConnect={entry => void openActions(entry)} />
+          {(canRedeem || payUrl || actions?.renew) && (
+            <Card>
+              <CardContent className="px-4 py-2">
+                <details className="subscriber-renew" open={Boolean(accessCopy || actions?.renew?.state === 'pending')}>
+                  <summary><KeyRound size={17} aria-hidden />Продление доступа<ChevronRight size={16} aria-hidden /></summary>
+                  <div className="space-y-3 pb-2">
+                    <RequestStatus request={actions?.renew} />
+                    {canRedeem && (
+                      <form className="flex items-center gap-2" onSubmit={event => {
+                        event.preventDefault()
+                        void handleRedeem()
+                      }}>
+                        <Input value={redeemCode} onChange={event => setRedeemCode(event.target.value)}
+                          placeholder="Введите ключ" autoComplete="off" spellCheck={false} aria-label="Ключ продления" />
+                        <Button type="submit" disabled={redeeming || !redeemCode.trim()}>
+                          {redeeming ? 'Проверка…' : 'Продлить'}
+                        </Button>
+                      </form>
+                    )}
+                    {payUrl && (
+                      <Button className="w-full" variant="outline" onClick={() => openExternalLink(payUrl)}>
+                        Отправить чек в боте
+                      </Button>
+                    )}
+                  </div>
+                </details>
               </CardContent>
             </Card>
-          ))}
+          )}
+          {redeemFeedback && <FeedbackLine feedback={redeemFeedback} />}
+          <PortalLinkCard />
         </>
       )}
 
-      <PortalLinkCard />
+      {devices && !error && (
+        <>
+          {planFeedback && !planDelete && <FeedbackLine feedback={planFeedback} />}
 
-      {planNames.length > 0 && (
-        <Card>
-          <CardContent className="space-y-2 p-3">
-            <h3 className="text-sm font-semibold">Имена в плане</h3>
-            <div className="mc-plan">
-              {planNames.map((item) => (
-                <span
-                  key={item.index}
-                  className="mc-plan-name"
-                >
-                  <span>{item.name}</span>
-                  {quota?.can_manage !== false && (
-                    <button
-                      type="button"
-                      aria-label={`Удалить имя ${item.name}`}
-                      className="inline-flex h-11 w-11 shrink-0 items-center justify-center text-muted-foreground hover:text-destructive"
-                      disabled={planAdding || planDeleting || planApplying}
-                      onClick={() => {
-                        setPlanDelete(item)
-                        setPlanFeedback(null)
-                      }}
-                    >
-                      <Trash2 size={14} aria-hidden />
-                    </button>
-                  )}
-                </span>
-              ))}
-            </div>
-            {planDelete && (
-              <div className="space-y-2 rounded-md border border-destructive/40 p-3 [overflow-wrap:anywhere]">
-                {planFeedback && <FeedbackLine feedback={planFeedback} />}
-                <p className="text-xs">Удалить имя «{planDelete.name}» и его файлы на всех серверах? Подключиться с ними больше не получится.</p>
-                <div className="flex gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    disabled={planDeleting}
-                    onClick={() => void handlePlanDelete()}
-                  >
-                    {planDeleting ? 'Удаление…' : 'Удалить'}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={planDeleting}
-                    onClick={() => {
-                      setPlanDelete(null)
-                      setPlanFeedback(null)
-                    }}
-                  >
-                    Отмена
-                  </Button>
+          {!isAdmin && canCreate && (
+            <Button type="button" className="w-full gap-2" onClick={handlePlanAdd} disabled={planAdding || planApplying || planDeleting || !!planDelete}>
+              <Plus size={18} aria-hidden />
+              {planAdding || planApplying ? 'Применяем изменения…' : 'Добавить устройство'}
+            </Button>
+          )}
+
+          {!isAdmin && !canCreate && !error && (
+            <p className="text-xs text-muted-foreground">
+              {!anyProtocolEnabled
+                ? 'Нет доступных протоколов.'
+                : subscriptionExpired
+                  ? <a href="#/" className="text-primary">Доступ истёк · Перейти к продлению</a>
+                  : createDisabledByAdmin
+                    ? 'Самостоятельное добавление отключено.'
+                    : 'Лимит устройств исчерпан.'}
+            </p>
+          )}
+
+          <RequestStatus request={actions?.device} />
+          {!canCreate && deviceUrl && !subscriptionExpired && anyProtocolEnabled && (
+            <Button className="w-full" variant="outline" onClick={() => openExternalLink(deviceUrl)}>
+              Запросить устройство в боте
+            </Button>
+          )}
+
+          {(nodeCount > 4 || hasActiveFilters) && (
+            <>
+              <MiniListToolbar
+                search={search}
+                onSearchChange={setSearch}
+                searchPlaceholder="Имя или сервер"
+                protocol={protocol}
+                onProtocolChange={setProtocol}
+                protocolCounts={protocolCounts}
+                protocolOptions={protocolOptions}
+              />
+
+              {hasActiveFilters && (
+                <div className="mc-results">
+                  <span role="status">Найдено {resultCount} из {nodeCount}</span>
+                  <button type="button" onClick={resetFilters}>Сбросить</button>
                 </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+              )}
+            </>
+          )}
+
+          {!error && visibleGroups.length === 0 ? (
+            <div className="tg-mini-filter-empty">
+              <FileKey size={22} className="text-muted-foreground" aria-hidden />
+              <p className="text-sm font-medium">Пока нет профилей</p>
+              <p className="text-xs text-muted-foreground">
+                {canCreate ? 'Добавьте первое устройство' : 'Профили появятся после выдачи доступа'}
+              </p>
+            </div>
+          ) : !error && !resultCount ? (
+            <div className="tg-mini-filter-empty">
+              <Search size={20} className="text-muted-foreground" aria-hidden />
+              <p className="text-sm font-medium">Ничего не найдено</p>
+              <p className="text-xs text-muted-foreground">Измените поиск или сбросьте фильтр</p>
+            </div>
+          ) : (
+            <>
+              {filteredGroups.map((group) => (
+                <Card key={group.name} className="tg-mini-config-card mc-list">
+                  <CardContent className="p-0">
+                    <div className="mc-group">
+                      <FileKey size={18} aria-hidden />
+                      <h3>{group.name}</h3>
+                      <span>
+                        {group.nodes.length} {pluralRu(group.nodes.length, ['профиль', 'профиля', 'профилей'])}
+                      </span>
+                    </div>
+                    {group.nodes.map((entry) => (
+                      <button
+                        key={entry.config_id}
+                        type="button"
+                        disabled={!downloads && !settings?.can_manage_configs}
+                        className="mc-row"
+                        onClick={() => void openActions({ ...entry, clientName: group.name })}
+                      >
+                        <Server className="text-muted-foreground" size={16} aria-hidden />
+                        <span className="mc-name">
+                          <span className="sr-only">{group.name} · </span>
+                          {entry.node_label}
+                        </span>
+                        <ProtocolBadge protocol={entry.vpn_type} />
+                        <ChevronRight className="text-muted-foreground" size={17} aria-hidden />
+                      </button>
+                    ))}
+                  </CardContent>
+                </Card>
+              ))}
+            </>
+          )}
+
+          {planNames.length > 0 && (
+            <Card>
+              <CardContent className="space-y-2 p-3">
+                <h3 className="text-sm font-semibold">Управление устройствами</h3>
+                <div className="mc-plan">
+                  {planNames.map((item) => (
+                    <span
+                      key={item.index}
+                      className="mc-plan-name"
+                    >
+                      <span>{item.name}</span>
+                      {quota?.can_manage !== false && (
+                        <button
+                          type="button"
+                          aria-label={`Удалить имя ${item.name}`}
+                          className="inline-flex h-11 w-11 shrink-0 items-center justify-center text-muted-foreground hover:text-destructive"
+                          disabled={planAdding || planDeleting || planApplying}
+                          onClick={() => {
+                            setPlanDelete(item)
+                            setPlanFeedback(null)
+                          }}
+                        >
+                          <Trash2 size={14} aria-hidden />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+                {planDelete && (
+                  <div className="space-y-2 rounded-md border border-destructive/40 p-3 [overflow-wrap:anywhere]">
+                    {planFeedback && <FeedbackLine feedback={planFeedback} />}
+                    <p className="text-xs">Удалить имя «{planDelete.name}» и его файлы на всех серверах? Подключиться с ними больше не получится.</p>
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="destructive"
+                        disabled={planDeleting}
+                        onClick={() => void handlePlanDelete()}
+                      >
+                        {planDeleting ? 'Удаление…' : 'Удалить'}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={planDeleting}
+                        onClick={() => {
+                          setPlanDelete(null)
+                          setPlanFeedback(null)
+                        }}
+                      >
+                        Отмена
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+        </>
       )}
 
       <ConfigActionDialog
@@ -743,7 +750,7 @@ function UserConfigs() {
               }
             : null
         }
-        files={files}
+        files={downloads ? files : []}
         selectedPath={selectedPath}
         onSelectedPathChange={handleSelectedPathChange}
         platform={platform}

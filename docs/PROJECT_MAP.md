@@ -371,7 +371,9 @@
 ## Telegram Mini App
 
 - Сборка: `vite build --mode tg-mini` → `backend/app/static/tg_mini/`
-- Роуты (`frontend/src/tg-mini/App.tsx`): Configs (`/` и `/configs`), Messages (`/messages`), AccessRequests (`/requests`), Clients (`/clients`), UnlockCodes (`/unlock-codes`), Settings (`/settings`); AdminConfigs подгружается лениво для админа
+- В `frontend/src/tg-mini/App.tsx` маршрут `/` открывает Overview для администратора и «Мой VPN» для абонента. До привязки Telegram доступен GuestEntry с переходами в бот.
+- Администратор использует `/configs`, `/clients`, `/requests`, `/more` и `/unlock-codes`. Сводку `GET /overview` формирует `backend/app/services/tg_mini_overview.py`. У абонента список устройств открывается по `/devices`.
+- Общие маршруты — `/settings` и `/messages`. В чате история загружается по `before_id`, идентификаторы видимых сообщений передаются в `/messages/{user_id}/read` и `/me/messages/read`.
 - Оформление Relay задают `frontend/src/styles/relay-theme.css` и `frontend/src/tg-mini/styles/`. Навигацию по ролям формируют `MiniShell` и `MiniBottomNav`.
 - Auth: `TgAuthContext` + initData Telegram
 - API: `frontend/src/tg-mini/api.ts` → `/api/tg-mini/...` и допущенные панельные маршруты (`/api/me/plan-configs`, `/api/configs/...` и др.)

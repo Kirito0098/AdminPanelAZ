@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { MemoryRouter } from 'react-router-dom'
 import { ApiError } from '@/api/client'
 import Clients from '@/tg-mini/pages/Clients'
 import type { User } from '@/types'
@@ -46,7 +47,7 @@ const api = vi.hoisted(() => ({
   updateUser: vi.fn(),
 }))
 
-const ctx = vi.hoisted(() => ({ features: { openvpn: true, wireguard: true } }))
+const ctx = vi.hoisted(() => ({ features: { user_provisioning: true, openvpn: true, wireguard: true } }))
 
 vi.mock('@/api/users', () => api)
 vi.mock('@/tg-mini/api', () => ({
@@ -83,7 +84,7 @@ afterEach(() => {
 describe('Clients error state', () => {
   it('shows a retry and no empty state when the load fails', async () => {
     api.getUsers.mockRejectedValueOnce(new ApiError('Сеть недоступна', 500))
-    render(<Clients />)
+    render(<MemoryRouter><Clients /></MemoryRouter>)
 
     expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy()
     expect(screen.queryByText('Нет клиентов')).toBeNull()
@@ -91,7 +92,7 @@ describe('Clients error state', () => {
 
   it('loads the list after pressing «Повторить»', async () => {
     api.getUsers.mockRejectedValueOnce(new ApiError('Сеть недоступна', 500))
-    render(<Clients />)
+    render(<MemoryRouter><Clients /></MemoryRouter>)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }))
 
@@ -103,7 +104,7 @@ describe('Clients error state', () => {
 describe('Clients destructive actions', () => {
   it('blocks all configs only after an in-app confirmation', async () => {
     api.getUsers.mockResolvedValue([user()])
-    render(<Clients />)
+    render(<MemoryRouter><Clients /></MemoryRouter>)
 
     fireEvent.click(await screen.findByText('ivan'))
     fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
@@ -119,7 +120,7 @@ describe('Clients destructive actions', () => {
 
   it('cancels the block-all confirmation without calling the API', async () => {
     api.getUsers.mockResolvedValue([user()])
-    render(<Clients />)
+    render(<MemoryRouter><Clients /></MemoryRouter>)
 
     fireEvent.click(await screen.findByText('ivan'))
     fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
@@ -131,7 +132,7 @@ describe('Clients destructive actions', () => {
 
   it('deletes the client only after an in-app confirmation', async () => {
     api.getUsers.mockResolvedValue([user()])
-    render(<Clients />)
+    render(<MemoryRouter><Clients /></MemoryRouter>)
 
     fireEvent.click(await screen.findByText('ivan'))
     fireEvent.click(await screen.findByRole('button', { name: 'Удалить клиента' }))
@@ -145,7 +146,7 @@ describe('Clients destructive actions', () => {
 
   it('keeps the client when the delete confirmation is cancelled', async () => {
     api.getUsers.mockResolvedValue([user()])
-    render(<Clients />)
+    render(<MemoryRouter><Clients /></MemoryRouter>)
 
     fireEvent.click(await screen.findByText('ivan'))
     fireEvent.click(await screen.findByRole('button', { name: 'Удалить клиента' }))
@@ -163,7 +164,7 @@ describe('Clients destructive actions', () => {
           release = () => resolve({})
         }),
     )
-    render(<Clients />)
+    render(<MemoryRouter><Clients /></MemoryRouter>)
 
     fireEvent.click(await screen.findByText('ivan'))
     fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
@@ -181,7 +182,7 @@ describe('Clients destructive actions', () => {
 
   it('keeps the block-all confirmation open when the request fails', async () => {
     api.suspendUser.mockRejectedValue(new ApiError('Сеть недоступна', 500))
-    render(<Clients />)
+    render(<MemoryRouter><Clients /></MemoryRouter>)
 
     fireEvent.click(await screen.findByText('ivan'))
     fireEvent.click(await screen.findByRole('button', { name: 'Заблокировать все конфиги' }))
@@ -193,4 +194,17 @@ describe('Clients destructive actions', () => {
       false,
     )
   })
+})
+
+it('requires confirmation before extending a dated subscription and resetting traffic', async () => {
+  api.getUsers.mockResolvedValue([user({ access_until: '2037-01-30T00:00:00' }), user({ id: 8, username: 'test2', client_base_name: 'test2', online: true, access_until: '2037-01-30T00:00:00' })])
+  render(<MemoryRouter initialEntries={['/clients?filter=online']}><Clients /></MemoryRouter>)
+  const row = await screen.findByText('test2')
+  expect(screen.queryByText('ivan')).toBeNull()
+  fireEvent.click(row)
+  fireEvent.click(await screen.findByRole('button', { name: /30/ }))
+  expect(api.extendUserAccess).not.toHaveBeenCalled()
+  const dialogs = screen.getAllByRole('dialog')
+  fireEvent.click(within(dialogs[dialogs.length - 1]).getAllByRole('button')[0])
+  await waitFor(() => expect(api.extendUserAccess).toHaveBeenCalledWith(8, 30))
 })

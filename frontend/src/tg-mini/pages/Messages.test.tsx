@@ -56,6 +56,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   cleanup()
   vi.useRealTimers()
 })
@@ -91,8 +92,13 @@ describe('Subscriber chat limits', () => {
 
 describe('Subscriber chat polling', () => {
   it('marks messages read once when the feed changes, not on every poll tick', async () => {
+    api.getTgMeMessages.mockResolvedValue([{ ...feed[0], id: 1, text: 'older' }, ...feed])
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return new DOMRect(0, this.getAttribute('data-message') === '1' ? -120 : 0, 320, 100)
+    })
     render(<Messages />)
     await flush()
+    expect(api.markTgMeMessagesRead).toHaveBeenCalledWith([2])
     expect(screen.getByText('ответ администратора')).toBeTruthy()
     expect(api.markTgMeMessagesRead).toHaveBeenCalledTimes(1)
 

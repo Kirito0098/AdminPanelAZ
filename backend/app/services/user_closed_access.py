@@ -114,3 +114,42 @@ def closed_access_payload(db: Session, user: User, now: datetime | None = None) 
     view["contact_url"] = _admin_contact_url(db) if linked else None
     view["messaging_enabled"] = _messaging_enabled()
     return view
+
+
+def subscriber_actions(db: Session, user: User) -> dict | None:
+    """Only the currently linked subscriber may see a request, never receipt IDs."""
+    from app.models import UserAccessRequest, UserRole
+    from app.services.feature_guards import get_feature_service
+    from app.services.user_access_requests import REQUEST_TYPE_ADD_CONFIG, REQUEST_TYPE_EXTEND, guest_request_status
+
+    if user.role != UserRole.user or not user.telegram_id or not user.is_active or user.provision_state == "pending_deletion":
+        return None
+
+    def latest(kind: str) -> dict | None:
+        request = (
+            db.query(UserAccessRequest)
+            .filter_by(user_id=user.id, telegram_id=user.telegram_id, request_type=kind)
+            .order_by(UserAccessRequest.id.desc())
+            .first()
+        )
+        if not request:
+            return None
+        state = guest_request_status(request)
+        return {
+            "id": request.id,
+            "state": state,
+            "reason": request.reject_reason if state == "rejected" else None,
+            "receipt_received": bool(request.receipt_file_id),
+        }
+
+    renew = latest(REQUEST_TYPE_EXTEND)
+    device = latest(REQUEST_TYPE_ADD_CONFIG)
+    bot = _admin_contact_url(db) if user.suspended_at is None else None
+    received = renew and renew["state"] == "pending" and renew["receipt_received"]
+    return {
+        "renew": renew,
+        "device": device,
+        "can_redeem": user.suspended_at is None and get_feature_service().is_enabled("unlock_codes"),
+        "pay_url": f"{bot}?start=pay" if bot and not received else None,
+        "device_url": f"{bot}?start=add_device" if bot and (not device or device["state"] != "pending") else None,
+    }

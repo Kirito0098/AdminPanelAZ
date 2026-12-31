@@ -336,3 +336,18 @@ def test_guest_widgets_show_only_public_rejection_choices(db, monkeypatch, reaso
     details = asyncio.run(hub.build_state(db, telegram_id="42", view="status"))
     for data in (card, details):
         assert (reason in data.get("reason", "")) == (reason_code == "details")
+
+
+@pytest.mark.parametrize(
+    ("payload", "target"),
+    [("guest_access", "how_to_connect"), ("guest_status", "my_request"), ("guest_link", "link_code")],
+)
+def test_guest_links_only_open_instructions_or_status(db, monkeypatch, payload, target):
+    from app.services.telegram_bot_handlers import start
+
+    ctx = _context(db)
+    dispatch = AsyncMock()
+    monkeypatch.setattr(menu, "_dispatch_action", dispatch)
+    monkeypatch.setattr(start, "reset_user_flows", lambda *_: None)
+    asyncio.run(start.handle_start(ctx, payload=payload))
+    dispatch.assert_awaited_once_with(ctx, target)

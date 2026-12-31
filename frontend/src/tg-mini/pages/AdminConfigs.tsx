@@ -25,7 +25,10 @@ import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import type { InstallPlatform, TgMiniConfig, TgMiniConfigFile, User } from '@/types'
 
 /** Admin «Конфиги»: все конфиги на активном узле, полное управление (без CSV). */
-export default function AdminConfigs() {
+export default function AdminConfigs({ createRequested, onCreateHandled }: {
+  createRequested?: boolean
+  onCreateHandled?: () => void
+} = {}) {
   const { settings, features, featuresReady } = useTgAuth()
   const [configs, setConfigs] = useState<TgMiniConfig[]>([])
   const [loading, setLoading] = useState(true)
@@ -185,6 +188,13 @@ export default function AdminConfigs() {
       if (request === sheetRequest.current) setActionLoading(false)
     }
   }
+
+  useEffect(() => {
+    if (createRequested && featuresReady && !loading) {
+      if (availableProtocols.length) setShowCreate(true)
+      onCreateHandled?.()
+    }
+  }, [createRequested, featuresReady, loading, onCreateHandled, availableProtocols.length])
 
   if (featuresReady === false) {
     return <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
