@@ -32,18 +32,30 @@ PY
   : >"$TMP_DIR/backend/.env"
 }
 
-echo "[test] apply_wiz_scenario_preset writes panel_only via script"
-write_stub_tree
-ENV_FILE="$TMP_DIR/backend/.env" ROOT_DIR="$TMP_DIR" BACKEND_DIR="$TMP_DIR/backend" bash -c '
-  set -euo pipefail
-  log() { :; }
-  die() { echo "DIE $*"; exit 1; }
-  ap_require_python() { echo python3; }
-  eval "$1"
-  apply_wiz_scenario_preset panel_only
-' bash "$(extract "$ROOT_DIR/install.sh" apply_wiz_scenario_preset)"
-grep -qx "SCENARIO_PRESET=panel_only" "$TMP_DIR/backend/.env" || fail "panel_only not applied"
-echo "  OK"
+echo "[test] сценарии применяются через Python окружения backend"
+root="$ROOT_DIR"
+if [[ ! -x "$root/backend/.venv/bin/python" ]]; then
+  # The shell-only CI job has no Python dependencies.
+  write_stub_tree
+  root="$TMP_DIR"
+  mkdir -p "$root/backend/.venv/bin"
+  ln -s "$(command -v python3)" "$root/backend/.venv/bin/python"
+fi
+for preset in panel_only home commercial; do
+  target="$TMP_DIR/$preset.env"
+  : >"$target"
+  ENV_FILE="$target" ROOT_DIR="$root" BACKEND_DIR="$root/backend" bash -c '
+    set -euo pipefail
+    VENV_DIR="$BACKEND_DIR/.venv"
+    log() { :; }
+    die() { echo "DIE $*"; exit 1; }
+    ap_require_python() { echo /nonexistent/system-python; }
+    eval "$1"
+    apply_wiz_scenario_preset "$2"
+  ' bash "$(extract "$ROOT_DIR/install.sh" apply_wiz_scenario_preset)" "$preset"
+  grep -qx "SCENARIO_PRESET=$preset" "$target" || fail "$preset not applied"
+  echo "  OK  $preset"
+done
 
 echo "[test] wizard asks home/commercial; -y ставит домашний сценарий"
 WIZ="$(extract "$ROOT_DIR/scripts/install-wizard.sh" wiz_prompt_choice wizard_ask_scenario_preset)"

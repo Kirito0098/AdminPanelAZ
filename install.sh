@@ -1284,7 +1284,10 @@ apply_wiz_scenario_preset() {
     die "Не найден $ENV_FILE для сценария"
   fi
   log "Применение scenario preset: $preset (scripts/apply-scenario-preset.py)"
-  PYTHONPATH="$BACKEND_DIR" "$(ap_require_python)" "$script" "$preset" --env "$ENV_FILE"
+  if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+    die "Для применения сценария требуется окружение backend в $VENV_DIR"
+  fi
+  PYTHONPATH="$BACKEND_DIR" "$VENV_DIR/bin/python" "$script" "$preset" --env "$ENV_FILE"
 }
 
 apply_wiz_env_settings() {
@@ -2388,10 +2391,11 @@ run_install_flow() {
   install_preflight_ports
   [[ "$REINSTALL_PREPARED" == true ]] || install_system_deps
   ensure_executable_scripts
+  # setup_env применяет сценарий через Python-модули панели и их зависимости.
+  [[ "$REINSTALL_PREPARED" == true ]] || setup_backend
   setup_env
   setup_node_env
   setup_proxy_env
-  [[ "$REINSTALL_PREPARED" == true ]] || setup_backend
   seed_admin_user_from_env
   seed_wizard_db_settings
   sync_scenario_db_settings
