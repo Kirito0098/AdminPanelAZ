@@ -7,8 +7,9 @@ const data=JSON.parse(read('center.json'))
 const {records,design,inProgress=[],next,links}=data
 const pages=read('guide.js').split('const pages=[')[1].split('\n]')[0]
 if(!read('../Relay-map.html').includes(pages))throw Error('Сверьте pages в guide.js и Relay-map.html')
-const routes=Array.from(pages.matchAll(/\['([^']+)','([^']*)'/g),m=>[m[1],'/'+m[2]])
+const routes=Array.from(pages.split('...Object.entries')[0].matchAll(/\['([^']+)','([^']*)'/g),m=>[m[1],'/'+m[2]])
 for(const [,k,v] of pages.matchAll(/(\w+):'([^']+)'/g))routes.push([v,'/settings/'+k])
+for(const [,title,path] of pages.split('.map(([k,label])')[1].matchAll(/\['([^']+)','([^']*)'/g))routes.push([title,'/'+path])
 const known=new Set(routes.map(r=>r[1]))
 if(!routes.length||known.size!==routes.length)throw Error('Список маршрутов')
 for(const key of [...design,...inProgress,next,...tasks.map(t=>t.route)])if(!known.has(key))throw Error(key)
