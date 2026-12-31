@@ -1,3 +1,5 @@
+// Capture the complete initial fleet, including proxy agents.
+seedArchives()
 window.seen=new Set()
 window.fetch=async(url,opt={})=>{
  const parsed=new URL(String(url),'https://demo.invalid')

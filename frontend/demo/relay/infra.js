@@ -29,7 +29,7 @@ const seed={
  '/settings/self-service':{require_password_change:false},
  '/settings':{theme:'dark',timezone:'Europe/Moscow',antizapret_path:'/demo',include_hosts:'example.org'},
  '/settings/vpn-network':{mode_key:'vpn',mode_title:'Через VPN',internal_url:'https://demo.invalid',backend_port:'8000',env_rows:[{label:'HTTPS_PUBLIC_PORT',value:'443'}]},
- '/backups/settings':{auto_backup_days:7,retention_count:5},
+ '/backups/settings':{auto_backup_days:7,retention_count:5,auto_backup_enabled:false,telegram_on_backup:false,backup_az_enabled:false,backup_awg2_enabled:false,backup_password_set:false},
  '/dns-servers':{supported:true,antizapret:'1',vpn:'2',custom:{antizapret:[],vpn:[]},antizapret_options:dns,vpn_options:[{value:'1',label:'Использовать DNS AntiZapret'},{value:'2',label:'Разрешить свой DNS на клиенте'}],warnings:[],restarted:[]},
  '/dns-aaaa':{antizapret:'nodata',vpn:'zero',warnings:[]},
  '/configs/openvpn-group':{group:ALL_GROUP,options:[{key:ALL_GROUP,label:'UDP и TCP'},{key:'GROUP_UDP',label:'Только UDP'},{key:'GROUP_TCP',label:'Только TCP'}]},
@@ -38,13 +38,75 @@ const seed={
  '/auth/2fa/status':{enabled:false}
 }
 const perNode=new Map(),links=new Map(),snapshots=new Map()
-function backup(){
- const file_name='relay-demo-'+(++counter)+'.zip'
- const a={file_name,size_bytes:154216,created_at:clock(),components:['panel'],summary:'Учётные записи и клиенты'}
- snapshots.set(file_name,structuredClone({users,lists,nodes,tags}))
- backups.unshift(a);return a
+const recoveryPoints=[]
+function capturePanel(){return structuredClone({users,lists,nodes,tags})}
+function captureLayers(id,components){
+ const layers={}
+ if(components.includes('configs')){
+  const current=perNode.get(id)?.files??files
+  layers.configs=Object.fromEntries(['include_hosts','exclude_hosts','include_ips','exclude_ips'].map(k=>[k,current[k]]))
+ }
+ if(components.includes('awg2'))layers.awg2=structuredClone(settings.get(id+':/awg2/relay-state')??{})
+ return layers
 }
-backup()
+function archivePreview(entry){
+ const data=snapshots.get(entry.file_name??entry.snapshot_id)
+ function compare(current,archived,identity=x=>x.id){
+  const before=new Set(current.map(identity)),after=new Set(archived.map(identity))
+  const added=[...after].filter(id=>!before.has(id)).length
+  return {before:before.size,after:after.size,added,removed:before.size+added-after.size}
+ }
+ return {...entry,comparison:[compare(users,data.users),compare(lists.flat(),data.lists.flat(),x=>x.node_id+':'+x.id),compare(nodes,data.nodes)]}
+}
+function archiveMeta(options){
+ return {comment:String(options.comment??'').trim().slice(0,120),pinned:options.pinned===true}
+}
+function backup(options={},prefs=seed["/backups/settings"]){
+ const encrypted=prefs.backup_password_set
+ const file_name='adminpanelaz_demo_'+(++counter)+'.tar.gz'+(encrypted?'.enc':'')
+ const components=['panel']
+ if(options.include_configs)components.push('configs')
+ if(options.include_awg2_backup)components.push('awg2')
+ const a={file_name,...archiveMeta(options),origin:options.imported?"imported":"manual",size_bytes:154216+(components.length-1)*32768,created_at:clock(),components,encrypted,summary:'Учётные записи и клиенты'}
+ if(components.length>1){a.node_name=node.name;a.restore_node_id=node.id}
+ snapshots.set(file_name,{...capturePanel(),layers:captureLayers(node.id,components)})
+ backups.unshift(a)
+ const limit=prefs.retention_count
+ for(const old of backups.filter(x=>!x.pinned).slice(limit)){
+  snapshots.delete(old.file_name)
+  backups.splice(backups.indexOf(old),1)
+ }
+ return archivePreview(a)
+}
+function restorePanel(id,options={}){
+ const data=snapshots.get(id)
+ if(!data)return fault('Снимок не найден в текущем сеансе демо')
+ const copy=structuredClone(data)
+ const layers=copy.layers||{}
+ const apply=Object.keys(layers).length&&!options.skip_node_layers
+ const target=apply?nodes.find(n=>n.id===(copy.target??options.node_id)):null
+ if(apply&&(!target||target.node_kind==='proxy'||activeHa(target)?.role==='replica'||!copy.nodes.some(n=>n.id===target.id)||('awg2' in layers&&!target.awg2_installed)))return fault('Выберите доступный VPN-узел')
+ const snapshot_id='point-'+(++counter)
+ const point=capturePanel()
+ if(target){
+  point.target=target.id
+  point.layers=captureLayers(target.id,Object.keys(layers))
+  if(layers.configs)Object.assign(nodeState(target).files,layers.configs)
+  if(layers.awg2)settings.set(target.id+':/awg2/relay-state',layers.awg2)
+ }
+ recoveryPoints.unshift({snapshot_id,created_at:clock(),size_bytes:154216,components:['panel',...Object.keys(point.layers||{})],node_name:target?.name})
+ snapshots.set(snapshot_id,point)
+ if(recoveryPoints.length>3)snapshots.delete(recoveryPoints.pop().snapshot_id)
+ const selected=node.id
+ for(const [dest,src] of [[users,copy.users],[lists,copy.lists],[nodes,copy.nodes],[tags,copy.tags]])dest.splice(0,dest.length,...src)
+ node=nodes.find(x=>x.id===selected)||nodes[0]
+ return {message:'Данные демо восстановлены'}
+}
+function seedArchives(){
+ backup()
+ Object.assign(backups[0],{origin:'auto',created_at:date(-2)})
+ seed['/backups/settings'].last_auto_backup_at=date(-2)
+}
 // Client addresses are independent of proxy monitoring links and destination changes.
 const remotesByVpn=new Map([
  [1,{hosts:['192.0.2.74','edge.example.test','backup.example.test'],apply_to_wireguard:false}],
@@ -71,8 +133,7 @@ function azPublish(local,retryId){
  local.azReport=rows
  return rows
 }
-function infrastructure(p,m,b,q,s,c){
- const [,area,key,sub,arg]=p.split('/'),id=Number(key),n=nodes.find(x=>x.id===id)
+function nodeState(node){
  const local=perNode.get(node.id)??{files:{...files},providers:structuredClone(providers),az:{
   ...Object.fromEntries(azConfig.schema.map(f=>[f.key,f.default])),
   telegram_include:'y',cloudflare_include:'y',amazon_include:'y',google_include:'y',hetzner_include:node.id===1?'y':'n',
@@ -83,6 +144,11 @@ function infrastructure(p,m,b,q,s,c){
  }}
  if(!perNode.has(node.id)&&azCopies.has(node.id))local.az={...azCopies.get(node.id)}
  perNode.set(node.id,local)
+ return local
+}
+function infrastructure(p,m,b,q,s,c){
+ const [,area,key,sub,arg]=p.split('/'),id=Number(key),n=nodes.find(x=>x.id===id)
+ const local=nodeState(node)
  const prefix=/^\/(warper|awg2|dns-|openvpn-|routing|configs\/openvpn)/.test(p)?node.id+':':''
  function value(path){
   const k=prefix+path
@@ -314,15 +380,30 @@ function infrastructure(p,m,b,q,s,c){
   if(keys.length)local.azPending=Object.keys(local.az).some(k=>local.az[k]!==local.azBefore[k])
   return {...ok,message:'Настройки сохранены в демо',changes:keys.length,needs_apply:!!local.azPending,antizapret_restarted:keys.some(k=>azConfig.restart.includes(k))}
  }
- if(p==='/backups')return backups
- if(p==='/backups/create')return backup()
- if(area==='backups'&&m==='DELETE'){const i=backups.findIndex(x=>x.file_name===decodeURIComponent(key));if(i>=0)backups.splice(i,1);return ok}
- if(p==='/backups/restore'){
-  const a=snapshots.get(b.file_name??q.get('file_name'))
-  if(!a)return fault('Выберите локальный снимок демо')
-  const copy=structuredClone(a)
-  for(const [dest,src] of [[users,copy.users],[lists,copy.lists],[nodes,copy.nodes],[tags,copy.tags]])dest.splice(0,dest.length,...src)
-  node=nodes[0];return ok
+ if(p==='/backups/settings'&&m==='PATCH'){
+  const prefs=value(p)
+  for(const field of Object.keys(prefs))if(!['backup_password_set','last_auto_backup_at'].includes(field)&&field in b)prefs[field]=b[field]
+  if(typeof b.demo_protected==='boolean')prefs.backup_password_set=b.demo_protected
+  return prefs
+ }
+ if(p==='/backups/metadata'&&m==='PATCH'){
+  const entry=backups.find(a=>a.file_name===b.file_name)
+  if(!entry)return fault('Копия не найдена')
+  Object.assign(entry,archiveMeta(b))
+  return archivePreview(entry)
+ }
+ if(p==='/backups')return backups.map(archivePreview)
+ if(p==='/backups/create')return backup(b,value('/backups/settings'))
+ if(p==='/backups/restore')return restorePanel(b.file_name??q.get('file_name'),b)
+ if(p==='/backups/pre-restore')return recoveryPoints.map(archivePreview)
+ if(area==='backups'&&key==='pre-restore'&&arg==='restore')return restorePanel(decodeURIComponent(sub))
+ if(area==='backups'&&m==='DELETE'){
+  const point=key==='pre-restore',list=point?recoveryPoints:backups
+  const name=decodeURIComponent(point?sub:key)
+  const i=list.findIndex(x=>(point?x.snapshot_id:x.file_name)===name)
+  if(i<0)return fault('Копия не найдена')
+  if(list[i].pinned)return fault('Сначала открепите архив')
+  list.splice(i,1);snapshots.delete(name);return ok
  }
  if(p==='/feature-toggles'){
   for(const item of toggles)item.enabled=b.toggles?.[item.key]??item.enabled

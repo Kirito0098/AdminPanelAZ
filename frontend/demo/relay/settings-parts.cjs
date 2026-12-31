@@ -33,16 +33,7 @@ module.exports=(name,s)=>{
   wrap('<Card className="border-destructive/30">','<Card className="border-destructive/40">',"part==='services'")
   wrap('<Card className="border-destructive/40">','\n    </div>',"part==='reboot'")
  }
- if(name==='BackupTab'){
-  s="import {useNode as useBackupNode} from '@/context/NodeContext';\n"+s.replace('function BackupTab() {','function BackupTab({nodeMode}) {\n  const {activeNode:source,activeNodeHa:sourceHa}=useBackupNode()')
-   .replace('setCreateOpen] = useState(false)','setCreateOpen] = useState(nodeMode)')
-   .replace('{settingsDraft && (\n        <SettingsCollapsible','{!nodeMode && settingsDraft && (\n        <SettingsCollapsible')
-   .replace('<SettingsToolbar',`{nodeMode&&<div className="sh-note">Общее расписание · {settings?.auto_backup_enabled?'включено':'выключено'} <Link to="/settings/backup">Настройки копий панели →</Link></div>}
-      <SettingsToolbar`)
-   .replace('<BackupScopeBlock\n                icon={LayoutDashboard}',`<div className="sh-note lg:col-span-2">Источник данных VPN · {sourceHa?.group_name&&sourceHa.group_name+' / '}{source?.name||'узел не выбран'}{!nodeMode&&<Link to="/settings/backup?part=nodeBackup">Выбрать узел →</Link>}</div>
-              <BackupScopeBlock
-                icon={LayoutDashboard}`)
- }
+ if(name==='BackupTab')return "export {default} from '../../../demo/relay/Backups'"
  if(name==='PortalAppLinksCard'){
   s="import {useUnsavedGuard} from '@/hooks/useUnsavedGuard';\n"+s.replace('  const setCell =','  useUnsavedGuard(dirty)\n  const setCell =')
  }

@@ -186,7 +186,7 @@ export function Storage({path}:{path?:string}){
  <div className="st-line"><small>Панель · {size(total)}　 Прочее · {size(other)}</small><b>{percent.toFixed(1).replace('.',',')} % занято</b></div>
  {percent>=85&&<small className="st-alert"><AlertTriangle size={16}/>Свободно меньше 15 % диска. Проверьте сроки хранения и файлы вне панели.</small>}
  </section>
- <div className="st-grid"><Trend/><aside>
+ <div className="st-grid st-overview"><Trend/><aside>
  <section><h2><Lightbulb/>Рекомендации</h2>
  {suggestion.extra>0?<><b>Ещё {size(suggestion.extra)} к очистке</b>
  <small>{categories[suggestion.i][0]} · сократите срок с {saved.days[suggestion.i]} до {suggestion.days} дн. Более ранняя история станет недоступна после очистки.</small>
@@ -215,11 +215,12 @@ export function Storage({path}:{path?:string}){
  </section><section>
  <div className="st-line"><h2><Clock/>Автоочистка</h2><Switch aria-label="Автоочистка" disabled={locked} checked={draft.enabled} onCheckedChange={enabled=>patch({enabled,hours:draft.hours||saved.hours,start:draft.start||saved.start,limit:draft.limit||saved.limit})}/></div>
  {draft.enabled&&<>
- <div className="st-line"><label htmlFor="st-start">Первый запуск · местное время</label><input id="st-start" type="time" value={draft.start} disabled={locked} onChange={e=>patch({start:e.target.value})}/></div>
-  <div className="st-line"><label htmlFor="st-hours">Интервал проверки, 1–168 ч</label><div className="st-picks">{[6,12,24].map(hours=><button disabled={locked} key={hours} aria-pressed={+draft.hours===hours} onClick={()=>patch({hours})}>{hours} ч</button>)}</div>
-  <div className="st-input"><input disabled={locked} id="st-hours" type="number" min={1} max={168} value={draft.hours||""} aria-invalid={!valid(draft.hours,168)} onChange={e=>patch({hours:+e.target.value})}/>ч</div></div>
+ <div className="st-line st-setting"><label htmlFor="st-start">Первый запуск · местное время</label><input id="st-start" type="time" value={draft.start} disabled={locked} onChange={e=>patch({start:e.target.value})}/></div>
+  <div className="st-line st-interval"><label htmlFor="st-hours">Интервал проверки, 1–168 ч</label>
+  <div className="st-hours-group"><div className="st-picks">{[6,12,24].map(hours=><button disabled={locked} key={hours} aria-pressed={+draft.hours===hours} onClick={()=>patch({hours})}>{hours} ч</button>)}</div>
+  <div className="st-input"><input disabled={locked} id="st-hours" type="number" min={1} max={168} value={draft.hours||""} aria-invalid={!valid(draft.hours,168)} onChange={e=>patch({hours:+e.target.value})}/>ч</div></div></div>
  <div className="st-line">Очистка при заполнении диска<Switch aria-label="Очистка при заполнении диска" disabled={locked} checked={draft.pressure} onCheckedChange={pressure=>patch({pressure})}/></div>
- {draft.pressure&&<div className="st-line"><label htmlFor="st-limit">Порог заполнения, 50–100 %</label><div className="st-input"><input type="number" disabled={locked} id="st-limit" min={50} max={100} aria-invalid={!valid(draft.limit,100)||draft.limit<50} value={draft.limit||''} onChange={e=>patch({limit:+e.target.value})}/>%</div></div>}
+ {draft.pressure&&<div className="st-line st-setting"><label htmlFor="st-limit">Порог заполнения, 50–100 %</label><div className="st-input"><input type="number" disabled={locked} id="st-limit" min={50} max={100} aria-invalid={!valid(draft.limit,100)||draft.limit<50} value={draft.limit||''} onChange={e=>patch({limit:+e.target.value})}/>%</div></div>}
  <div className="st-line">Уведомлять об ошибках в панели<Switch aria-label="Уведомлять об ошибках в панели" disabled={locked} checked={draft.notify} onCheckedChange={notify=>patch({notify})}/></div>
  <small>Следующий запуск · {nextRun(draft.start,draft.hours)}{draft.pressure&&percent>=draft.limit?' · Порог уже достигнут':''}</small>
  </>}
@@ -246,7 +247,7 @@ export function Storage({path}:{path?:string}){
  <small>Ссылок в панели · {store.photos}. Оригиналы останутся в Telegram.</small>
  <Button variant="outline" disabled={locked||!store.photos} onClick={()=>open('photos')}>Удалить ссылки на фото</Button></section>
  </aside></div></>}
- {tab===2&&<div className="st-grid"><section>
+ {tab===2&&<div className="st-grid st-geo"><section>
  <div className="st-line"><h2><Globe/>Локальные базы GeoIP</h2><span className="st-ok"><Check size={16}/>Загружены</span></div>
  <small>Тестовые версии и размеры файлов. Запросы к серверу обновлений не выполняются.</small>
  {['City','ASN'].map((name,i)=><div className="st-line st-divider" key={name}><div><b>GeoLite2 {name}</b><small>{i?'Сети и провайдеры':'География подключений'}</small></div>
