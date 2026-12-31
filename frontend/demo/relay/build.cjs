@@ -62,7 +62,7 @@ b.onLoad({filter:/(warper[\\/](OverviewCards|WarperSection|DomainsTab|CatalogTab
 })
 b.onLoad({filter:/haNodeScope\.ts$/},args=>({loader:'ts',contents:read(args.path).replace("'/routing',","'/routing', '/dns',").replace('if (path ===', "if(path==='/protocols/warper')return false; if (path ===")}))
 b.onResolve({filter:/^relay-dns$/},()=>({path:path.resolve('demo/relay/DnsPage.tsx')}))
-b.onLoad({filter:/AppShell\.tsx$/},args=>({loader:'tsx',contents:'import DnsPage from "relay-dns";'+read(args.path).replace('<Route path="routing"', '<Route path="dns" element={<FeatureGuardRoute feature="openvpn"><DnsPage /></FeatureGuardRoute>} /><Route path="routing"')}))
+b.onLoad({filter:/AppShell\.tsx$/},args=>({loader:'tsx',contents:'import DnsPage from "relay-dns";import DiagnosticReturn from "../demo/relay/DiagnosticReturn";'+read(args.path).replace('<RouteProgress />','<DiagnosticReturn /><RouteProgress />').replace('<Route path="routing"', '<Route path="dns" element={<FeatureGuardRoute feature="openvpn"><DnsPage /></FeatureGuardRoute>} /><Route path="routing"')}))
 b.onLoad({filter:/(OpenVpnPanelTab|OpenVpnPanelPage|OpenVpnTuningCard)\.tsx$/},args=>({loader:'tsx',contents:require('./ov.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
 b.onResolve({filter:/^relay-ov-addresses$/},()=>({path:'ov-addresses',namespace:'ov'}))
 b.onLoad({filter:/^ov-addresses$/,namespace:'ov'},()=>({loader:'tsx',resolveDir:path.resolve('src'),contents:require('./ov.cjs')('RemoteHostsCard',read(path.resolve('src/components/proxy/RemoteHostsCard.tsx')))}))
@@ -89,14 +89,11 @@ b.onLoad({filter:/haVerifySummary\.ts$/},args=>({loader:'ts',contents:read(args.
 }))
 b.onLoad({filter:/[\\/](NodeActions|NodeBulkActionsBar|NodeUpdateDialog|ProxyNodePanel)\.tsx$/},args=>({loader:'tsx',contents:require('./node-tools.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r\n','\n'))}))
 b.onLoad({filter:/NodesPage\.tsx$/},args=>({loader:'tsx',contents:require('./fleet.cjs')(read(args.path).replaceAll('\r\n','\n'))}))
+b.onLoad({filter:/api[\\/]traffic\.ts$/},args=>({loader:'ts',contents:require('./traffic.cjs')(read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/(MonitoringPage|MonitoringCharts|MonitoringConnectionsList|PanelResourceHistoryCharts|ServiceMatrix|[\\/](TrafficPage|TrafficPeriodControls|TrafficUsersView|TrafficClientDetails|ServerMonitorPage|LogsPage))\.tsx$/},args=>({
  loader:'tsx',contents:require('./observe.cjs')(read(args.path).replaceAll("\r\n","\n"))
 }))
-// HashRouter keeps the same pathname for every section of the standalone demo.
-b.onLoad({filter:/useUnsavedGuard\.ts$/},args=>({loader:'ts',contents:read(args.path).replace(
- 'if (url.pathname === window.location.pathname && url.search === window.location.search) return',
- "if (url.pathname === window.location.pathname && url.search === window.location.search && (!window.location.hash.startsWith('#/settings/') || url.hash === window.location.hash)) return"
-)}))
+b.onLoad({filter:/useUnsavedGuard\.ts$/},()=>({loader:'ts',contents:read('demo/relay/unsaved.ts')}))
 b.onLoad({filter:/(SupportTab|DiagnosticsTabs|MaintenanceTab|UpdatesTab|PanelOpsTab|BackupTab|ConfigDeliveryTab|RouteResultsPanel)\.tsx$/},args=>({loader:'tsx',contents:require('./settings-parts.cjs')(path.basename(args.path,'.tsx'),read(args.path).replaceAll('\r',''))}))
 b.onLoad({filter:/[\\/]PersonalTab\.tsx$/},()=>({loader:'tsx',contents:read('demo/relay/ProfileDesk.tsx')}))
 b.onLoad({filter:/[\\/]settings[\\/]UsersTab\.tsx$/},()=>({loader:'tsx',contents:read('demo/relay/PanelAccounts.tsx')}))
@@ -105,7 +102,7 @@ b.onLoad({filter:/SettingsPage\.tsx$/},args=>({loader:'tsx',contents:require('./
 b.onLoad({filter:/(MessagesPage|ChatThread|[\\/]Layout)\.tsx$/},args=>({
  loader:'tsx',contents:require('./node-scope.cjs')(path.parse(args.path).name,require('./messages.cjs')(read(args.path).replaceAll("\r\n","\n")))
 }))
-b.onLoad({filter:/(SubscriptionPage|UserAccessSection|UserCard|UserConfigsSection|UserStatsSection|UserTrafficSection|UserAccountSection|UserRightsSection|UserAccessControlSection|CreateUserDialog|UsersPage|SubscriberCard|UsersTable|UsersFilters|UsersBulkBar|AppDialog|usersListPrefs)\.tsx?$/},args=>{
+b.onLoad({filter:/(SubscriptionPage|UserAccessSection|UserCard|UserConfigsSection|UserStatsSection|UserTrafficSection|UserAccountSection|UserRightsSection|UserAccessControlSection|CreateUserDialog|UsersPage|SubscriberCard|UsersTable|UsersFilters|UsersBulkBar|BulkUsersActionDialog|AppDialog|usersListPrefs)\.tsx?$/},args=>{
  const name=path.basename(args.path,path.extname(args.path))
  return {loader:"tsx",contents:require("./people.cjs")(name,read(args.path).replaceAll("\r\n","\n"))}
 })

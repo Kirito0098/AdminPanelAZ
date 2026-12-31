@@ -17,7 +17,7 @@ module.exports=function adapt(s){
     ui.remember()
     const top=document.querySelector('main')?.scrollTop||0
     if(n.id!==activeNode?.id)await activate(n.id)
-    navigate('/monitoring?tab=services',{state:{origin:'/nodes',node:activeNode?.id,mode:window.watchMode,top,y:window.scrollY}})
+    navigate('/monitoring?tab=services',{state:{origin:'/nodes',target:n.id,node:activeNode?.id,mode:window.watchMode,top,y:window.scrollY}})
    }catch{notifyError('Не удалось выбрать узел') }}
   const [preview,setPreview]=useState(false)
   const [fromGroup,setFromGroup]=useState(false)

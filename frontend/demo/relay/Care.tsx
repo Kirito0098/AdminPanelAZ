@@ -12,7 +12,7 @@ function useJump(before=null){
  const loc=useLocation()
  return async(id,tab,params={},close=()=>{})=>{
   const main=document.querySelector('main')
-  const state={before,mode:window.watchMode,origin:loc.pathname+loc.search,node:activeNode?.id,top:main?.scrollTop||0,y:window.scrollY}
+  const state={before,target:id,mode:window.watchMode,origin:loc.pathname+loc.search,node:activeNode?.id,top:main?.scrollTop||0,y:window.scrollY}
   if(id!==activeNode?.id)await activate(id)
   close()
   navigate('/monitoring?'+new URLSearchParams({tab,...params}),{state})
@@ -103,14 +103,12 @@ export function Problems({mode,scope,setScope,tab}){
  const jump=useJump(scope)
  const [expanded,toggle]=useState(true)
  const {state}=useLocation()
- const {activate,activeNode}=useNode()
  const navigate=useNavigate()
  useEffect(()=>{
   toggle(!state?.origin||mode!==state.mode)
   if(state?.origin&&tab==='services'&&mode===state.mode)setScope('node')
  },[state,tab])
- async function back(){
-  if(state.node&&state.node!==activeNode?.id)await activate(state.node)
+ function back(){
   if(state.before)setScope(state.before)
   navigate(-1)
   setTimeout(()=>{document.querySelector('main')?.scrollTo(0,state.top);window.scrollTo(0,state.y)},350)

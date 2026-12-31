@@ -39,6 +39,8 @@ function mountGuide(){
  modal.querySelector('nav').before(az)
  const search=modal.querySelector('input'),nav=modal.querySelector('nav')
  const shortcuts=[
+ ['Настройки · Узел','settings?scope=node','узлы параметры vpn'],
+ ['Резервные копии · Данные узла','settings/backup?part=nodeBackup','архив узел antizapret'],
  ['Портал · Истёк доступ','p/demo-expired','продление ключ'],
  ['Портал · Блокировка','p/demo-blocked','заблокирован'],
  ['Портал · Нет связи с узлом','p/demo-offline','недоступен'],
@@ -93,6 +95,11 @@ function mountGuide(){
  new MutationObserver(place).observe(document.getElementById('root'),{childList:true,subtree:true})
 }
 if(typeof document.createElement==='function')mountGuide()
+
+// Register before HashRouter so a cancelled history traversal cannot unmount the editor.
+if(typeof window.addEventListener==='function'){
+ window.addEventListener('popstate',event=>window.relayGuardPop?.(event),true)
+}
 
 function clientView(){
  const path=location.hash.split('?')[0]; const people=/^#\/users(?:\/|$)/.test(path)

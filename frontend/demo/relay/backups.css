@@ -24,6 +24,7 @@
 @media(max-width:600px){.bk-dialog .bk-choice{min-height:44px}}
 
 .bk .st-notice{overflow-wrap:anywhere}
+html .st.bk .st-notice[data-warning=true]{background:hsl(var(--primary)/.1);color:var(--hot)}
 .bk-actions button:has(.lucide-trash-2){color:#fa8475}
 html:not(.dark) .bk-actions button:has(.lucide-trash-2){color:#ad2525}
 .bk-dialog h3{overflow-wrap:anywhere}
@@ -88,3 +89,13 @@ html:not(.dark) .bk-actions button:has(.lucide-trash-2){color:#ad2525}
 .bk .st-stats{align-items:stretch}
 .bk .st-stats>div{display:flex;flex-direction:column;justify-content:space-between}
 .bk .bk-menu-trigger{min-width:44px}
+.bk-delivery{display:grid;gap:4px;overflow-wrap:anywhere;font-size:13px}
+.bk .bk-delivery [data-failed=true]{color:#ad2525}
+.dark .bk .bk-delivery [data-failed=true]{color:#fa8475}
+.bk-dialog .bk-reset{justify-self:start;color:hsl(var(--primary));min-height:36px}
+@container(max-width:620px){
+ .bk .bk-create{width:100%}
+ .bk .bk-create button{min-height:44px;flex:auto}
+ .bk .st-notice{flex-wrap:wrap}
+ .bk .st-notice span{flex-basis:75%}
+}

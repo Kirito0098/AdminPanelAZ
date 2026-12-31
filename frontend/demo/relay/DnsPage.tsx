@@ -32,7 +32,8 @@ function DnsEditor({node,drafts}){
  const [saved,setSaved]=useState(null), [draft,setDraft]=useState(null), [aaaa,setAaaa]=useState(null)
  const [loadError,setLoadError]=useState(''),[rev,setRev]=useState(0),[busy,setBusy]=useState(false)
  const dirty=!!saved&&scopes.some(k=>saved[k]!==draft[k]||draft[k]==='custom'&&JSON.stringify(saved.custom[k])!==JSON.stringify(draft.custom[k]))
- useUnsavedGuard(dirty)
+ const pendingElsewhere=[...drafts.keys()].some(id=>id!==node.id)
+ useUnsavedGuard(dirty||pendingElsewhere)
  useEffect(()=>{if(saved){if(dirty)drafts.set(node.id,draft);else drafts.delete(node.id)}},[saved,draft,dirty,node.id,drafts])
  useEffect(()=>{
   let live=true
@@ -113,6 +114,7 @@ function DnsEditor({node,drafts}){
     <Button disabled={!dirty||disabled||invalid} onClick={apply}><Save size={15}/>Применить DNS</Button>
    </div>
   </header>
+  {pendingElsewhere&&<p role="status">На другом узле остались несохранённые изменения DNS. Вернитесь к нему перед выходом из раздела.</p>}
   {readonly&&<p>Реплика HA доступна для чтения. Меняйте DNS на основном узле.</p>}
   {[...saved.warnings,...(aaaa.warnings||[])].map(w=><p key={w} role="alert">{w}</p>)}
   {scopes.some(k=>draft[k]==="custom")&&<aside className="dn-reinstall"><strong>Свои DNS при переустановке</strong><small>Установщик AntiZapret-VPN может заменить адреса. Автовосстановление запланировано. В демо настройки хранятся до перезагрузки страницы.</small></aside>}

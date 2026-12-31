@@ -36,7 +36,7 @@
 .aw-desk p{margin-top:4px}
 .aw-row{font-size:13px;padding-top:10px;overflow-wrap:anywhere}
 .aw-box header+.aw-row,.aw-row:has(h2){border-top:var(--aw-line);margin-top:12px}
-.aw-ok{color:#39c790;font-size:12px}
+.aw-ok{color:hsl(var(--success));font-size:12px}
 .aw-ok:before{content:'';display:inline-block;width:6px;height:6px;margin:0 6px 2px 0;border-radius:50%;background:currentColor}
 .aw-line,.aw-box a{font-size:12px}
 .aw-line button{color:var(--soft)}

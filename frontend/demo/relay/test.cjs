@@ -33,6 +33,17 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   win.relayServerSteps=undefined
  }
  // Access controls and policy state are separate from passwords.
+ {
+  const live=await api('/traffic/active-clients')
+  const {rows}=await api('/traffic/overview')
+  const pair=rows.filter(r=>r.common_name==='alex-router')
+  assert.equal(pair.length,2)
+  assert.deepEqual(pair.map(r=>live.active_clients_by_protocol[r.protocol_type].includes(r.common_name)),[true,false])
+  for(const row of pair){
+   const detail=await api('/traffic/client-sessions?client=alex-router&protocol='+row.protocol_type)
+   assert.equal(detail.by_source.some(s=>s.is_active),row.is_active)
+  }
+ }
  // The initial archive must include the complete fleet, even agents seeded after VPN nodes.
  assert.equal((await api('/backups'))[0].comparison[2].removed,0)
  await api('/users/1',{panel_login_enabled:false},'PATCH',400)
@@ -394,11 +405,19 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  await api('/edit-files/batch',{files:{include_hosts:'before-restore.example.test'}})
  await api('/backups/restore',{file_name:layered.file_name,skip_node_layers:true})
  assert.equal((await api('/edit-files/include_hosts')).content,'before-restore.example.test')
- await api('/backups/restore',{file_name:layered.file_name,node_id:2})
+ const restored=await api('/backups/restore',{file_name:layered.file_name,node_id:2})
  assert.equal((await api('/edit-files/include_hosts')).content,sourceHosts)
- const [layerPoint]=await api('/backups/pre-restore')
+ await api('/backups/restore',{file_name:layered.file_name,skip_node_layers:true})
+ const layerPoint=(await api('/backups/pre-restore')).find(p=>p.snapshot_id===restored.snapshot_id)
+ assert.deepEqual(layerPoint.components,['panel'])
  await api('/backups/pre-restore/'+layerPoint.snapshot_id+'/restore',{})
- assert.equal((await api('/edit-files/include_hosts')).content,'before-restore.example.test')
+ assert.equal((await api('/edit-files/include_hosts')).content,sourceHosts)
+ const pair=await api('/backups/create',{send_to_telegram:true,include_antizapret_backup:true,demo_protected:true,demo_vpn_failure:true})
+ assert.equal(pair.encrypted,true)
+ assert.deepEqual(pair.delivery.map(f=>f.delivered),[true,false])
+ const single=await api('/backups/create',{send_to_telegram:true})
+ assert.equal(single.encrypted,false)
+ assert.deepEqual(single.delivery,[{name:single.file_name,delivered:true}])
  await api('/nodes/1/activate',{})
  const form=new FormData()
  form.append('file',new Blob(['client_name,vpn_type\nhello,openvpn\nhello,openvpn']),'test.csv')
@@ -641,7 +660,9 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   assert.ok(!after.some(x=>x.id===free.id))
   const total=after.reduce((v,x)=>v+x.relay_config_count,0)
   await api('/users/'+plan.id,undefined,'DELETE')
-  assert.equal((await accountList()).reduce((v,x)=>v+x.relay_config_count,0),total-plan.relay_config_count)
+  const remaining=await accountList()
+  assert.equal(remaining.reduce((v,x)=>v+x.relay_config_count,0),total-plan.relay_delete.remove)
+  assert.equal(remaining.find(x=>x.id===1).relay_config_count,before+free.relay_config_count+plan.relay_delete.transfer)
  }
  // Guard against accidental loss of the Relay security layout.
  assert(html.includes('.sc-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))'))
@@ -681,6 +702,42 @@ async function api(url,body,method=body?'POST':'GET',status=200){
   const catalog=await api(rot)
   assert(!JSON.stringify(catalog).includes('demo-sentinel'))
   assert.equal(catalog.find(x=>x.secret_id===input.secret_id).relay_date,new Date().toLocaleDateString('ru-RU'))
+ }
+ // A mixed selection must not lose unmanaged configurations or silently move an enabled profile.
+ {
+  await api('/nodes/1/activate',{})
+  const account=await api('/users',{username:'bulk_unmanaged',role:'user',access_until:new Date(Date.now()+86400000).toISOString()})
+  const {user:planned}=await api('/users/provisioned',{username:'bulk_planned',client_base_name:'bulk_planned',node_ids:[1],protocols:['openvpn'],config_count:1})
+  const kept=await api('/configs',{owner_id:account.id,client_name:'bulk_manual',vpn_type:'openvpn'})
+  const extend={action:'extend',user_ids:[account.id]}
+  for(const days of [null,0,-1,1.5,3651])await api('/users/bulk',{...extend,days},'POST',400)
+  const change=await api('/users/bulk',{...extend,days:1,user_ids:[account.id,-1]})
+  assert.equal(change.succeeded,1)
+  assert.deepEqual(change.failed.map(f=>f.user_id),[-1])
+  const updated=(await api('/users')).find(u=>u.id===account.id)
+  assert.equal(Date.parse(updated.access_until)-Date.parse(account.access_until),86400000)
+  const removal={action:'delete',user_ids:[account.id,planned.id],confirm_count:2}
+  await api('/users/bulk',removal,'POST',400)
+  const preview=async()=> (await api('/users')).find(u=>u.id===planned.id).relay_delete
+  const initial=await preview()
+  const extra=await api('/configs',{owner_id:planned.id,client_name:'bulk_planned',vpn_type:'wireguard'})
+  const outside=await api('/configs',{owner_id:planned.id,client_name:'bulk_planned-2',vpn_type:'openvpn'})
+  await api('/nodes/2/activate',{})
+  const remote=await api('/configs',{owner_id:planned.id,client_name:'bulk_planned',vpn_type:'openvpn'})
+  const stale=await api('/users/bulk',{action:'delete',user_ids:[planned.id],confirm_count:1,confirm_phrase:'УДАЛИТЬ',relay_delete_versions:{[planned.id]:initial.signature}})
+  assert.equal(stale.succeeded,0)
+  const reviewed=await preview()
+  assert.equal(reviewed.remove,1)
+  assert.equal(reviewed.transfer,3)
+  const relay_delete_versions={[account.id]:updated.relay_delete.signature,[planned.id]:reviewed.signature}
+  assert.equal((await api('/users/bulk',{...removal,confirm_phrase:'УДАЛИТЬ',relay_delete_versions})).succeeded,2)
+  assert((await api('/configs')).some(c=>c.id===remote.id&&c.owner_id===1&&c.blocked))
+  await api('/nodes/1/activate',{})
+  const configs=await api('/configs')
+  assert(!configs.some(c=>c.client_name==='bulk_planned'&&c.vpn_type==='openvpn'))
+  for(const item of [extra,outside])assert(configs.some(c=>c.id===item.id&&c.owner_id===1&&c.blocked))
+  assert.equal(configs.find(c=>c.id===kept.id).owner_id,1)
+  assert.equal((await api('/client-access/policies',{clients:['bulk_manual']})).bulk_manual.openvpn.is_blocked,true)
  }
  console.log('Passed',calls,'local requests')
 })().catch(err=>{console.error(err);process.exitCode=1})

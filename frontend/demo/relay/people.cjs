@@ -9,6 +9,44 @@ module.exports=(name,s)=>{
   s=s.slice(0,a)+replacement+s.slice(b)
  }
  const lib=name==='UsersPage'?'../../demo/relay/people':'../../../demo/relay/people'
+ if(name==='BulkUsersActionDialog'){
+  swap("setAction('extend')", "setAction('extend');setDays('30')")
+  swap('const limitParse =', `const badDays = action==='extend' && (!/^[0-9]+$/.test(days)||Number(days)<1||Number(days)>3650)
+  const limitParse =`)
+  swap('base.days = Number.parseInt(days, 10) || 30','base.days = Number(days)')
+  swap('base.confirm_count = targetIds.length',`base.confirm_count = targetIds.length
+      base.relay_delete_versions = Object.fromEntries(chosen.map(u=>[u.id,u.relay_delete?.signature]))`)
+  swap('result !== null || deletePhrase.trim()', 'result !== null || chosen.some(u=>!u.relay_delete) || deletePhrase.trim()')
+  swap('if (targetIds.length === 0 || limitInvalid || deleteBlocked)', 'if (badDays || submitting || result || targetIds.length === 0 || limitInvalid || deleteBlocked)')
+  swap('min={1}', 'min={1} max={3650} aria-invalid={badDays} aria-describedby="bulk-days-note"')
+  swap('<p className="text-xs text-muted-foreground">Бессрочные абоненты останутся бессрочными.</p>',
+   `<p id="bulk-days-note" className={badDays?'text-xs text-destructive':'text-xs text-muted-foreground'}>
+     {badDays?'Введите целое число от 1 до 3650.':'Бессрочные абоненты останутся бессрочными.'}
+    </p>`)
+  swap('<div className="space-y-1.5">', '{!result && <fieldset className="space-y-4 min-w-0" disabled={submitting}><div className="space-y-1.5">')
+  swap('{result && (','</fieldset>} {result && (')
+  swap('{result.notified && result.notify_task_id && (','{result.notified > 0 && result.notify_task_id && (')
+  swap('<Label htmlFor="bulkDeletePhrase">', `<div className="max-h-32 overflow-auto divide-y text-sm">
+             {chosen.map(u=><div key={u.id} className="py-1 break-words">
+               <strong>{u.username}</strong> · {u.id===1?'Собственную запись удалить нельзя':
+                 !u.relay_delete?'Состав плана неизвестен. Обновите список.':!u.relay_config_count?'Нет конфигов':
+                 [u.relay_delete.remove&&'Удалить по плану · '+u.relay_delete.remove,
+                  u.relay_delete.transfer&&'Передать вам и заблокировать · '+u.relay_delete.transfer].filter(Boolean).join(' / ')}
+             </div>)}
+           </div>
+           <Label htmlFor="bulkDeletePhrase">`)
+  swap('<div className="flex justify-end gap-2">', `{result ? <div className="flex flex-wrap justify-end gap-2">
+          {!!result.failed.length && <Button variant="outline" type="button" onClick={()=>{
+            const failedIds=new Set(result.failed.map(f=>f.user_id))
+            setChosen(chosen.filter(u=>failedIds.has(u.id)))
+            setResult(null)
+            setDeletePhrase('')
+          }}>Только с ошибками · {result.failed.length}</Button>}
+          <Button type="button" onClick={()=>onOpenChange(false)}>Готово</Button>
+        </div> : <div className="flex justify-end gap-2">`)
+  swap('disabled={submitting || targetIds.length === 0', 'disabled={submitting || badDays || targetIds.length === 0')
+  swap('</div>\n        {targetIds.length === 0', '</div>}\n        {targetIds.length === 0')
+ }
  if(name==='SubscriptionPage'){
   swap("className={embedded ? 'space-y-4' : 'space-y-6'}",'className="rl-portal"')
   swap('const [linkTtlDays,','const [savedDays,remember]=useState(30)\n  const [linkTtlDays,')

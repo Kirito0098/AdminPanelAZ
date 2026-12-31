@@ -55,7 +55,7 @@ export default function AzUpdates({id,name,disabled,blocked}){
   {blocked&&<small>Перед запуском примените изменения или сбросьте черновик.</small>}
   <Dialog open={open} onOpenChange={setOpen}>
    <DialogContent className="azu-dialog">
-    <DialogHeader><DialogTitle>Журнал обновлений</DialogTitle>
+    <DialogHeader className="azu-heading"><DialogTitle>Журнал обновлений</DialogTitle>
      <DialogDescription>{name} · Время узла в UTC · Демо</DialogDescription>
     </DialogHeader>
     <ol>{history.map(r=>{

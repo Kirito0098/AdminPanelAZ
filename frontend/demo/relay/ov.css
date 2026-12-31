@@ -65,6 +65,11 @@
  .ov-remote>div>div:has(input)>div button{width:31px;height:38px;min-height:38px}
  .ov-remote input{padding:5px 7px;font-size:13px}
 }
+@media(max-width:380px){
+ .ov-remote>div>div:has(input)>div{display:grid;grid-template-columns:22px minmax(0,1fr)}
+ .ov-remote>div>div:has(input)>div>div{grid-column:2;gap:6px}
+ .ov-remote>div>div:has(input)>div button{width:44px;height:44px}
+}
 
 .ov-review{display:grid;gap:8px}.ov-review p{padding:9px 12px;border-radius:8px;background:hsl(var(--muted));color:hsl(var(--foreground));font-size:14px}.ov-review small{font-size:13px;line-height:1.55}.ov-page [role=alert]{overflow-wrap:anywhere}
 

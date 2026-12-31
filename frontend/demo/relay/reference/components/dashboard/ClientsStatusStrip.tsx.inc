@@ -55,7 +55,7 @@ export default function ClientsStatusStrip({
     <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
       <Link to="/monitoring" title={breakdown} className={cn(itemClass, 'font-medium text-success hover:text-success')}>
         <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />
-        {online} онлайн
+        Подключения · все узлы · {online}
       </Link>
       <Link to="/monitoring" className={cn(itemClass, !servicesOk && 'font-medium text-amber-700 dark:text-amber-300')}>
         <Activity size={14} aria-hidden />

@@ -140,14 +140,14 @@ module.exports=function(source){
  function WatchPage({mode}){`)
  source="import {Problems} from 'relay-care'\n"+source
  patch('<NocIncidentFeed items={incidents} failed={incidentsFailed} />','')
- patch('<TrafficPage />','<TrafficPage key={new URLSearchParams(location.hash.split("?")[1]).get("client")} />')
+ patch('<TrafficPage />','<TrafficPage key={location.hash} />')
  patch('<LogsPage />','<LogsPage key={location.hash} />')
  patch('streamErrorRef.current = message\n            notifyError(message)','streamErrorRef.current = message')
  patch("if (nodes.length > 1) setScope('all')","if (nodes.length > 1 && !(careLocation.state?.origin && tab==='services')) setScope('all')")
  patch("if (scopeInitialized) storage.write('scope', scope)", "if (scopeInitialized && !careLocation.state?.origin) storage.write('scope', scope)")
  source="import {useLocation as useCareLocation} from 'react-router-dom'\n"+source
  patch("function WatchPage({mode}){","function WatchPage({mode}){const careLocation=useCareLocation();")
- patch('<Tabs value={tab}', '<Problems mode={mode} tab={tab} scope={scope} setScope={setScope}/><Tabs value={tab}')
+ patch('<Tabs value={tab}', '{isAdmin&&<Problems mode={mode} tab={tab} scope={scope} setScope={setScope}/>}<Tabs value={tab}')
  patch('status={nocActive && isFederated ? fleetStatus : activeNode?.status}',"status={nocActive && isFederated ? fleetStatus : mode==='fault'&&activeNode?.id===3?'offline':activeNode?.status}")
  patch('const nodeOffline = activeNode?.status', "const nodeOffline = (mode==='fault'&&activeNode?.id===3)||activeNode?.status")
  patch('Работают ${activeServices} из ${totalServices} служб', "${totalServices?'Работают '+activeServices+' из '+totalServices+' служб':'Статус служб неизвестен'}")

@@ -62,12 +62,16 @@ function archiveMeta(options){
  return {comment:String(options.comment??'').trim().slice(0,120),pinned:options.pinned===true}
 }
 function backup(options={},prefs=seed["/backups/settings"]){
- const encrypted=prefs.backup_password_set
+ const encrypted=!!prefs.backup_password_set||!!(options.send_to_telegram&&options.demo_protected)
  const file_name='adminpanelaz_demo_'+(++counter)+'.tar.gz'+(encrypted?'.enc':'')
  const components=['panel']
  if(options.include_configs)components.push('configs')
  if(options.include_awg2_backup)components.push('awg2')
  const a={file_name,...archiveMeta(options),origin:options.before_update?"update":options.imported?"imported":"manual",size_bytes:154216+(components.length-1)*32768,created_at:clock(),components,encrypted,summary:'Учётные записи и клиенты'}
+ if(!options.imported&&options.send_to_telegram){
+  a.delivery=[{name:file_name,delivered:true}]
+  if(options.include_antizapret_backup)a.delivery.push({name:'backup-'+node.id+'-'+counter+'.tar.gz',delivered:!options.demo_vpn_failure})
+ }
  if(components.length>1){a.node_name=node.name;a.restore_node_id=node.id}
  snapshots.set(file_name,{...capturePanel(),layers:captureLayers(node.id,components)})
  backups.unshift(a)
@@ -84,23 +88,21 @@ function restorePanel(id,options={}){
  const copy=structuredClone(data)
  const layers=copy.layers||{}
  const apply=Object.keys(layers).length&&!options.skip_node_layers
- const target=apply?nodes.find(n=>n.id===(copy.target??options.node_id)):null
+ const target=apply?nodes.find(n=>n.id===options.node_id):null
  if(apply&&(!target||target.node_kind==='proxy'||activeHa(target)?.role==='replica'||!copy.nodes.some(n=>n.id===target.id)||('awg2' in layers&&!target.awg2_installed)))return fault('Выберите доступный VPN-узел')
  const snapshot_id='point-'+(++counter)
  const point=capturePanel()
  if(target){
-  point.target=target.id
-  point.layers=captureLayers(target.id,Object.keys(layers))
   if(layers.configs)Object.assign(nodeState(target).files,layers.configs)
   if(layers.awg2)settings.set(target.id+':/awg2/relay-state',layers.awg2)
  }
- recoveryPoints.unshift({snapshot_id,created_at:clock(),size_bytes:154216,components:['panel',...Object.keys(point.layers||{})],node_name:target?.name})
+ recoveryPoints.unshift({snapshot_id,created_at:clock(),size_bytes:154216,components:['panel']})
  snapshots.set(snapshot_id,point)
  if(recoveryPoints.length>3)snapshots.delete(recoveryPoints.pop().snapshot_id)
  const selected=node.id
  for(const [dest,src] of [[users,copy.users],[lists,copy.lists],[nodes,copy.nodes],[tags,copy.tags]])dest.splice(0,dest.length,...src)
  node=nodes.find(x=>x.id===selected)||nodes[0]
- return {message:'Данные демо восстановлены'}
+ return {message:'Данные демо восстановлены',snapshot_id}
 }
 function seedArchives(){
  backup()
@@ -403,7 +405,10 @@ function infrastructure(p,m,b,q,s,c){
  if(p==='/backups/create')return backup(b,value('/backups/settings'))
  if(p==='/backups/restore')return restorePanel(b.file_name??q.get('file_name'),b)
  if(p==='/backups/pre-restore')return recoveryPoints.map(archivePreview)
- if(area==='backups'&&key==='pre-restore'&&arg==='restore')return restorePanel(decodeURIComponent(sub))
+ if(area==='backups'&&key==='pre-restore'&&arg==='restore'){
+  const id=decodeURIComponent(sub)
+  return recoveryPoints.some(point=>point.snapshot_id===id)?restorePanel(id,{skip_node_layers:true}):fault('Точка отката не найдена')
+ }
  if(area==='backups'&&m==='DELETE'){
   const point=key==='pre-restore',list=point?recoveryPoints:backups
   const name=decodeURIComponent(point?sub:key)

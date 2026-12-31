@@ -58,13 +58,29 @@ function blocked(x){return !!(x.blocked||users.find(u=>u.id===x.owner_id)?.suspe
 function online(x){return watchConnected(x)}
 function baseOnline(x){const u=users.find(u=>u.id===x.owner_id);return !x.offline&&!blocked(x)&&u?.is_active!==false&&!(Date.parse(u?.access_until)<Date.now())}
 function plan(u){
+ if(u.client_base_name&&u.relay_plan)return u.relay_plan
  const a=owned(u)
  return {client_base_name:u.client_base_name||a[0]?.client_name||u.username,node_ids:[...new Set(a.map(x=>x.node_id))],desired_protocols:[...new Set(a.map(x=>x.vpn_type))],plan_config_indexes:[...new Set(a.map(x=>x.slot||1))]}
+}
+// Match the assigned name × node × protocol, not every config owned by the user.
+function planIndex(plan,x){
+ if(!plan.node_ids.includes(x.node_id)||!plan.desired_protocols.includes(x.vpn_type))return
+ return plan.plan_config_indexes.find(i=>(plan.client_base_name+(i===1?'':'-'+i)).toLowerCase()===x.client_name.toLowerCase())
+}
+function deletionPlan(u){
+ const configs=owned(u),p=u.client_base_name?u.relay_plan:null
+ if(configs.length&&u.client_base_name&&(!p||p.client_base_name!==u.client_base_name||
+  !p.node_ids.length||!p.desired_protocols.length||!p.plan_config_indexes.length))return null
+ const remove=[],transfer=[]
+ for(const x of configs)(p&&planIndex(p,x)?remove:transfer).push(x)
+ const signature=JSON.stringify([remove,transfer].map(group=>group.map(x=>[x.id,x.node_id,x.vpn_type,x.client_name])))
+ return {remove,transfer,signature}
 }
 function provision(u,b){
  const base=b.client_base_name||u.username
  const wanted=[]
- for(const slot of b.plan_config_indexes??Array.from({length:b.config_count??1},(_,i)=>i+1))
+ const indexes=b.plan_config_indexes??Array.from({length:b.config_count??1},(_,i)=>i+1)
+ for(const slot of indexes)
  for(const n of nodes.filter(n=>b.node_ids.includes(n.id)))for(const vpn_type of b.protocols){
   const client_name=base+(slot===1?'':'-'+slot)
   const x=owned(u).find(x=>x.node_id===n.id&&x.vpn_type===vpn_type&&x.client_name===client_name)??addConfig(n,{owner_id:u.id,vpn_type,client_name})
@@ -72,13 +88,17 @@ function provision(u,b){
  }
  if(b.confirm_deletions)owned(u).filter(x=>!wanted.includes(x)).forEach(drop)
  u.client_base_name=base;u.provision_state='ok'
+ u.relay_plan={client_base_name:base,node_ids:b.node_ids,desired_protocols:b.protocols,plan_config_indexes:indexes}
 }
 function userAction(u,action,b){
  if(u.id===1&&['suspend','delete'].includes(action))return fault('Выберите абонента')
  if(action==='extend')u.access_until=new Date(Math.max(Date.now(),Date.parse(u.access_until)||0)+86400000*b.days).toISOString()
  if(action==='suspend'||action==='resume')Object.assign(u,{suspended_at:action==='suspend'?clock():null,suspend_reason:b.reason||null,suspend_reason_visible:b.show_reason})
  if(action==='set_traffic_limit')u.traffic_limit_bytes=b.traffic_limit_bytes
- if(action==='delete'){owned(u).forEach(x=>edit(x,'',{owner_id:null}));users.splice(users.indexOf(u),1)}
+ if(action==='delete'){
+  for(let i=requests.length-1;i>=0;i--)if(requests[i].user_id===u.id)requests.splice(i,1)
+  users.splice(users.indexOf(u),1)
+ }
  if(action==='reset'){owned(u).forEach(x=>x.used=0);u.traffic_counter_reset_at=clock()}
  record(action,u.username,u.id)
  return u
@@ -112,6 +132,14 @@ for(const [login,servers,vpns] of [
   const used=Math.floor(rest*(i+1)/ (pairs.length-1))-Math.floor(rest*i/(pairs.length-1))
   lists[node_id-1].push(describe({...base,id,node_id,vpn_type,used,local_ip:'10.'+node_id+'.1.'+(u.id*5+i),offline:true,tags:[...base.tags]}))
  })
+}
+// Freeze the seeded assignments before manual creation, reassignment or import.
+for(const u of users){
+ const base=owned(u)[0]?.client_name
+ if(!base)continue
+ const assigned=owned(u).filter(x=>x.client_name===base)
+ u.relay_plan={client_base_name:base,node_ids:[...new Set(assigned.map(x=>x.node_id))],
+  desired_protocols:[...new Set(assigned.map(x=>x.vpn_type))],plan_config_indexes:[1]}
 }
 users.slice(1,65).forEach((u,i)=>u.telegram_id=String(70000+i))
 record('create','Тестовая конфигурация',2)
@@ -174,7 +202,13 @@ function operate(p,m,b,q,s,c){
   }
   return a.length?{...ok,access_until:b.access_until}:fault('Клиент не найден',404)
  }
- if(p==='/users'&&m==='GET')return users.map(u=>({...u,relay_config_count:owned(u).length,relay_has_plan:!!u.client_base_name,plan_node_ids:plan(u).node_ids,plan_protocols:plan(u).desired_protocols,plan_config_count:new Set(owned(u).map(x=>x.client_name)).size,online:owned(u).some(online),traffic_consumed_bytes:sum(owned(u),x=>x.used)}))
+ if(p==='/users'&&m==='GET')return users.map(u=>{
+  const deletion=deletionPlan(u),desired=plan(u),configs=owned(u)
+  return {...u,relay_config_count:configs.length,relay_has_plan:!!u.client_base_name,
+   relay_delete:deletion&&{remove:deletion.remove.length,transfer:deletion.transfer.length,signature:deletion.signature},
+   plan_node_ids:desired.node_ids,plan_protocols:desired.desired_protocols,plan_config_count:new Set(configs.map(x=>x.client_name)).size,
+   online:configs.some(online),traffic_consumed_bytes:sum(configs,x=>x.used)}
+ })
  if(area==='users'&&m==='POST'&&[undefined,'provisioned','from-existing'].includes(key)){
   if(users.some(u=>u.username===b.username))return fault('Это имя уже занято',409)
   const a={role:'user',theme:'dark',is_active:true,created_at:clock(),panel_login_enabled:true,must_change_password:!!settings.get('/settings/self-service')?.require_password_change,...b,id:++counter}
@@ -185,9 +219,31 @@ function operate(p,m,b,q,s,c){
   return key?{user:{...a,...plan(a)},assigned_config_ids:b.config_ids,...task('provision')}:a
  }
  if(p==='/users/bulk'){
-  const group=users.filter(u=>u.id!==1&&b.user_ids.includes(u.id))
-  group.forEach(u=>userAction(u,b.action,b))
-  return {...s,total:group.length,succeeded:group.length}
+  const ids=[...new Set(b.user_ids)],failed=[]
+  let unlimited=0
+  if(b.action==='extend'&&(!Number.isInteger(b.days)||b.days<1||b.days>3650))return fault('Введите целое число дней от 1 до 3650.')
+  if(b.action==='delete'&&(b.confirm_count!==ids.length||b.confirm_phrase!=='УДАЛИТЬ'))return fault('Подтвердите удаление выбранных абонентов.')
+  for(const user_id of ids){
+   const target=users.find(v=>v.id===user_id)
+   if(target&&b.action==='extend'&&!target.access_until){unlimited++;continue}
+   if(!target||target.id===1){
+    failed.push({user_id,username:target?.username,error:target?'Собственную запись нельзя изменять массово.':'Абонент не найден.'})
+    continue
+   }
+   if(b.action==='delete'){
+    const planned=!!target.client_base_name
+    const deletion=deletionPlan(target)
+    if(!deletion||b.relay_delete_versions?.[user_id]!==deletion.signature){
+     failed.push({user_id,username:target.username,error:'Состав конфигов изменился или неизвестен. Обновите список и проверьте план.'})
+     continue
+    }
+    // Same deletion and session cleanup as an individual account. Bulk transfers always block access.
+    const result=operate('/users/'+user_id,'DELETE',{blockTransferred:true},new URLSearchParams({delete_configs:String(planned)}),s,c)
+    if(result instanceof Response)failed.push({user_id,username:target.username,error:'Удалить запись нельзя.'})
+   }else userAction(target,b.action,b)
+  }
+  const warnings=unlimited?['Бессрочных абонентов пропущено · '+unlimited]:[]
+  return {...s,total:ids.length,succeeded:ids.length-failed.length-unlimited,failed,warnings}
  }
  if(p==='/users/telegram-linked')return users.filter(u=>u.telegram_id)
  if(key==='requests'&&area==='users'){
@@ -217,12 +273,15 @@ function operate(p,m,b,q,s,c){
    const removing=m==='DELETE',transfer=q.get('delete_configs')==='false'
    const planned=!!u.client_base_name
    if(removing&&transfer&&planned)return fault('Передача доступна только без плана',409)
+   const deletion=removing&&planned?deletionPlan(u):null
+   if(removing&&planned&&!deletion)return fault('Не удалось определить состав плана.',409)
    if(removing||b.panel_login_enabled===false||b.is_active===false){
     for(let i=sessions.length-1;i>=0;i--)if(sessions[i].username===u.username&&!sessions[i].is_current)sessions.splice(i,1)
    }
    if(removing){
     for(const config of owned(u)){
-     if(transfer)edit(config,blocked(config)?'block_perm':'',{owner_id:1})
+     if(deletion?.transfer.includes(config))edit(config,'block_perm',{owner_id:1})
+     else if(transfer)edit(config,b.blockTransferred||blocked(config)?'block_perm':'',{owner_id:1})
      else drop(config)
     }
     return userAction(u,'delete',b)
@@ -251,8 +310,11 @@ function operate(p,m,b,q,s,c){
     return {...s,user:{...u,...a,traffic_consumed_bytes:sum(owned(u),x=>x.used),online:owned(u).some(online)},has_plan:u.provision_state!=='unmanaged'&&!!a.node_ids.length,desired:a,suggested:{...a,protocols:a.desired_protocols},configs,last_task:null,grace_hold:null}
    }
    const index=Math.max(0,...a.plan_config_indexes)+1
-   if(m==='DELETE')owned(u).filter(x=>(x.slot||1)===Number(last)).forEach(drop)
-   else provision(u,arg==='configs'?{...a,protocols:a.desired_protocols,plan_config_indexes:[index]}:b)
+   if(m==='DELETE'){
+    if(!u.client_base_name||!u.relay_plan)return fault('Нет плана',409)
+    owned(u).filter(x=>planIndex(a,x)===Number(last)).forEach(drop)
+    a.plan_config_indexes=a.plan_config_indexes.filter(i=>i!==Number(last))
+   }else provision(u,arg==='configs'?{...a,protocols:a.desired_protocols,plan_config_indexes:[...a.plan_config_indexes,index]}:b)
    return {user:{...u,...plan(u)},index,...task('provision')}
   }
   if(sub==='stats'){
@@ -292,13 +354,16 @@ function operate(p,m,b,q,s,c){
   if(key==='overview'){
    const summary={...s.summary,users_count:c.length,active_users_count:c.filter(online).length}
    for(const k in summary)if(/^(total|period)_/.test(k))summary[k]=sum(rows,r=>r[k]||0)
-   return {rows,summary,period_mode:q.get('period')||'30d',timestamp:clock(),retention_days:90}
+   return {rows,summary,node_id:node.id,node_name:node.name,period_mode:q.get('period')||'30d',timestamp:clock(),retention_days:90}
   }
   if(key==='never-connected-clients'){
    const rows=c.filter(x=>!x.used&&!online(x)&&!x.traffic_counter_reset_at).map(x=>({common_name:x.client_name,protocol_type:x.vpn_type,created_at:x.created_at,config_id:x.id,owner_username:x.owner_username}))
    return {rows,summary:{rows_count:rows.length,users_count:new Set(rows.map(r=>r.common_name)).size},timestamp:clock()}
   }
-  if(key==='active-clients')return {active_clients:c.filter(online).map(x=>x.client_name),node_id:node.id,node_name:node.name,timestamp:clock()}
+  if(key==='active-clients'){
+   const active=c.filter(online)
+   return {active_clients:active.map(x=>x.client_name),active_clients_by_protocol:Object.fromEntries(protocols.map(proto=>[proto,active.filter(x=>x.vpn_type===proto).map(x=>x.client_name)])),node_id:node.id,node_name:node.name,timestamp:clock()}
+  }
   if(key==='reset'){c.filter(x=>b.scope==='all'||x.vpn_type===b.scope).forEach(x=>{x.used=0;x.traffic_counter_reset_at=clock()});return ok}
   if(key==='deleted-clients'){
    const deleted=removed.filter(x=>x.node_id===node.id)
@@ -324,7 +389,7 @@ function operate(p,m,b,q,s,c){
   if(key==='client-sessions'&&a){
    if(clientSignals(a).length)return {...s,client,...activitySessions(a)}
    const ip='198.51.100.'+(a.id%250+1),virtual=a.local_ip
-   return {...s,client,total_sessions:1,unique_sources:1,sources_total:1,unique_virtual_addresses:1,by_source:[{client_ip:ip,sessions_count:1,virtual_addresses:[virtual],total_bytes:a.used,last_seen_at:clock()}],recent_sessions:[{profile:a.vpn_type,real_address:ip,virtual_address:virtual,connected_since_at:date(-.02),duration_seconds:1728,is_active:online(a),bytes_received:a.used/4,bytes_sent:a.used*.75,total_bytes:a.used}]}
+   return {...s,client,total_sessions:1,unique_sources:1,sources_total:1,unique_virtual_addresses:1,by_source:[{client_ip:ip,is_active:online(a),sessions_count:1,virtual_addresses:[virtual],total_bytes:a.used,last_seen_at:online(a)?clock():date(-1)}],recent_sessions:[{profile:a.vpn_type,real_address:ip,virtual_address:virtual,connected_since_at:date(-.02),duration_seconds:1728,is_active:online(a),bytes_received:a.used/4,bytes_sent:a.used*.75,total_bytes:a.used}]}
   }
  }
  if(p.endsWith('-history')&&area==='monitoring'){

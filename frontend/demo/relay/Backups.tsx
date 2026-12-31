@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
+import {TriangleAlert} from 'lucide-react'
 import {Link,useLocation} from 'react-router-dom'
 import {Archive,Clock,HardDrive,History,Server,ShieldCheck,Plus,ChevronRight,RotateCcw,Trash2,Search,Download,Send,Lock,Upload,Check,Pin,Pencil,Ellipsis} from 'lucide-react'
 import {DropdownMenu,DropdownMenuTrigger,DropdownMenuContent,DropdownMenuItem,DropdownMenuSeparator} from '@/components/ui/dropdown-menu'
@@ -16,15 +17,19 @@ import type {BackupEntry,BackupSettings,PreRestoreSnapshot} from '@/types'
 type Action='edit'|'create'|'restore'|'remove'|'rollback'|'discard'|'import'|'delivery'|'download'
 const origins={update:'Перед обновлением',auto:'Автоматическая',manual:'Ручная',imported:'Загруженная'}
 type Preview={comparison?:{before:number,after:number,added:number,removed:number}[]}
-type Entry=BackupEntry & Preview & {origin:keyof typeof origins,pinned:boolean,comment:string}
-type Point=PreRestoreSnapshot & Preview & {node_name?:string}
+type Entry=BackupEntry & Preview & {origin:keyof typeof origins,pinned:boolean,comment:string,delivery?:{name:string,delivered:boolean}[]}
+type Point=PreRestoreSnapshot & Preview
 type Prompt={action:Action,file?:Entry,point?:Point}
-const titles={edit:'Свойства архива',create:'Создать копию',restore:'Восстановить панель?',remove:'Удалить архив?',rollback:'Вернуться к точке отката?',discard:'Удалить точку отката?',import:'Загрузка архива',delivery:'Доставка в Telegram',download:'Скачивание архива'}
-const verbs={edit:'Сохранить',create:'Создать копию',restore:'Восстановить',remove:'Удалить архив',rollback:'Откатить изменения',discard:'Удалить точку',import:'Добавить пример',delivery:'Закрыть',download:'Закрыть'}
+const titles={edit:'Свойства архива',create:'Создать копию',restore:'Восстановить панель?',remove:'Удалить архив?',rollback:'Откатить только панель?',discard:'Удалить точку отката?',import:'Загрузка архива',delivery:'Новая копия для Telegram',download:'Скачивание архива'}
+const verbs={edit:'Сохранить',create:'Создать копию',restore:'Восстановить',remove:'Удалить архив',rollback:'Откатить панель',discard:'Удалить точку',import:'Добавить пример',delivery:'Создать и отправить',download:'Закрыть'}
 const size=(n:number)=>n>=1048576?(n/1048576).toFixed(2)+' МБ':Math.ceil(n/1024)+' КБ'
 const date=(v:string)=>new Date(v).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'})
 const parts=(a:BackupEntry)=>a.components.map(k=>({panel:'Панель',configs:'Списки AntiZapret',awg2:'AWG 2.0'})[k]||k).join(' · ')
 const vpnCopies:{id:number,name:string,at:string}[]=[]
+function DeliveryResult({items}:{items:Entry['delivery']}){
+ return items?<div className="bk-delivery" role="status"><b>Telegram · результат в демо</b>
+ {items.map(item=><small key={item.name} data-failed={!item.delivered}>{item.name} · {item.delivered?'Доставлен':'Не доставлен. Архив сохранён на VPN-узле.'}</small>)}</div>:null
+}
 function Choice({label,on,change,disabled=false}){
  return <div className="bk-choice"><span>{label}</span><Switch aria-label={label} checked={on} disabled={disabled} onCheckedChange={change}/></div>
 }
@@ -41,7 +46,9 @@ export default function Backups({nodeMode}){
  const [prompt,open]=useState<Prompt|null>(null),[view,tab]=useState(0),[term,search]=useState(archiveName)
  const [routes,pickRoutes]=useState(false),[awg,pickAwg]=useState(false),[full,pickFull]=useState(false)
  const [target,pickTarget]=useState(''),[password,typePassword]=useState(''),[restoreNext,chain]=useState(false)
+ const [simulateFailure,simulate]=useState(false)
  const [selected,expand]=useState(archiveName)
+ const [lastDelivery,showDelivery]=useState<Entry['delivery']>()
  const [comment,annotate]=useState(''),[pinned,pin]=useState(false),[undo,offerUndo]=useState<Point>()
  const more=useRef<HTMLButtonElement>(null)
  const menuAction=useRef(false)
@@ -51,13 +58,13 @@ export default function Backups({nodeMode}){
  }
  const notice=useRef<HTMLElement>(null)
  useEffect(()=>{
-  if(nodeMode){tell('');fail('');open(null)}
+  if(nodeMode){tell('');fail('');open(null);showDelivery(undefined)}
  },[nodeMode,source?.id])
  useEffect(()=>{
-  if(!undo||prompt||!note)return
+  if((!undo&&!lastDelivery)||prompt||!note)return
   const frame=requestAnimationFrame(()=>notice.current?.scrollIntoView({block:'center'}))
   return ()=>cancelAnimationFrame(frame)
- },[undo,prompt,note])
+ },[undo,prompt,note,lastDelivery])
  const dirty=JSON.stringify(draft)!==JSON.stringify(saved)
  useUnsavedGuard(dirty)
  const locked=readonly||busy
@@ -91,11 +98,12 @@ export default function Backups({nodeMode}){
  const destination=targets.find(n=>String(n.id)===target)
  const needsPassword=prompt?.action==='restore'&&prompt.file?.encrypted
  function ask(p:Prompt){
+  showDelivery(undefined)
   annotate(p.file?.comment||'');pin(!!p.file?.pinned)
   pickTarget('');typePassword('');chain(false)
   fail('')
   if(!undo||p.point!==undo){offerUndo(undefined);tell('')}
-  if(p.action==='create'){pickRoutes(false);pickAwg(false);pickFull(!!nodeMode)}
+  if(p.action==='create'||p.action==='delivery'){pickRoutes(false);pickAwg(false);pickFull(!!nodeMode&&!!source);simulate(false)}
   open(p)
  }
  async function submit(){
@@ -104,27 +112,33 @@ export default function Backups({nodeMode}){
   try{
    const payload={...draft,demo_protected:draft.backup_password_set,auto_backup_days:draft.auto_backup_enabled?draft.auto_backup_days:saved.auto_backup_days}
    const next=await updateBackupSettings(payload)
-   save(next);set(next);tell('Настройки копий сохранены в демо.')
+   save(next);set(next);showDelivery(undefined);tell('Настройки копий сохранены в демо.')
   }catch{fail('Не удалось сохранить настройки. Черновик сохранён на экране.')}finally{wait(false)}
  }
  async function run(){
   if(!prompt||busy)return
   const {action,file,point}=prompt
-  if(action==='delivery'||action==='download'){open(null);return}
+  if(action==='download'){open(null);return}
   if(readonly)return
-  if(needsPassword&&password!=='relay-demo'){fail('Пароль не подходит. Введите тестовый пароль relay-demo.');return}
+  if((needsPassword||action==='delivery'&&password)&&password!=='relay-demo'){fail('Пароль не подходит. Введите тестовый пароль relay-demo.');return}
   if(action==='restore'&&target&&!destination){fail('Проверьте выбранный узел.');return}
   wait(true);fail('')
   try{
-   let result=''
+   let result='',snapshotId:string|undefined
    if(action==='edit'&&file){
     await editDemoBackup({file_name:file.file_name,pinned,comment})
     result='Свойства архива сохранены.'
-   }else if(action==='create'||action==='import'){
-    const create=action==='create'
-    const a=await createDemoBackup({include_configs:create&&routes,include_awg2_backup:create&&awg,imported:!create,comment,pinned})
+   }else if(action==='create'||action==='delivery'||action==='import'){
+    const create=action!=='import'
+    const a:Entry=await createDemoBackup({
+     include_configs:create&&routes,include_awg2_backup:create&&awg,include_antizapret_backup:create&&full,
+     send_to_telegram:send,demo_protected:action==='delivery'&&!!password,demo_vpn_failure:send&&full&&simulateFailure,
+     imported:!create,comment,pinned
+    })
     if(create&&full&&source)vpnCopies.unshift({id:source.id,name:'backup-'+source.id+'-'+a.file_name.split('_').pop()?.split('.')[0]+'.tar.gz',at:a.created_at})
     result=(create?'Создана копия · ':'Добавлен пример из текущих данных демо · ')+a.file_name+(create&&full?' и отдельный архив VPN · '+source?.name:'')
+    showDelivery(a.delivery)
+    if(a.delivery)result=a.delivery.every(item=>item.delivered)?'Копия создана. Telegram · в демо доставлено '+a.delivery.length+' из '+a.delivery.length+'.':'В Telegram доставлен только архив панели. Архив VPN не доставлен и сохранён на узле «'+source?.name+'».'
     search('');tab(0);expand(a.file_name)
     if(!create&&restoreNext){
      await refresh()
@@ -132,30 +146,36 @@ export default function Backups({nodeMode}){
      return
     }
    }else if(action==='restore'&&file){
-    await restoreBackup(file.file_name,{skipNodeLayers:!destination,nodeId:destination?.id})
-    result=(destination?'Восстановлены панель и данные узла «'+destination.name+'».':'Панель восстановлена без замены файлов VPN.')+' Предыдущее состояние доступно в точках отката.'
+    const response=await restoreBackup(file.file_name,{skipNodeLayers:!destination,nodeId:destination?.id})
+    snapshotId=(response as {snapshot_id?:string}).snapshot_id
+    result=destination?'Восстановлены панель и данные узла «'+destination.name+'». Откат вернёт только панель.':'Панель восстановлена без замены файлов VPN.'
    }else if(action==='rollback'&&point){
     await rollbackToPreRestoreSnapshot(point.snapshot_id)
-    result='Выполнен откат в демо. Состояние до отката сохранено.'
+    result='Панель возвращена к точке отката. Данные VPN остались без изменений.'
    }else if(action==='remove'&&file){
     await deleteBackup(file.file_name);result='Удалён архив · '+file.file_name
    }else if(action==='discard'&&point){
     await deletePreRestoreSnapshot(point.snapshot_id);result='Точка отката удалена.'
    }
    offerUndo(undefined);open(null);tell(result)
-   try{const updated=await refresh();if(action==='restore')offerUndo(updated[0])}catch{fail('Операция выполнена. Не удалось обновить список.')}
+   try{const updated=await refresh();if(snapshotId)offerUndo(updated.find(p=>p.snapshot_id===snapshotId))}catch{fail('Операция выполнена. Не удалось обновить список.')}
   }catch{fail('Операция не выполнена. Проверьте выбранную копию и повторите.')}finally{wait(false)}
  }
  const action=prompt?.action
  const risk=action&&['restore','remove','discard','rollback'].includes(action)
- const info=action==='delivery'||action==='download'
- const createButton=<Button disabled={locked||nodeMode&&!source} onClick={()=>ask({action:'create'})}><Plus size={16}/>Создать копию</Button>
+ const info=action==='download'
+ const partialDelivery=lastDelivery?.some(item=>!item.delivered)
+ const send=isEnabled('telegram')&&(action==='delivery'||action==='create'&&saved.telegram_on_backup)
+ const createButton=<div className="bk-actions bk-create">
+ {isEnabled('telegram')&&<Button variant="outline" disabled={locked||nodeMode&&!source} onClick={()=>ask({action:'delivery'})}><Send size={16}/>Копия в Telegram</Button>}
+ <Button disabled={locked||nodeMode&&!source} onClick={()=>ask({action:'create'})}><Plus size={16}/>Создать копию</Button></div>
  return <div className="st bk">
  {readonly&&<small>Резервный узел · только просмотр</small>}
- {note&&<small ref={notice} role="status" className="st-notice"><Check size={16}/><span>{note}</span>{undo&&<Button variant="outline" disabled={locked} onClick={()=>ask({action:'rollback',point:undo})}><History size={15}/>Откатить</Button>}</small>}
+ {note&&<small ref={notice} role={partialDelivery?'alert':'status'} data-warning={partialDelivery} className="st-notice">{partialDelivery?<TriangleAlert size={16}/>:<Check size={16}/>}<span>{note}</span>{undo&&<Button variant="outline" disabled={locked} onClick={()=>ask({action:'rollback',point:undo})}><History size={15}/>Откатить панель</Button>}</small>}
  {error&&!prompt&&<small role="alert" className="st-alert">{error}</small>}
  {nodeMode?<><section>
  <div className="st-line"><h2><Server/>{source?.name||'Выберите VPN-узел'}</h2>{createButton}</div>
+ {note&&<DeliveryResult items={lastDelivery}/>}
  <small>{ha?.group_name?'HA · '+ha.group_name+' · ':''}Полный архив AntiZapret хранится на этом узле. Восстановление выполняется на VPN-сервере.</small>
  {vpn.length?vpn.map(v=><div className="st-line st-divider" key={v.name}><b>{v.name}</b><small>{date(v.at)}</small></div>):<div className="st-empty"><HardDrive size={20}/><b>Копий узла в этом сеансе нет</b><small>При создании выберите полный архив VPN.</small></div>}
  </section><section><h2><Clock/>Общее расписание</h2><small>{saved.auto_backup_enabled?'Интервал · '+saved.auto_backup_days+' дн.':'Автоархивация выключена'}</small><Link to="/settings/backup">К настройкам копий панели →</Link></section></>:<>
@@ -175,20 +195,20 @@ export default function Backups({nodeMode}){
  <button className="bk-row" aria-expanded={selected===file.file_name} onClick={()=>expand(selected===file.file_name?'':file.file_name)}>
   {file.pinned?<Pin aria-label="Закреплено" size={18}/>:<Archive size={18}/>}<div><b>{file.comment||file.file_name}</b><small className="bk-caption"><span>{origins[file.origin]}</span> {date(file.created_at)} · {parts(file)}</small></div>{file.encrypted&&<Lock aria-label="С меткой защиты" size={16}/>}<span>{size(file.size_bytes)}</span><ChevronRight size={16}/></button>
  {selected===file.file_name&&<div className="bk-detail"><small>{file.comment&&<>{file.file_name}<br/></>}{file.summary}{file.node_name?' · Источник VPN · '+file.node_name:''}</small>
+ <DeliveryResult items={file.delivery}/>
  <div className="bk-actions"><Button variant="outline" onClick={()=>ask({action:'download',file})}><Download/>Скачать</Button>
  <Button disabled={locked} variant="outline" onClick={()=>ask({action:'restore',file})}><RotateCcw/>Восстановить</Button>
  <DropdownMenu modal={false}>
  <DropdownMenuTrigger asChild><Button ref={more} className="bk-menu-trigger" variant="outline" aria-label="Ещё действия с архивом"><Ellipsis/><span>Ещё</span></Button></DropdownMenuTrigger>
  <DropdownMenuContent className="bk-menu" align="end" onCloseAutoFocus={e=>{if(menuAction.current)e.preventDefault()}}>
  <DropdownMenuItem disabled={locked} onSelect={()=>fromMenu({action:'edit',file})}><Pencil/>Свойства</DropdownMenuItem>
- {isEnabled('telegram')&&<DropdownMenuItem onSelect={()=>fromMenu({action:'delivery',file})}><Send/>Telegram</DropdownMenuItem>}
  <DropdownMenuSeparator/>
  <DropdownMenuItem className="bk-delete" disabled={locked||file.pinned} onSelect={()=>fromMenu({action:'remove',file})}><Trash2/>{file.pinned?'Удалить · закреплено':'Удалить архив'}</DropdownMenuItem>
  </DropdownMenuContent></DropdownMenu></div></div>}</div>)}
  {!rows.length&&<div className="st-empty"><Archive size={20}/><b>{files.length?'Архивы не найдены':'Сохранённых копий нет'}</b>{term&&<Button variant="outline" onClick={()=>search('')}>Сбросить поиск</Button>}</div>}</>:<>
- <small>Перед восстановлением или откатом сохраняется текущий снимок. В демо доступны три последние точки.</small>
+ <small>Хранятся три последние точки панели. Списки AntiZapret и настройки AWG 2.0 остаются на VPN-узле и в точку отката не входят.</small>
  {!points.length&&<div className="st-empty"><History size={20}/>Точки появятся после первого восстановления.</div>}
- {points.map(point=><div className="st-line st-divider" key={point.snapshot_id}><div><b>{date(point.created_at)}</b><small>{point.node_name?'Панель и узел «'+point.node_name+'»':'Только панель'} · № {point.snapshot_id.replace('point-','')} · {size(point.size_bytes)}</small></div><div className="bk-actions"><Button variant="outline" disabled={locked} onClick={()=>ask({action:'rollback',point})}>Откатить</Button><Button disabled={locked} variant="outline" aria-label="Удалить точку" onClick={()=>ask({action:'discard',point})}><Trash2/></Button></div></div>)}</>}
+ {points.map(point=><div className="st-line st-divider" key={point.snapshot_id}><div><b>{date(point.created_at)}</b><small>Только панель · № {point.snapshot_id.replace('point-','')} · {size(point.size_bytes)}</small></div><div className="bk-actions"><Button variant="outline" disabled={locked} onClick={()=>ask({action:'rollback',point})}>Откатить</Button><Button disabled={locked} variant="outline" aria-label="Удалить точку" onClick={()=>ask({action:'discard',point})}><Trash2/></Button></div></div>)}</>}
  </section>
  <aside><section><h2><Clock/>Расписание и хранение</h2>
  <Choice label="Создавать автоматически" on={draft.auto_backup_enabled} disabled={locked} change={auto_backup_enabled=>patch({auto_backup_enabled})}/>
@@ -213,24 +233,30 @@ export default function Backups({nodeMode}){
   }
  }}><DialogHeader><DialogTitle>{titles[action]}</DialogTitle>
  <DialogDescription>{prompt.file?.file_name||prompt.point?.snapshot_id||'Только тестовые данные текущего сеанса.'}</DialogDescription></DialogHeader>
- {action==='create'&&<>
+ {(action==='create'||action==='delivery')&&<>
  <h3><Archive size={16}/>Копия панели</h3><small>Снимок демо включает учётные записи, списки клиентов, узлы и метки.</small>
  <h3><Server size={16}/>Источник VPN · {source?.name||'Не выбран'}</h3>
  <Choice label="Списки маршрутизации AntiZapret" on={routes} disabled={!source||busy} change={pickRoutes}/>
- {isEnabled('awg2')&&<Choice label="Слой AWG 2.0" on={awg} disabled={!source||busy} change={pickAwg}/>}
+ {isEnabled('awg2')&&<Choice label="Слой AWG 2.0" on={awg} disabled={!source?.awg2_installed||busy} change={pickAwg}/>}
  <Choice label="Отдельный полный архив VPN" on={full} disabled={!source||busy} change={pickFull}/>
  <small>{full?'Два файла · панель и VPN-узел.':'Один файл · панель.'} Полный архив AntiZapret восстанавливается на VPN-сервере.</small>
- {isEnabled('telegram')&&<small>Telegram · {saved.telegram_on_backup?'включён в настройках':'выключен'}. Отправка отключена в демо.</small>}</>}
+ {send&&<div className="bk-plan"><h3><Send size={16}/>Telegram · {full?'2 файла':'1 файл'}</h3>
+ <small>В демо доставка проверяется без отправки в Telegram.</small>
+ {saved.backup_password_set?<small>Используется сохранённый пароль. Изменить защиту можно в настройках копий панели.</small>:action==='delivery'&&<label>Пароль для этой копии
+ <input type="password" autoComplete="new-password" value={password} placeholder="Тестовый пароль · relay-demo" disabled={busy} onChange={e=>{typePassword(e.target.value);fail('')}}/>
+ {password&&<button type="button" className="bk-reset" disabled={busy} onClick={()=>{typePassword('');fail('')}}>Сбросить пароль</button>}</label>}
+ {!saved.backup_password_set&&!password&&<small>Без пароля отправка доступна только в личные чаты.</small>}
+ {full&&<Choice label="Смоделировать сбой доставки VPN-архива" on={simulateFailure} change={simulate} disabled={busy}/>}
+ </div>}</>}
  {action==='import'&&<><p>Форматы .tar.gz и .tar.gz.enc до 200 МБ. Для примера используем снимок текущего состояния панели.</p>
  <Choice label="Перейти к восстановлению после добавления" on={restoreNext} change={chain} disabled={busy}/>
  <small>Перед заменой данных потребуется отдельное подтверждение.</small></>}
- {['edit','create','import'].includes(action)&&<>
+ {['edit','create','import','delivery'].includes(action)&&<>
  <label>Комментарий<input maxLength={120} value={comment} disabled={busy} placeholder="Например, перед обновлением панели" onChange={e=>annotate(e.target.value)}/></label>
  <Choice label="Закрепить архив панели" on={pinned} change={pin} disabled={busy}/>
  {pinned&&<small>Хранится сверх лимита. Для удаления сначала открепите архив.</small>}
  {action!=='edit'&&expiring.length>0&&<div className="bk-plan bk-risk"><b>Будут удалены по лимиту · {expiring.length}</b><small>{expiring.map(a=>a.comment||a.file_name).join(', ')}</small></div>}
  </>}
- {action==='delivery'&&<><p>Копия панели · {size(prompt.file!.size_bytes)}. Архив VPN хранится отдельно.</p><small>Автоматическая отправка {saved.telegram_on_backup?'включена':'выключена'}. Внешняя отправка в демо недоступна.</small><Link className="text-primary" to="/telegram?tab=notify">Настроить Telegram →</Link></>}
  {action==='download'&&<p>Архив существует только в памяти демо. Для проверки восстановления используйте эту копию в списке.</p>}
  {(action==='restore'||action==='rollback')&&<>
  <div className="bk-plan"><h3><Archive size={16}/>Панель · {date((prompt.file||prompt.point)!.created_at)}</h3>
@@ -244,11 +270,11 @@ export default function Backups({nodeMode}){
  {targets.map(n=><option key={n.id} value={n.id}>{n.name}{n.id===prompt.file?.restore_node_id?' · исходный узел':''}</option>)}
  </select></label>}
  {layered&&<small>Источник · {prompt.file?.node_name||'неизвестен'}. Для восстановления доступны основные узлы HA и независимые VPN-узлы.</small>}
- <div className={destination||prompt.point?.node_name?'bk-plan bk-risk':'bk-plan'}>
- <h3><Server size={16}/>{destination?.name||prompt.point?.node_name||'VPN останется без изменений'}</h3>
- {(destination||prompt.point?.node_name)&&<small>Будут заменены {((prompt.file||prompt.point)!.components).filter(k=>k!=='panel').map(k=>k==='configs'?'списки AntiZapret':'настройки AWG 2.0').join(' и ')}.</small>}</div>
+ <div className={destination?'bk-plan bk-risk':'bk-plan'}>
+ <h3><Server size={16}/>{destination?.name||'VPN останется без изменений'}</h3>
+ {destination&&<small>Будут заменены {prompt.file!.components.filter(k=>k!=='panel').map(k=>k==='configs'?'списки AntiZapret':'настройки AWG 2.0').join(' и ')}. Точка отката панели их не восстановит. Перед заменой сохраните копию данных узла.</small>}</div>
  {needsPassword&&<label>Пароль архива<input autoFocus type="password" autoComplete="off" placeholder="Тестовый пароль · relay-demo" value={password} onChange={e=>{typePassword(e.target.value);fail('')}}/></label>}
- <small>Сначала сохраним текущее состояние. {points.length>=3?'Самая старая из трёх точек отката будет удалена.':'Доступны три последние точки отката.'}</small></>}
+ <small>Сначала сохраним состояние панели. {points.length>=3?'Самая старая из трёх точек отката будет удалена.':'Доступны три последние точки отката.'}</small></>}
  {(action==='remove'||action==='discard')&&<p>Снимок будет удалён из сеанса. Вернуться к нему больше не получится. Текущие данные останутся без изменений.</p>}
  {error&&<p role="alert">{error}</p>}
  <DialogFooter className="bk-footer">{!info&&<Button disabled={busy} variant="outline" onClick={()=>{open(null);fail('')}}>Отменить</Button>}<Button key={action} disabled={busy||(!info&&readonly)||!!needsPassword&&!password} variant={risk?'destructive':'default'} onClick={run}>{action==='import'&&restoreNext?'Добавить и продолжить':verbs[action]}</Button></DialogFooter>

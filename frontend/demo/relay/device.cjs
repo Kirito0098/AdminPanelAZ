@@ -14,6 +14,7 @@ module.exports=function adapt(name,source){
    return source
  }
  if(name==='ConfigCard'){
+   swap('traffic&client=${encodeURIComponent(config.client_name)}','traffic&client=${encodeURIComponent(config.client_name)}&protocol=${config.vpn_type}&node=${config.node_id}')
    source="import {Diagnosis} from 'relay-care'\n"+source
    swap('{owner ? (','<Diagnosis config={config} compact/> {owner ? (')
    const tile=source.match(/<span\s+className=\{cn\('flex h-10 w-10 shrink-0[\s\S]*?<TileIcon[^>]+\/>\s*<\/span>/)
