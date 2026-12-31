@@ -51,6 +51,9 @@ export default function Backups({nodeMode}){
  }
  const notice=useRef<HTMLElement>(null)
  useEffect(()=>{
+  if(nodeMode){tell('');fail('');open(null)}
+ },[nodeMode,source?.id])
+ useEffect(()=>{
   if(!undo||prompt||!note)return
   const frame=requestAnimationFrame(()=>notice.current?.scrollIntoView({block:'center'}))
   return ()=>cancelAnimationFrame(frame)
