@@ -1,0 +1,73 @@
+
+.sv a,.sv summary,.sv .st-foot small,.sv-mode,.sv-dialog label{display:flex;align-items:center;gap:8px}
+.sv a{display:inline-flex;font-size:13px;color:var(--hot);font-weight:550}
+.sv a svg,.sv button svg,.sv .st-foot svg{width:16px;height:16px}
+.sv .st-stats{margin-block:4px;align-items:stretch}
+.sv .st-stats>div{display:flex;flex-direction:column;justify-content:space-between}
+.sv .st-stats b{font-size:15px}
+.sv .sv-columns{align-items:stretch;grid-template-columns:minmax(0,1.5fr) minmax(320px,1fr)}
+.sv .sv-columns>section:last-child,.sv .sv-pair section{display:flex;flex-direction:column}
+.sv .sv-columns>section:last-child>:last-child,.sv .st-foot{margin-top:auto}
+.sv summary{cursor:pointer;justify-content:space-between;list-style:none}
+.sv summary svg{flex:none}
+.sv summary:hover b,.sv details[open] b{color:var(--hot)}
+.sv details[open] svg{transform:rotate(180deg)}
+.sv details>small{margin-top:8px}
+.sv progress{width:100%;height:6px;appearance:none;background:hsl(var(--muted));border-radius:8px;overflow:hidden}
+.sv progress::-webkit-progress-bar{background:hsl(var(--muted))}
+.sv progress::-webkit-progress-value{background:var(--hot)}
+.sv .st-notice,.sv .st-alert{flex-wrap:wrap}
+.sv .st-notice span{flex:1;min-width:160px}
+.sv-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.sv .sv-pair .st-foot{display:grid;gap:12px;justify-content:stretch}
+.sv-event{display:grid;align-items:center;grid-template-columns:76px minmax(205px,.55fr) 1fr;gap:12px}
+.sv-mode{justify-content:flex-end;font-size:13px;color:var(--dim);flex-wrap:wrap}
+.sv select{padding:9px 12px;border:var(--line);border-radius:10px;background:hsl(var(--card));color:hsl(var(--foreground));max-width:100%}
+.sv-dialog label,.sv .sv-warning{padding:12px;border-radius:10px;background:hsl(var(--primary)/.09);font-size:13px}
+.sv-dialog label input{width:18px;height:18px;flex-shrink:0;accent-color:hsl(var(--primary))}
+.sv-dialog button{white-space:normal;height:auto;min-height:40px}
+.sv-dialog>div{row-gap:8px}
+.sv-dialog p{line-height:1.55}
+@container(max-width:740px){
+ .sv .sv-columns,.sv-pair{grid-template-columns:minmax(0,1fr)}
+ .sv-event{grid-template-columns:70px 1fr;gap:6px}
+ .sv-event small:last-child{grid-column:1/-1}
+ .sv .st-stats strong{font-size:20px}
+ .sv-mode{justify-content:flex-start}
+ .sv button,.sv select,.sv summary{min-height:44px}
+}
+@container(max-width:480px){
+ .sv .st-line button,.sv-mode select{width:100%}
+ .sv .st-stats>div+div{padding-left:8px}
+ .sv .st-stats>div:nth-child(odd){padding-left:0}
+}
+
+.sv .sv-mode select{width:auto;min-width:236px}
+.sv .sv-mode{justify-self:end}
+.sv .sv-columns small svg{display:inline;vertical-align:-2px}
+.sv .sv-columns .sv-ok{color:#087355}
+.dark .sv .sv-columns .sv-ok{color:#44c49d}
+.sv .sv-progress,.sv .st-notice,.sv .st-alert{scroll-margin-block:96px}
+.sv .st-alert{padding:12px;border-radius:10px}
+.sv .sv-progress progress{accent-color:var(--hot)}
+.sv .st-alert span{flex:1;min-width:160px}
+@media(max-width:767px){.sv-dialog button{min-height:44px}}
+@container(max-width:480px){.sv .sv-mode{justify-self:stretch}.sv .sv-mode select{width:100%;min-width:0}}
+
+.sv .sv-columns{grid-template-columns: minmax(0,1.3fr) minmax(350px,1fr)}
+.sv .sv-ready{display:grid;gap:10px;font-size:13px}
+.sv-ready div,.sv-ready dd{display:flex;align-items:center;gap:6px}
+.sv-ready div{justify-content:space-between;flex-wrap:wrap}
+.sv-ready dt{color:var(--dim)}
+.sv-ready dd{font-weight:550}
+.sv-ready svg{height:16px;width:16px;color:#087355}
+.dark .sv-ready svg{color:#44c49d}
+.sv .sv-ready [data-warn=true] svg{color:var(--hot)}
+.sv-plan ol,.sv-steps{list-style:decimal;padding-left:22px;font-size:13px;line-height:1.75}
+.sv-plan ol{margin-top:8px}
+.sv .sv-return{background:hsl(var(--primary)/.08);padding:10px 12px;border-radius:10px}
+.sv .sv-server{border-color:hsl(var(--primary)/.45)}
+.sv .st-alert button{white-space:normal;height:auto;min-height:40px}
+.sv .sv-columns section{min-width:0}
+@container(max-width:740px){.sv .sv-columns{grid-template-columns:minmax(0,1fr)}}
+@container(max-width:390px){.sv-ready div{display:grid;gap:2px}.sv-ready dd{font-size:14px}}

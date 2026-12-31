@@ -33,6 +33,7 @@ module.exports=(name,s)=>{
   wrap('<Card className="border-destructive/30">','<Card className="border-destructive/40">',"part==='services'")
   wrap('<Card className="border-destructive/40">','\n    </div>',"part==='reboot'")
  }
+ if(name==='UpdatesTab'||name==='PanelOpsTab')return "export {"+name+" as default} from '../../../demo/relay/Service'"
  if(name==='BackupTab')return "export {default} from '../../../demo/relay/Backups'"
  if(name==='PortalAppLinksCard'){
   s="import {useUnsavedGuard} from '@/hooks/useUnsavedGuard';\n"+s.replace('  const setCell =','  useUnsavedGuard(dirty)\n  const setCell =')

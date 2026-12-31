@@ -14,7 +14,7 @@ import {getBackups,createDemoBackup,editDemoBackup,deleteBackup,restoreBackup,ge
 import type {BackupEntry,BackupSettings,PreRestoreSnapshot} from '@/types'
 
 type Action='edit'|'create'|'restore'|'remove'|'rollback'|'discard'|'import'|'delivery'|'download'
-const origins={auto:'Автоматическая',manual:'Ручная',imported:'Загруженная'}
+const origins={update:'Перед обновлением',auto:'Автоматическая',manual:'Ручная',imported:'Загруженная'}
 type Preview={comparison?:{before:number,after:number,added:number,removed:number}[]}
 type Entry=BackupEntry & Preview & {origin:keyof typeof origins,pinned:boolean,comment:string}
 type Point=PreRestoreSnapshot & Preview & {node_name?:string}

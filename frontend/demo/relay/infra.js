@@ -67,11 +67,11 @@ function backup(options={},prefs=seed["/backups/settings"]){
  const components=['panel']
  if(options.include_configs)components.push('configs')
  if(options.include_awg2_backup)components.push('awg2')
- const a={file_name,...archiveMeta(options),origin:options.imported?"imported":"manual",size_bytes:154216+(components.length-1)*32768,created_at:clock(),components,encrypted,summary:'Учётные записи и клиенты'}
+ const a={file_name,...archiveMeta(options),origin:options.before_update?"update":options.imported?"imported":"manual",size_bytes:154216+(components.length-1)*32768,created_at:clock(),components,encrypted,summary:'Учётные записи и клиенты'}
  if(components.length>1){a.node_name=node.name;a.restore_node_id=node.id}
  snapshots.set(file_name,{...capturePanel(),layers:captureLayers(node.id,components)})
  backups.unshift(a)
- const limit=prefs.retention_count
+ const limit=options.before_update?backups.length:prefs.retention_count
  for(const old of backups.filter(x=>!x.pinned).slice(limit)){
   snapshots.delete(old.file_name)
   backups.splice(backups.indexOf(old),1)
@@ -379,6 +379,17 @@ function infrastructure(p,m,b,q,s,c){
   Object.assign(local.az,edits)
   if(keys.length)local.azPending=Object.keys(local.az).some(k=>local.az[k]!==local.azBefore[k])
   return {...ok,message:'Настройки сохранены в демо',changes:keys.length,needs_apply:!!local.azPending,antizapret_restarted:keys.some(k=>azConfig.restart.includes(k))}
+ }
+ if(p==='/system/update/server-config'&&window.relayServerSteps){
+  const steps=window.relayServerSteps
+  if(m==='POST'){
+   const applied=steps.filter(step=>b.steps?.includes(step.key))
+   if(!applied.length)return fault('Выберите доступные настройки')
+   window.relayServerSteps=steps.filter(step=>!applied.includes(step))
+   return task('server_config',{success:true,rows:applied.map(({key,label})=>({step:key,label,status:'ok',detail:'Настройка применена'}))})
+  }
+  return {steps,pending:steps.length,details:{},sections:{add:[],change:steps.map(s=>s.label),recheck:[],keep:['VPN-узлы'],remove:[],effect:['Сеанс панели сохранится']},
+   nginx_impact:{nginx_seen:true,panel_domain:'panel.example.test',vhosts:[{host:'panel.example.test',role:'panel',same_domain:true,will_change:steps.some(s=>s.key==='nginx')}],foreign_locations:[],global_changes:[],warnings:[],status_openvpn:null,integration_mode:'dedicated_vhost'}}
  }
  if(p==='/backups/settings'&&m==='PATCH'){
   const prefs=value(p)
