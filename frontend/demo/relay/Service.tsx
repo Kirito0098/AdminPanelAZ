@@ -97,6 +97,7 @@ function Service({ops}:{ops:boolean}){
  const backup=isEnabled('backups')
  const scenarioControl=<label className="sv-mode">Сценарий демо<select disabled={!!task} value={latest&&scenario==="normal"?"latest":scenario} onChange={e=>{
   const selected=e.target.value
+  window.relayServerScenario='normal';window.relayServerResult=[];window.relayVerification=undefined
   window.relayServerSteps=selected==='server'?[
    {key:'nginx',label:'Конфигурация Nginx',available:true},
    {key:'systemd',label:'Службы systemd',available:true}

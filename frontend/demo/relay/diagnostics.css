@@ -1,0 +1,80 @@
+
+.dx{scroll-margin-top:82px}
+.dx .sh-sub{margin:0}
+.dx .sh-sub button{padding:9px 12px;border-radius:8px;font-size:13px;font-weight:550;color:var(--dim)}
+.dx .sh-sub button:hover{background:hsl(var(--muted))}
+.dx .sh-sub [aria-pressed=true]{color:var(--hot);background:hsl(var(--primary)/.13);box-shadow:inset 0 0 0 1px hsl(var(--primary)/.24)}
+.dx-tools,.dx-row,.dx-flag,.dx-command,.dx-step{display:flex;align-items:center;gap:8px}
+.dx-tools,.dx .st-picks{flex-wrap:wrap}
+.dx .st-picks{width:fit-content}
+.dx .st-picks button:disabled{opacity:.6}
+.dx .dx-row{width:100%;text-align:left;min-height:32px}
+.dx-row b,.dx-command code{flex:1}
+.dx-row svg,.dx-command svg{width:16px;height:16px;flex:none}
+.dx-row:hover b,.dx-row[aria-expanded=true] b{color:var(--hot)}
+.dx-row[aria-expanded=true]>svg{transform:rotate(180deg)}
+.dx-flag{font-size:13px;gap:6px;color:var(--dim)}
+.dx-ok{color:#087355}.dx-warn{color:#8e5309}.dx-fail{color:#ad2525}
+.dark .dx-ok{color:#44c49d}.dark .dx-warn{color:#eab45a}.dark .dx-fail{color:#fa8475}
+.dx-detail,.dx-command,.dx pre{background:hsl(var(--background));border-radius:10px;padding:12px;overflow-wrap:anywhere}
+.dx-detail{display:grid;justify-items:start;gap:8px;margin-top:8px}
+.dx-command{text-align:left;border:var(--line)}
+.dx-command:hover{border-color:var(--hot)}
+.dx pre{white-space:pre-wrap;max-height:420px;overflow:auto;min-width:0;font-size:13px}
+.dx-step{align-items:flex-start;gap:12px;cursor:pointer}
+.dx-step input{width:18px;height:18px;accent-color:var(--hot);margin-top:2px;flex:none}
+.dx .st-alert{display:flex;align-items:center;gap:8px}
+.dx .st-alert span{min-width:0}
+.dx .st-alert svg{flex:none}
+.dx .st-grid>aside{grid-template-columns:minmax(0,1fr)}
+.dx-list{display:grid;gap:12px}
+.dx .dx-command code{min-width:0}
+.dx .dx-row{transition:color .16s}
+.dx .st-grid .dx-detail a{min-height:32px}
+@media(max-width:767px){.dx .st-grid .dx-detail a{min-height:44px}.dx select{font-size:16px}}
+.dx .st-grid>section{grid-template-columns:minmax(0,1fr)}
+.dx .st-grid section{min-width:0}
+@container(max-width:740px){
+ .dx button,.dx .dx-row,.dx select,.dx .dx-step{min-height:44px}
+ .dx .sh-sub button{flex:auto;padding-inline:5px}
+ .dx .st-picks{width:100%;display:grid;grid-template-columns:1fr 1fr}
+}
+@container(max-width:510px){
+ .dx-tools,.dx-tools>*,.dx .st-foot button,.dx .st-line button{width:100%}
+ .dx .sh-sub{display:grid;grid-template-columns:1fr 1fr}
+ .dx .dx-row{display:grid;grid-template-columns:1fr 18px;gap:4px}
+ .dx-row .dx-flag{grid-column:1}
+ .dx-row>svg{grid-column:2;grid-row:1/3}
+ .dx section{grid-template-columns:minmax(0,1fr)}
+}
+
+.dx-symptoms,.dx-past{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dx-symptoms small{width:100%}
+.dx-symptoms button{border:var(--line);border-radius:9px;padding:7px 10px;font-size:13px;background:hsl(var(--background))}
+.dx-symptoms button:hover,.dx-symptoms [aria-pressed=true]{color:var(--hot);border-color:var(--hot)}
+.dx-changes{border-left:2px solid var(--hot);padding-left:12px;display:grid;gap:4px}
+.dx .dx-time{font-size:12px;margin-right:8px}
+.dx .dx-past{width:100%;justify-content:space-between;font-size:13px}
+.dx .dx-history summary{min-height:44px}
+.dx .dx-history summary svg{width:16px}
+.dx-diff{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;font-size:13px;margin-top:8px}
+.dx-diff>span{display:block;padding:8px 10px;border-radius:9px;background:hsl(var(--background));overflow-wrap:anywhere}
+.dx-diff small{display:block;color:hsl(var(--muted-foreground));font-size:12px}
+.dx-step>span{flex:1;min-width:0}
+.dx .sv-mode select,.dx-tools select{max-width:100%;min-width:0}
+@container(max-width:510px){
+ .dx .dx-row .dx-time{grid-area:2/2;white-space:nowrap;justify-self:end;margin:0}
+ .dx-row .dx-flag{grid-area:2/1}
+ .dx .dx-row>svg{grid-area:1/2}
+ .dx .dx-row{grid-template-columns:1fr auto}
+ .dx .dx-diff{grid-template-columns:1fr}
+ .dx-symptoms button{flex:auto}
+ .dx .dx-retry{white-space:normal;height:auto}
+}
+@media(max-width:500px){.dx-list .dx-diff{grid-template-columns:1fr}}
+
+.dx .st-notice span{min-width:0}
+.dx .dx-history details[open] .dx-detail svg{transform:none}
+.dx .dx-history details[open] .dx-detail b{color:inherit}
+.dx .dx-history details[open] summary>svg{transform:rotate(180deg)}
+.dx .dx-history .dx-detail button{white-space:normal}

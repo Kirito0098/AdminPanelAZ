@@ -13,6 +13,25 @@ async function api(url,body,method=body?'POST':'GET',status=200){
  return response.json()
 }
 ;(async()=>{
+ {
+  win.relayCheckMode='failure'
+  const sample=await api('/site-diagnostics/run',{ids:['nginx','files']})
+  assert.deepEqual(sample.results.map(r=>r.id),['files','nginx'])
+  assert.equal(sample.summary.fail,1)
+  assert.equal(sample.duration_ms,sample.results.reduce((n,r)=>n+r.duration_ms,0))
+  win.relayCheckMode='normal'
+ }
+ // A partial apply must retain both failed and unselected server steps.
+ {
+  const endpoint='/system/update/server-config'
+  win.relayServerScenario='failure'
+  win.relayServerSteps=['nginx','systemd','ddns'].map(key=>({key,label:key,available:true}))
+  await api(endpoint,{steps:['nginx','systemd']})
+  assert.deepEqual((await api(endpoint)).steps.map(s=>s.key),['systemd','ddns'])
+  await api(endpoint,{steps:['systemd']})
+  assert.deepEqual((await api(endpoint)).steps.map(s=>s.key),['ddns'])
+  win.relayServerSteps=undefined
+ }
  // Access controls and policy state are separate from passwords.
  // The initial archive must include the complete fleet, even agents seeded after VPN nodes.
  assert.equal((await api('/backups'))[0].comparison[2].removed,0)

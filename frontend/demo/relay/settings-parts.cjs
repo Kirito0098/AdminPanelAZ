@@ -5,6 +5,7 @@ module.exports=(name,s)=>{
   if(a<0||b<0)throw Error('Settings boundary: '+name+' '+start)
   s=s.slice(0,a)+'{'+test+' && <>'+s.slice(a,b)+'</>}\n'+s.slice(b)
  }
+ if(name==='DiagnosticsTabs')return "export {default} from '../../../demo/relay/Diagnostics'"
  if(name==='MaintenanceTab'){
   s="import {getNodeSyncGroups} from '@/api/nodes';\n"+s.replace('MaintenanceTab({ settings }','MaintenanceTab({ settings, part }')
    .replace('setMaintenanceOpen] = useState(false)',"setMaintenanceOpen] = useState(part==='storage')")

@@ -380,17 +380,13 @@ function infrastructure(p,m,b,q,s,c){
   if(keys.length)local.azPending=Object.keys(local.az).some(k=>local.az[k]!==local.azBefore[k])
   return {...ok,message:'Настройки сохранены в демо',changes:keys.length,needs_apply:!!local.azPending,antizapret_restarted:keys.some(k=>azConfig.restart.includes(k))}
  }
- if(p==='/system/update/server-config'&&window.relayServerSteps){
-  const steps=window.relayServerSteps
-  if(m==='POST'){
-   const applied=steps.filter(step=>b.steps?.includes(step.key))
-   if(!applied.length)return fault('Выберите доступные настройки')
-   window.relayServerSteps=steps.filter(step=>!applied.includes(step))
-   return task('server_config',{success:true,rows:applied.map(({key,label})=>({step:key,label,status:'ok',detail:'Настройка применена'}))})
-  }
-  return {steps,pending:steps.length,details:{},sections:{add:[],change:steps.map(s=>s.label),recheck:[],keep:['VPN-узлы'],remove:[],effect:['Сеанс панели сохранится']},
-   nginx_impact:{nginx_seen:true,panel_domain:'panel.example.test',vhosts:[{host:'panel.example.test',role:'panel',same_domain:true,will_change:steps.some(s=>s.key==='nginx')}],foreign_locations:[],global_changes:[],warnings:[],status_openvpn:null,integration_mode:'dedicated_vhost'}}
+ if(p==='/site-diagnostics/run')return diagnosticsReport(b.ids)
+ if(p==='/site-diagnostics/close-ip-access'){
+  if(window.relayCheckMode!=='warning')return fault('Доступ уже ограничен')
+  window.relayCheckMode='normal'
+  return {success:true,changed:true,status:'ok',message:'Доступ по IP закрыт',check:diagnosticsReport().results.find(x=>x.id==='firewall')}
  }
+ if(p==='/system/update/server-config')return serverPreview(m,b)
  if(p==='/backups/settings'&&m==='PATCH'){
   const prefs=value(p)
   for(const field of Object.keys(prefs))if(!['backup_password_set','last_auto_backup_at'].includes(field)&&field in b)prefs[field]=b[field]
