@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Loader2, Server } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { onActiveNodeChanged } from '@/lib/expectedNode'
-import { Card, CardContent } from '@/components/ui/card'
+import MiniConfirmDialog from './MiniConfirmDialog'
 import { activateTgNode, getTgNodes } from '@/tg-mini/api'
 import type { TgMiniNode } from '@/types'
 
@@ -28,12 +28,14 @@ function isSelectable(node: TgMiniNode): boolean {
 export default function MiniNodeSelector({ onChanged }: MiniNodeSelectorProps) {
   const [nodes, setNodes] = useState<TgMiniNode[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
+  const [pending, setPending] = useState<TgMiniNode | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
       const data = await getTgNodes()
+      setError(null)
       setNodes(data.nodes)
       setActiveId(data.active_node_id)
     } catch (err) {
@@ -50,14 +52,15 @@ export default function MiniNodeSelector({ onChanged }: MiniNodeSelectorProps) {
   useEffect(
     () =>
       onActiveNodeChanged(() => {
+        setPending(null)
         void load().then(() => onChanged?.())
       }),
     [load, onChanged],
   )
 
-  const change = async (value: string) => {
-    const nextId = Number(value)
-    if (!nextId || nextId === activeId) return
+  const change = async () => {
+    if (!pending || busy) return
+    const nextId = pending.id
     setBusy(true)
     setError(null)
     try {
@@ -68,36 +71,54 @@ export default function MiniNodeSelector({ onChanged }: MiniNodeSelectorProps) {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Ошибка переключения узла')
     } finally {
+      setPending(null)
       setBusy(false)
     }
   }
 
-  if (nodes.length === 0) return null
+  if (!nodes.length && !error) return null
 
   return (
-    <Card>
-      <CardContent className="space-y-1.5 p-3">
-        <div className="flex items-center gap-2">
-          <Server size={16} className="shrink-0 text-muted-foreground" aria-hidden />
-          <span className="text-xs font-medium text-muted-foreground">Активный сервер</span>
+    <div className="tg-mini-node">
+      {nodes.length > 0 && (
+        <label>
+          <Server size={17} className="text-primary shrink-0" aria-hidden />
+          <span>Основной узел</span>
           <select
             value={activeId ?? ''}
-            onChange={(e) => void change(e.target.value)}
-            disabled={busy}
-            aria-label="Активный сервер"
-            className="ml-auto min-w-0 max-w-[65%] rounded-md border border-input bg-background px-2 text-base min-h-[44px]"
+            onChange={(event) => {
+              const next = nodes.find((node) => node.id === Number(event.currentTarget.value))
+              if (next && next.id !== activeId && isSelectable(next)) setPending(next)
+            }}
+            disabled={busy || !nodes.some((node) => node.id !== activeId && isSelectable(node))}
+            aria-label="Основной узел"
           >
-            {activeId == null && <option value="">—</option>}
+            {activeId == null && <option value="">Не выбран</option>}
             {nodes.map((node) => (
               <option key={node.id} value={node.id} disabled={!isSelectable(node)}>
                 {nodeCaption(node)}
               </option>
             ))}
           </select>
-          {busy && <Loader2 size={14} className="animate-spin text-muted-foreground" aria-hidden />}
+          {busy && <Loader2 size={16} className="animate-spin shrink-0" aria-hidden />}
+        </label>
+      )}
+      {error && (
+        <div role="alert" className="text-sm text-destructive-text">
+          {error} <button type="button" className="underline" onClick={() => void load()}>Повторить</button>
         </div>
-        {error && <p className="text-xs text-destructive">{error}</p>}
-      </CardContent>
-    </Card>
+      )}
+      {pending && (
+        <MiniConfirmDialog
+          open
+          title={'Сделать «' + pending.name + '» основным узлом?'}
+          description="Новые конфигурации пользователей, бот, Mini App и автоматические копии перейдут на этот узел. Уже выданные конфигурации останутся на прежних узлах."
+          confirmLabel="Сделать основным"
+          busy={busy}
+          onCancel={() => setPending(null)}
+          onConfirm={change}
+        />
+      )}
+    </div>
   )
 }

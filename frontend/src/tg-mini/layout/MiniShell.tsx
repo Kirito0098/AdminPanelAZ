@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Outlet } from 'react-router-dom'
+import PanelBrand from '@/components/PanelBrand'
+import { Settings } from 'lucide-react'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import { getTgMiniPublicConfig } from '@/tg-mini/api'
 import { openExternalLink } from '@/tg-mini/lib/shareDownloadLink'
@@ -10,6 +12,10 @@ import MiniBottomNav from '@/tg-mini/components/MiniBottomNav'
 
 export default function MiniShell() {
   useTelegramDialogBack()
+  const { pathname } = useLocation()
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [pathname])
   const { status, error, notLinked, settings, features, isAdmin, retryAuth } = useTgAuth()
   const [botUsername, setBotUsername] = useState<string | null>(null)
 
@@ -39,7 +45,7 @@ export default function MiniShell() {
     const botUrl = botUsername ? `https://t.me/${botUsername}` : null
     return (
       <div className="tg-mini-center tg-mini-error-panel">
-        <h1 className="text-lg font-semibold">AdminPanelAZ Mini</h1>
+        <PanelBrand label="AdminPanelAZ" />
         {status === 'no-telegram' ? (
           <p className="tg-mini-muted">
             Откройте Mini App кнопкой в боте
@@ -77,11 +83,15 @@ export default function MiniShell() {
   return (
     <div className="tg-mini-shell">
       <header className="tg-mini-header">
-        <p className="tg-mini-kicker">AdminPanelAZ</p>
-        <h1 className="tg-mini-brand">Панель в Telegram</h1>
-        <div className="tg-mini-status is-success">
-          {settings?.username ? `Подключено: ${settings.username}` : 'Подключено'}
-        </div>
+        <PanelBrand label="AdminPanelAZ" />
+        <span className="tg-mini-account" title={settings?.username}>
+          {settings?.username || (isAdmin ? 'Администратор' : 'Абонент')}
+        </span>
+        {isAdmin && (
+          <NavLink to="/settings" className="tg-mini-preferences" aria-label="Настройки">
+            <Settings size={19} aria-hidden />
+          </NavLink>
+        )}
       </header>
 
       <main className="tg-mini-main">

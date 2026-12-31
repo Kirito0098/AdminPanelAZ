@@ -12,6 +12,8 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import '../styles/subscribers.css'
+import MiniListToolbar from '@/tg-mini/components/MiniListToolbar'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
 import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import MiniPlanFields from '@/tg-mini/components/MiniPlanFields'
@@ -32,17 +34,21 @@ const TYPE_LABELS: Record<string, string> = {
   extend_access: 'Продление',
 }
 
+function applicant(request: AccessRequestResponse): string {
+  return request.telegram_username
+    ? `@${request.telegram_username}`
+    : request.telegram_name || `TG ${request.telegram_id}`
+}
+
 function requestTitle(request: AccessRequestResponse): string {
-  const who =
-    request.telegram_username != null
-      ? `@${request.telegram_username}`
-      : request.telegram_name || `TG ${request.telegram_id}`
-  return `${TYPE_LABELS[request.request_type] ?? request.request_type} · ${who}`
+  return `${TYPE_LABELS[request.request_type] ?? request.request_type} · ${applicant(request)}`
 }
 
 /** Admin «Подтверждение доступа» — заявки: одобрить/отклонить. */
 export default function AccessRequests() {
   const [requests, setRequests] = useState<AccessRequestResponse[]>([])
+  const [search, setSearch] = useState('')
+  const [category, setCategory] = useState('all')
   const [pendingCount, setPendingCount] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -57,15 +63,19 @@ export default function AccessRequests() {
   const [receiptLoading, setReceiptLoading] = useState(false)
   const [receiptError, setReceiptError] = useState<string | null>(null)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (offset = 0) => {
     setLoading(true)
     setError(null)
     try {
       const [list, count] = await Promise.all([
-        listRequests({ status: 'pending', limit: 100 }),
+        listRequests({ status: 'pending', limit: 100, offset }),
         getRequestsCount('pending'),
       ])
-      setRequests(list)
+      setRequests((current) => {
+        if (!offset) return list
+        const seen = new Set(current.map((item) => item.id))
+        return current.concat(list.filter((item) => !seen.has(item.id)))
+      })
       setPendingCount(count)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Ошибка загрузки')
@@ -77,6 +87,14 @@ export default function AccessRequests() {
   useEffect(() => {
     void load()
   }, [load])
+
+  const query = search.trim().toLowerCase()
+  const matching = requests.filter((request) =>
+    [applicant(request), request.telegram_id, request.telegram_name, request.user_note].some(
+      (value) => value?.toLowerCase().includes(query),
+    ),
+  )
+  const visible = category === 'all' ? matching : matching.filter((item) => item.request_type === category)
 
   const runApprove = async (
     request: AccessRequestResponse,
@@ -111,28 +129,33 @@ export default function AccessRequests() {
     }
   }
 
+  const receiptSequence = useRef(0)
+  useEffect(() => () => { receiptSequence.current++ }, [])
+  useEffect(() => () => {
+    if (receiptUrl) URL.revokeObjectURL(receiptUrl)
+  }, [receiptUrl])
+
   const openReceipt = async (request: AccessRequestResponse) => {
+    const sequence = ++receiptSequence.current
     setReceiptLoading(true)
     setReceiptError(null)
-    setReceiptUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev)
-      return null
-    })
+    setReceiptUrl(null)
     try {
       const blob = await getRequestReceipt(request.id)
-      setReceiptUrl(URL.createObjectURL(blob))
+      if (sequence === receiptSequence.current) setReceiptUrl(URL.createObjectURL(blob))
     } catch (err) {
-      setReceiptError(err instanceof ApiError ? err.message : 'Не удалось загрузить чек')
+      if (sequence === receiptSequence.current) {
+        setReceiptError(err instanceof ApiError ? err.message : 'Не удалось загрузить чек')
+      }
     } finally {
-      setReceiptLoading(false)
+      if (sequence === receiptSequence.current) setReceiptLoading(false)
     }
   }
 
   const closeReceipt = () => {
-    setReceiptUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev)
-      return null
-    })
+    receiptSequence.current++
+    setReceiptLoading(false)
+    setReceiptUrl(null)
     setReceiptError(null)
   }
 
@@ -146,13 +169,39 @@ export default function AccessRequests() {
   return (
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
-        title="Подтверждение доступа"
+        title="Заявки"
         subtitle={requestsSubtitle(pendingCount, requests.length)}
         onRefresh={() => void load()}
         refreshing={loading}
       />
 
       {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
+
+      {requests.length > 0 && (
+        <>
+          <MiniListToolbar
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder={requests.length < pendingCount ? 'Поиск в загруженных заявках' : 'Имя, Telegram ID или заметка'}
+          />
+          <div className="tg-mini-segmented tm-categories" data-cols="4" role="group" aria-label="Тип заявки">
+            {Object.entries({ all: 'Все', new_user: 'Новые', add_config: 'Конфиги', extend_access: 'Продление' }).map(([key, label]) => (
+              <button
+                type="button"
+                key={key}
+                className={category === key ? 'tg-mini-segment is-active' : 'tg-mini-segment'}
+                aria-pressed={category === key}
+                onClick={() => setCategory(key)}
+              >
+                <span>{label}</span>
+                <span className="tg-mini-segment-count">
+                  {key === 'all' ? matching.length : matching.filter((item) => item.request_type === key).length}
+                </span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
 
       {loading && requests.length === 0 ? (
         <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
@@ -162,27 +211,32 @@ export default function AccessRequests() {
           <p className="text-sm font-medium">Нет заявок</p>
           <p className="text-xs text-muted-foreground">Новые заявки появятся здесь</p>
         </div>
+      ) : !error && !visible.length ? (
+        <div className="tg-mini-filter-empty">
+          <p>Подходящих заявок нет</p>
+          <Button type="button" variant="outline" onClick={() => { setSearch(''); setCategory('all') }}>
+            Сбросить фильтры
+          </Button>
+        </div>
       ) : (
-        requests.map((request) => {
+        visible.map((request) => {
           const busy = busyId === request.id
           return (
             <Card key={request.id} className="tg-mini-config-card">
-              <CardContent className="space-y-2 p-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 space-y-1">
-                    <p className="truncate text-sm font-medium">{requestTitle(request)}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {formatDateTime(request.created_at)}
-                      {request.requested_count > 1 ? ` · конфигов: ${request.requested_count}` : ''}
-                    </p>
-                    {request.user_note && (
-                      <p className="text-xs text-muted-foreground">{request.user_note}</p>
-                    )}
-                  </div>
-                  <Badge variant="secondary" className="shrink-0 text-[10px]">
-                    {TYPE_LABELS[request.request_type] ?? request.request_type}
-                  </Badge>
+              <CardContent className="tm-record space-y-3 p-4">
+                <div className="tm-line">
+                  <Badge variant="secondary">{TYPE_LABELS[request.request_type] ?? request.request_type}</Badge>
+                  <time>{formatDateTime(request.created_at)}</time>
                 </div>
+                <div>
+                  <strong className="tm-name">{applicant(request)}</strong>
+                  <p className="tm-caption">
+                    {request.telegram_username || request.telegram_name ? `ID ${request.telegram_id} · ` : ''}
+                    Заявка №{request.id}
+                    {request.requested_count > 1 && ` · конфигов ${request.requested_count}`}
+                  </p>
+                </div>
+                {request.user_note && <p className="tm-note">{request.user_note}</p>}
 
                 {request.receipt_file_id && (
                   <Button
@@ -202,7 +256,7 @@ export default function AccessRequests() {
                   </Button>
                 )}
 
-                <div className="flex gap-2">
+                <div className="tm-actions">
                   <Button
                     type="button"
                     size="sm"
@@ -231,6 +285,18 @@ export default function AccessRequests() {
             </Card>
           )
         })
+      )}
+
+      {pendingCount > requests.length && (
+        <Button
+          variant="outline"
+          type="button"
+          className="w-full"
+          disabled={loading}
+          onClick={() => void load(requests.length)}
+        >
+          Показать ещё · {pendingCount - requests.length}
+        </Button>
       )}
 
       {approveTarget && (

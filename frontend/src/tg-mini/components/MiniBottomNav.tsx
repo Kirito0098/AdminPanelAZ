@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   FileKey,
   KeyRound,
-  MessageSquare,
+  Inbox,
   MessagesSquare,
   Settings,
   Users,
@@ -43,25 +43,22 @@ function userTabs(unreadMessages: number): MiniTabItem[] {
 function adminTabs(pendingRequests: number, unreadMessages: number): MiniTabItem[] {
   return [
     { to: '/', label: 'Конфиги', icon: FileKey, end: true },
-    { to: '/clients', label: 'Клиенты', icon: Users },
+    { to: '/clients', label: 'Абоненты', icon: Users },
     {
       to: '/requests',
       label: 'Заявки',
-      shortLabel: 'Заявки',
-      icon: MessageSquare,
+      icon: Inbox,
       badge: pendingRequests,
     },
     {
       to: '/messages',
-      label: 'Чат',
-      shortLabel: 'Чат',
+      label: 'Обращения',
       icon: MessagesSquare,
       badge: unreadMessages,
       badgeLabel: 'непрочитанных',
       featureKey: 'user_messaging',
     },
     { to: '/unlock-codes', label: 'Ключи продления', shortLabel: 'Ключи', icon: KeyRound, featureKey: 'unlock_codes' },
-    { to: '/settings', label: 'Настройки', shortLabel: 'Настр.', icon: Settings },
   ]
 }
 
@@ -137,10 +134,10 @@ export default function MiniBottomNav({ isAdmin, features }: MiniBottomNavProps)
         return (
           <NavLink
             key={tab.to}
-            to={tab.to}
+            to={tab.to === '/' && pathname === '/configs' ? '/configs' : tab.to}
             end={tab.end}
             title={tab.label}
-            aria-label={tab.label}
+            aria-label={tab.badge ? [tab.label, tab.badge, tab.badgeLabel ?? 'ожидает'].join(' ') : tab.label}
             onClick={hapticSelect}
             className={({ isActive }) => cn('tg-mini-tab', isActive && 'is-active')}
           >
@@ -148,7 +145,7 @@ export default function MiniBottomNav({ isAdmin, features }: MiniBottomNavProps)
               <Icon size={compact ? 20 : 22} className="tg-mini-tab-icon" aria-hidden />
               {tab.badge != null && tab.badge > 0 && (
                 <span className="tg-mini-tab-badge" aria-label={`${tab.badge} ${tab.badgeLabel ?? 'ожидает'}`}>
-                  {tab.badge > 99 ? '99+' : tab.badge}
+                  {tab.badge > 9 ? '9+' : tab.badge}
                 </span>
               )}
             </span>

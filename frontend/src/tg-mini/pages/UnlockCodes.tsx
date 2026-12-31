@@ -5,13 +5,15 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ApiError } from '@/api/client'
+import '../styles/subscribers.css'
+import MiniListToolbar from '@/tg-mini/components/MiniListToolbar'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
 import MiniConfirmDialog from '@/tg-mini/components/MiniConfirmDialog'
 import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import { createUnlockCode, getUnlockCodes, revokeUnlockCode, type UnlockCodeProtocol } from '@/api/unlockCodes'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
 import { copyText } from '@/lib/clipboard'
-import { endOfDayIso, formatDateTime } from '@/lib/datetime'
+import { endOfDayIso, formatDateTime, parseTimestamp } from '@/lib/datetime'
 import {
   isUnlockCodeExhausted,
   unlockCodeRedeemedCount,
@@ -23,7 +25,7 @@ import { protocolLabel } from '@/lib/vpnTypes'
 import { featureEnabledProtocols } from '@/tg-mini/lib/vpnVisibility'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import type { UnlockCodeRecord } from '@/types'
-import { Ban, CalendarClock, Copy, KeyRound, Loader2, RefreshCw, ShieldCheck, Trash2, Users } from 'lucide-react'
+import { Ban, CalendarClock, Copy, KeyRound, Loader2, Plus, ShieldCheck, X } from 'lucide-react'
 
 const UNLOCK_CODES_PAGE_SIZE = 50
 const UNLOCK_CODES_MAX_LIMIT = 500
@@ -69,6 +71,9 @@ function FeedbackBanner({ feedback }: { feedback: Feedback }) {
 
 export default function UnlockCodes() {
   const { features } = useTgAuth()
+  const [formOpen, setFormOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const [showAvailable, setShowAvailable] = useState(false)
   const [codes, setCodes] = useState<UnlockCodeRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -110,6 +115,7 @@ export default function UnlockCodes() {
       try {
         const rows = await getUnlockCodes({ limit: visibleLimit })
         setCodes(rows)
+        setCreatedCode((prev) => prev ? rows.find((row) => row.id === prev.id) ?? prev : null)
         setHasMore(rows.length >= visibleLimit)
       } catch (err) {
         setError(err instanceof ApiError ? err.message : 'Ошибка загрузки ключей продления')
@@ -168,6 +174,7 @@ export default function UnlockCodes() {
         allowed_client_names,
       })
       setCreatedCode(created)
+      setFormOpen(false)
       setAllowedClientsRaw('')
       window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
       setFeedback({ tone: 'success', text: 'Ключ продления создан' })
@@ -195,6 +202,7 @@ export default function UnlockCodes() {
     setFeedback(null)
     try {
       await revokeUnlockCode(code.id)
+      if (createdCode?.id === code.id) setCreatedCode(null)
       window.Telegram?.WebApp.HapticFeedback?.notificationOccurred('success')
       setFeedback({ tone: 'info', text: `Ключ «${code.code}» отозван` })
       await load({ silent: true })
@@ -206,6 +214,17 @@ export default function UnlockCodes() {
       setRevokingId(null)
     }
   }
+
+  const now = Date.now()
+  const expired = (code: UnlockCodeRecord) => (parseTimestamp(code.code_expires_at)?.getTime() ?? Infinity) <= now
+  const usable = (code: UnlockCodeRecord) => !code.revoked_at && !isUnlockCodeExhausted(code) && !expired(code)
+  const query = search.trim().toLowerCase()
+  const matching = codes.filter((code) =>
+    [code.code, code.target_user_name, ...(code.allowed_client_names ?? []), ...(code.redemptions ?? []).map((r) => r.client_name)]
+      .some((value) => value?.toLowerCase().includes(query)),
+  )
+  const available = matching.filter(usable)
+  const visible = showAvailable ? available : matching
 
   if (loading && codes.length === 0) {
     return <UnlockCodesSkeleton />
@@ -224,48 +243,51 @@ export default function UnlockCodes() {
 
       {feedback && <FeedbackBanner feedback={feedback} />}
 
-      <Card>
-        <CardContent className="space-y-4 p-4">
-          <div className="flex items-start justify-between gap-3">
+      <Button
+        className="w-full gap-2"
+        type="button"
+        variant={formOpen ? 'outline' : 'default'}
+        disabled={saving}
+        aria-expanded={formOpen}
+        aria-controls="tm-key-form"
+        onClick={() => setFormOpen(!formOpen)}
+      >
+        {formOpen ? <X size={17} aria-hidden /> : <Plus size={17} aria-hidden />}
+        {formOpen ? 'Свернуть форму' : 'Новый ключ продления'}
+      </Button>
+
+      {createdCode && !formOpen && usable(createdCode) && (
+        <div className="tm-record space-y-3 rounded-xl border border-primary/30 bg-primary/5 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-sm font-semibold">Новый ключ продления</p>
-              <p className="text-xs text-muted-foreground">
-                Выберите срок, протоколы и режим выдачи для клиента.
-              </p>
+              <p className="text-xs text-muted-foreground">Сгенерированный ключ</p>
+              <p className="break-all font-mono text-lg font-semibold">{createdCode.code}</p>
             </div>
-            <Badge variant="secondary" className="shrink-0">
-              {unlockCodesSubtitle(codes.length)}
-            </Badge>
+            <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => void copyCreatedCode()}>
+              <Copy size={14} aria-hidden />
+              Копировать
+            </Button>
           </div>
+          <div className="flex flex-wrap gap-2">
+            <Badge variant="outline">{createdCode.grant_days} дн.</Badge>
+            <Badge variant="outline">{unlockModeLabel(createdCode.mode)}</Badge>
+            <Badge variant="outline">Активаций: {createdCode.max_redemptions}</Badge>
+            {createdCode.code_expires_at && (
+              <Badge variant="outline">До {formatDateTime(createdCode.code_expires_at)}</Badge>
+            )}
+            {createdCode.protocols.map((protocol) => (
+              <ProtocolBadge key={protocol} protocol={protocol as UnlockCodeProtocol} />
+            ))}
+          </div>
+        </div>
+      )}
 
-          {createdCode && (
-            <div className="space-y-3 rounded-xl border bg-muted/20 p-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-xs text-muted-foreground">Сгенерированный ключ</p>
-                  <p className="break-all font-mono text-lg font-semibold">{createdCode.code}</p>
-                </div>
-                <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => void copyCreatedCode()}>
-                  <Copy size={14} aria-hidden />
-                  Копировать
-                </Button>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Badge variant="outline">{createdCode.grant_days} дн.</Badge>
-                <Badge variant="outline">{unlockModeLabel(createdCode.mode)}</Badge>
-                <Badge variant="outline">Активаций: {createdCode.max_redemptions}</Badge>
-                <Badge variant="outline">Истекает: {formatDateTime(createdCode.code_expires_at)}</Badge>
-                {createdCode.protocols.map((protocol) => (
-                  <ProtocolBadge key={protocol} protocol={protocol as UnlockCodeProtocol} />
-                ))}
-              </div>
-            </div>
-          )}
-
+      <Card id="tm-key-form" hidden={!formOpen}>
+        <CardContent className="tm-record p-4">
           <form className="space-y-4" onSubmit={(event) => void handleSubmit(event)}>
             <div className="grid grid-cols-1 gap-3 min-[380px]:grid-cols-2">
               <div className="space-y-2">
-                <Label htmlFor="grant-days">Срок, дни</Label>
+                <Label htmlFor="grant-days">Дней доступа</Label>
                 <Input
                   id="grant-days"
                   type="number"
@@ -276,7 +298,7 @@ export default function UnlockCodes() {
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="code-expires">Срок жизни</Label>
+                <Label htmlFor="code-expires">Активировать до</Label>
                 <Input
                   id="code-expires"
                   type="date"
@@ -288,26 +310,28 @@ export default function UnlockCodes() {
 
             <div className="space-y-2">
               <Label>Режим</Label>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="tm-actions">
                 <Button
                   type="button"
+                  aria-pressed={mode === 'single'}
                   variant={mode === 'single' ? 'default' : 'outline'}
                   onClick={() => {
                     setMode('single')
                     setMaxRedemptions('1')
                   }}
                 >
-                  Один клиент
+                  Разовый
                 </Button>
                 <Button
                   type="button"
+                  aria-pressed={mode === 'multi'}
                   variant={mode === 'multi' ? 'default' : 'outline'}
                   onClick={() => {
                     setMode('multi')
                     if (maxRedemptions === '1') setMaxRedemptions('10')
                   }}
                 >
-                  Несколько
+                  Многоразовый
                 </Button>
               </div>
             </div>
@@ -344,6 +368,7 @@ export default function UnlockCodes() {
                       <button
                         key={protocol}
                         type="button"
+                        aria-pressed={checked}
                         onClick={() => toggleProtocol(protocol)}
                         className={cn(
                           'rounded-lg border px-3 py-2 text-left text-sm transition-colors',
@@ -372,148 +397,163 @@ export default function UnlockCodes() {
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" className="gap-1.5" disabled={saving || availableProtocols.length === 0}>
+              <Button type="submit" className="w-full gap-1.5" disabled={saving || availableProtocols.length === 0}>
                 {saving ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <KeyRound size={16} aria-hidden />}
                 Создать
-              </Button>
-              <Button type="button" variant="outline" className="gap-1.5" onClick={() => void load({ silent: true })} disabled={refreshing}>
-                <RefreshCw size={16} aria-hidden />
-                Обновить список
               </Button>
             </div>
           </form>
         </CardContent>
       </Card>
 
-      <Card>
-        <CardContent className="space-y-3 p-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-sm font-semibold">Недавние ключи</p>
-              <p className="text-xs text-muted-foreground">Показаны последние созданные ключи продления</p>
-            </div>
-            <Badge variant="outline" className="shrink-0 gap-1.5">
-              <Users size={12} aria-hidden />
-              {codes.length}
-            </Badge>
+      {codes.length > 0 && (
+        <>
+          <MiniListToolbar
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder={hasMore ? 'Поиск в загруженных ключах' : 'Ключ, абонент или клиент'}
+          />
+          <div className="tg-mini-segmented tg-mini-segmented--cols-2" role="group" aria-label="Статус ключа">
+            {[false, true].map((active) => (
+              <button
+                key={String(active)}
+                type="button"
+                aria-pressed={showAvailable === active}
+                className={cn('tg-mini-segment', showAvailable === active && 'is-active')}
+                onClick={() => setShowAvailable(active)}
+              >
+                {active ? 'Доступные' : 'Все'}
+                <span className="tg-mini-segment-count">{active ? available.length : matching.length}</span>
+              </button>
+            ))}
           </div>
+        </>
+      )}
 
-          {!error && codes.length === 0 ? (
+      {!error && codes.length === 0 ? (
+        <div className="tg-mini-filter-empty">
+          <KeyRound size={22} className="text-muted-foreground" aria-hidden />
+          <p className="text-sm font-medium">Пока нет ключей продления</p>
+          <p className="text-xs text-muted-foreground">Нажмите «Новый ключ продления», чтобы выдать первый ключ</p>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {!error && !visible.length && (
             <div className="tg-mini-filter-empty">
-              <KeyRound size={22} className="text-muted-foreground" aria-hidden />
-              <p className="text-sm font-medium">Пока нет ключей продления</p>
-              <p className="text-xs text-muted-foreground">Создайте первый ключ в форме выше</p>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {codes.map((code) => {
-                const revoked = Boolean(code.revoked_at)
-                const redeemed = unlockCodeRedeemedCount(code)
-                const exhausted = isUnlockCodeExhausted(code)
-                const statusLabel = unlockCodeStatusLabel(code)
-                const redemptions = code.redemptions ?? []
-                return (
-                  <div
-                    key={code.id}
-                    className={cn(
-                      'flex flex-col gap-3 rounded-xl border bg-card/60 p-3 sm:flex-row sm:items-start sm:justify-between',
-                      exhausted && !revoked && 'border-amber-500/30 bg-amber-500/5',
-                      revoked && 'opacity-70',
-                    )}
-                  >
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="break-all font-mono text-sm font-semibold">{code.code}</p>
-                        <Badge variant={code.mode === 'multi' ? 'default' : 'secondary'}>{unlockModeLabel(code.mode)}</Badge>
-                        {statusLabel === 'Отозван' && <Badge variant="destructive">Отозван</Badge>}
-                        {statusLabel === 'Активирован' && <Badge variant="success">Активирован</Badge>}
-                        {statusLabel === 'Исчерпан' && <Badge variant="warning">Исчерпан</Badge>}
-                        {statusLabel === 'Частично' && <Badge variant="outline">Частично</Badge>}
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {code.grant_days} дн. · активаций {redeemed} / {code.max_redemptions}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs text-muted-foreground">Протоколы:</span>
-                        {code.protocols.length > 0 ? (
-                          code.protocols.map((protocol) => (
-                            <ProtocolBadge key={protocol} protocol={protocol} />
-                          ))
-                        ) : (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        Создан: {formatDateTime(code.created_at)} · Истекает:{' '}
-                        {formatDateTime(code.code_expires_at)}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        {code.target_user_id
-                          ? `Абонент: ${code.target_user_name ?? code.target_user_id}`
-                          : `Клиенты: ${
-                              (code.allowed_client_names?.length ?? 0) > 0
-                                ? code.allowed_client_names!.join(', ')
-                                : 'любой'
-                            }`}
-                      </p>
-                      {redemptions.length > 0 && (
-                        <div className="space-y-1 pt-1">
-                          <p className="text-xs font-medium text-foreground">Активации</p>
-                          {redemptions.map((item) => (
-                            <p key={item.id} className="text-xs text-muted-foreground">
-                              {item.client_name}
-                              {item.node_name ? ` · ${item.node_name}` : ''}
-                              {item.redeemed_at ? ` · ${formatDateTime(item.redeemed_at)}` : ''}
-                            </p>
-                          ))}
-                        </div>
-                      )}
-                      {code.revoked_at && (
-                        <p className="text-xs text-muted-foreground">Отозван: {formatDateTime(code.revoked_at)}</p>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="gap-1.5"
-                        disabled={revoked || revokingId === code.id}
-                        onClick={() => setRevokeTarget(code)}
-                      >
-                        {revokingId === code.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-                        Отозвать
-                      </Button>
-                    </div>
-                  </div>
-                )
-              })}
-              {hasMore && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full"
-                  disabled={visibleLimit >= UNLOCK_CODES_MAX_LIMIT}
-                  onClick={() =>
-                    setVisibleLimit((current) =>
-                      Math.min(current + UNLOCK_CODES_PAGE_SIZE, UNLOCK_CODES_MAX_LIMIT),
-                    )
-                  }
-                >
-                  Показать ещё
-                </Button>
-              )}
+              <p>Подходящих ключей нет</p>
+              <Button type="button" variant="outline" onClick={() => { setShowAvailable(false); setSearch('') }}>
+                Сбросить фильтры
+              </Button>
             </div>
           )}
-        </CardContent>
-      </Card>
-
+          {visible.map((code) => {
+            const revoked = Boolean(code.revoked_at)
+            const redeemed = unlockCodeRedeemedCount(code)
+            const exhausted = isUnlockCodeExhausted(code)
+            const statusLabel = unlockCodeStatusLabel(code)
+            const redemptions = code.redemptions ?? []
+            return (
+              <Card key={code.id}>
+                <CardContent className="tm-record space-y-3 p-4">
+                  <div className="tm-line">
+                    <span className="font-medium">{code.grant_days} дн. · {unlockModeLabel(code.mode)}</span>
+                    {revoked ? (
+                      <span className="tm-state is-blocked">Отозван</span>
+                    ) : exhausted ? (
+                      <span className="tm-state">{statusLabel}</span>
+                    ) : expired(code) ? (
+                      <span className="tm-state is-expired">Истёк</span>
+                    ) : (
+                      <span className="tm-state is-active">{statusLabel ?? 'Доступен'}</span>
+                    )}
+                  </div>
+                  <p className="select-all break-all font-mono text-sm font-semibold">{code.code}</p>
+                  <div className="tm-line">
+                    <span>Активации</span>
+                    <span>{redeemed} из {code.max_redemptions}</span>
+                  </div>
+                  {code.max_redemptions > 1 && (
+                    <progress className="tm-meter" aria-label="Активации" value={redeemed} max={code.max_redemptions} />
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-muted-foreground">Протоколы:</span>
+                    {code.protocols.length > 0 ? (
+                      code.protocols.map((protocol) => (
+                        <ProtocolBadge key={protocol} protocol={protocol} />
+                      ))
+                    ) : (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Создан {formatDateTime(code.created_at)}
+                    {code.code_expires_at && ` · до ${formatDateTime(code.code_expires_at)}`}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {code.target_user_id
+                      ? `Абонент: ${code.target_user_name ?? code.target_user_id}`
+                      : `Клиенты: ${
+                          (code.allowed_client_names?.length ?? 0) > 0
+                            ? code.allowed_client_names!.join(', ')
+                            : 'любой'
+                        }`}
+                  </p>
+                  {redemptions.length > 0 && (
+                    <details className="tm-redemptions">
+                      <summary>История активаций · {redemptions.length}</summary>
+                      {redemptions.map((item) => (
+                        <p key={item.id} className="text-xs text-muted-foreground">
+                          {item.client_name}
+                          {item.node_name ? ` · ${item.node_name}` : ''}
+                          {item.redeemed_at ? ` · ${formatDateTime(item.redeemed_at)}` : ''}
+                        </p>
+                      ))}
+                    </details>
+                  )}
+                  {code.revoked_at && (
+                    <p className="text-xs text-muted-foreground">Отозван: {formatDateTime(code.revoked_at)}</p>
+                  )}
+                  {!revoked && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="w-full gap-1.5"
+                      disabled={revokingId === code.id}
+                      onClick={() => { setFeedback(null); setRevokeTarget(code) }}
+                    >
+                      {revokingId === code.id ? <Loader2 size={14} className="animate-spin" /> : <Ban size={14} />}
+                      Отозвать
+                    </Button>
+                  )}
+                </CardContent>
+              </Card>
+            )
+          })}
+          {hasMore && (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              disabled={refreshing || visibleLimit >= UNLOCK_CODES_MAX_LIMIT}
+              onClick={() =>
+                setVisibleLimit((current) =>
+                  Math.min(current + UNLOCK_CODES_PAGE_SIZE, UNLOCK_CODES_MAX_LIMIT),
+                )
+              }
+            >
+              {visibleLimit >= UNLOCK_CODES_MAX_LIMIT ? `Показаны последние ${visibleLimit}` : 'Показать ещё'}
+            </Button>
+          )}
+        </div>
+      )}
       <MiniConfirmDialog
         open={revokeTarget != null}
         title="Отозвать ключ?"
         description={
           revokeTarget
-            ? `Ключ «${revokeTarget.code}» перестанет работать — продлить по нему доступ будет нельзя.`
+            ? feedback?.tone === 'error'
+              ? feedback.text
+              : `Ключ «${revokeTarget.code}» перестанет работать — продлить по нему доступ будет нельзя.`
             : ''
         }
         confirmLabel="Отозвать ключ"

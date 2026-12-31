@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronLeft, Loader2, MessagesSquare, Search } from 'lucide-react'
+import { ChevronLeft, Loader2, MessagesSquare, Search, Send, X } from 'lucide-react'
 import { ApiError } from '@/api/client'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
+import '../styles/conversation.css'
 import { Input } from '@/components/ui/input'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
@@ -34,10 +33,7 @@ function errorText(err: unknown, fallback: string): string {
 
 /** Лента приходит по возрастанию id (новые в конце) — сравниваем хвост, чтобы не дёргать DOM зря. */
 function sameFeed(prev: UserMessageItem[], next: UserMessageItem[]): boolean {
-  return (
-    prev.length === next.length &&
-    prev[prev.length - 1]?.id === next[next.length - 1]?.id
-  )
+  return prev.length === next.length && prev[prev.length - 1]?.id === next[next.length - 1]?.id
 }
 
 function useMessageLimits(): MessageLimits | undefined {
@@ -88,16 +84,27 @@ function ChatFeed({
   error,
   warning,
 }: ChatFeedProps) {
-  const bottomRef = useRef<HTMLDivElement>(null)
+  const feed = useRef<HTMLDivElement>(null)
+  const follow = useRef(true)
   const limits = useMessageLimits()
 
+  const limit = feedMaxLength(ownDirection, limits)
+  const latest = messages[messages.length - 1]
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: 'end' })
-  }, [messages.length])
+    const node = feed.current
+    if (node && (follow.current || latest?.direction === ownDirection)) node.scrollTop = node.scrollHeight
+  }, [latest?.id, latest?.direction, ownDirection])
 
   return (
     <div className="tg-mini-chat">
-      <div className="tg-mini-chat-feed" aria-live="polite">
+      <div
+        className="tg-mini-chat-feed"
+        aria-live="polite"
+        ref={feed}
+        onScroll={({ currentTarget: node }) => {
+          follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 50
+        }}
+      >
         {loading && messages.length === 0 ? (
           <p className="tg-mini-chat-note">Загрузка…</p>
         ) : messages.length === 0 && !error ? (
@@ -113,13 +120,19 @@ function ChatFeed({
               <div key={message.id} className={cn('tg-mini-chat-row', own && 'is-own')}>
                 <div className={cn('tg-mini-chat-bubble', own && 'is-own')}>
                   <p className="tg-mini-chat-text">{message.text}</p>
-                  <p className="tg-mini-chat-time">{formatDateTime(message.created_at, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</p>
+                  <p className="tg-mini-chat-time">
+                    {formatDateTime(message.created_at, {
+                      day: '2-digit',
+                      month: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </p>
                 </div>
               </div>
             )
           })
         )}
-        <div ref={bottomRef} />
       </div>
 
       {warning && <p className="text-xs text-amber-700 dark:text-amber-400">{warning}</p>}
@@ -136,21 +149,42 @@ function ChatFeed({
           value={draft}
           onChange={(event) => onDraftChange(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey) {
+            if (
+              event.key === 'Enter' &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing &&
+              !window.matchMedia?.('(pointer: coarse)').matches
+            ) {
               event.preventDefault()
               onSubmit()
             }
           }}
-          maxLength={feedMaxLength(ownDirection, limits)}
+          maxLength={limit}
+          readOnly={sending}
           rows={2}
           placeholder={placeholder}
           aria-label={placeholder}
           className="tg-mini-chat-input"
         />
-        <Button type="submit" size="sm" className="shrink-0" disabled={sending || !draft.trim()}>
-          {sending ? <Loader2 size={16} className="animate-spin" aria-hidden /> : 'Отправить'}
+        <Button
+          type="submit"
+          size="icon"
+          aria-label="Отправить"
+          className="mini-reply-send"
+          disabled={sending || !draft.trim() || draft.length > limit}
+        >
+          {sending ? (
+            <Loader2 size={16} className="animate-spin" aria-hidden />
+          ) : (
+            <Send size={18} aria-hidden />
+          )}
         </Button>
       </form>
+      {draft.length >= limit * 0.8 && (
+        <small className="self-end text-muted-foreground" role="status">
+          {draft.length} / {limit}
+        </small>
+      )}
     </div>
   )
 }
@@ -253,12 +287,13 @@ function SubscriberChat() {
 interface AdminThreadFeedProps {
   thread: MessageThread
   onActivity: () => void
+  draft: string
+  setDraft: (value: string) => void
 }
 
 /** Админ: лента выбранного абонента и ответ ему. */
-function AdminThreadFeed({ thread, onActivity }: AdminThreadFeedProps) {
+function AdminThreadFeed({ thread, onActivity, draft, setDraft }: AdminThreadFeedProps) {
   const [messages, setMessages] = useState<UserMessageItem[]>([])
-  const [draft, setDraft] = useState('')
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -339,6 +374,9 @@ function AdminThreadFeed({ thread, onActivity }: AdminThreadFeedProps) {
 /** Админ: список диалогов и лента выбранного абонента. */
 function AdminChat() {
   const [threads, setThreads] = useState<MessageThread[]>([])
+  const [filter, setFilter] = useState<'all' | 'pending' | 'unread'>('all')
+  const [drafts, setDrafts] = useState<Record<number, string>>({})
+  const request = useRef(0)
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<MessageThread | null>(null)
@@ -353,15 +391,17 @@ function AdminChat() {
 
   const loadThreads = useCallback(
     async (silent = false) => {
+      const id = ++request.current
       if (!silent) setLoading(true)
       try {
         const data = await getTgMessageThreads({ q: query || undefined })
+        if (request.current !== id) return
         setThreads(data)
         setError(null)
       } catch (err) {
-        if (!silent) setError(errorText(err, 'Не удалось загрузить диалоги'))
+        if (request.current === id && !silent) setError(errorText(err, 'Не удалось загрузить диалоги'))
       } finally {
-        if (!silent) setLoading(false)
+        if (request.current === id) setLoading(false)
       }
     },
     [query],
@@ -415,73 +455,136 @@ function AdminChat() {
           </Button>
           <span className="truncate text-sm font-medium">{selected.username}</span>
         </div>
-        <AdminThreadFeed key={selected.user_id} thread={selected} onActivity={refreshThreads} />
+        <AdminThreadFeed
+          key={selected.user_id}
+          thread={selected}
+          onActivity={refreshThreads}
+          draft={drafts[selected.user_id] ?? ''}
+          setDraft={(text) =>
+            setDrafts((prev) => {
+              if (!text && prev[selected.user_id] !== drafts[selected.user_id]) return prev
+              return { ...prev, [selected.user_id]: text }
+            })
+          }
+        />
       </div>
     )
   }
 
+  const groups = {
+    all: threads,
+    pending: threads.filter((thread) => thread.last_direction === 'in'),
+    unread: threads.filter((thread) => thread.unread_count > 0),
+  }
+  const visible = groups[filter]
+  const labels = { all: 'Все', pending: 'Без ответа', unread: 'Новые' }
   return (
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
-        title="Чат"
+        title="Обращения"
         subtitle={threadsSubtitle(threads.length)}
         onRefresh={() => void refresh()}
         refreshing={refreshing}
       />
-
+      <div className="mini-sections" role="group" aria-label="Фильтр обращений">
+        {(['all', 'pending', 'unread'] as const).map((key) => (
+          <button key={key} type="button" aria-pressed={key === filter} onClick={() => setFilter(key)}>
+            {labels[key]} <span>{groups[key].length}</span>
+          </button>
+        ))}
+      </div>
       <div className="tg-mini-search-wrap">
-        <Search size={15} className="tg-mini-search-icon" aria-hidden />
+        <Search size={16} className="tg-mini-search-icon" aria-hidden />
         <Input
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="Поиск по логину…"
-          className="tg-mini-search-input"
+          placeholder="Поиск по логину"
+          className="tg-mini-search-input pr-11"
           aria-label="Поиск диалогов"
         />
+        {search && (
+          <button
+            className="mini-search-reset"
+            type="button"
+            aria-label="Очистить поиск"
+            onClick={() => setSearch('')}
+          >
+            <X size={16} />
+          </button>
+        )}
       </div>
-
       {error && <MiniLoadError error={error} onRetry={() => void loadThreads()} retrying={loading} />}
-
-      {loading && threads.length === 0 ? (
+      {loading && !threads.length ? (
         <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
-      ) : !error && threads.length === 0 ? (
+      ) : !error && !visible.length ? (
         <div className="tg-mini-filter-empty">
-          <MessagesSquare size={22} className="text-muted-foreground" aria-hidden />
-          <p className="text-sm font-medium">{query ? 'Ничего не найдено' : 'Нет диалогов'}</p>
-          <p className="text-xs text-muted-foreground">
-            {query ? 'Измените запрос поиска' : 'Сообщения абонентов появятся здесь'}
+          <MessagesSquare size={24} className="text-primary" aria-hidden />
+          <p className="text-sm font-medium">
+            {query
+              ? 'Нет совпадений'
+              : filter === 'pending'
+                ? 'Все обращения получили ответ'
+                : filter === 'unread'
+                  ? 'Нет новых обращений'
+                  : 'Нет обращений'}
           </p>
+          {query || filter !== 'all' ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setSearch('')
+                setFilter('all')
+              }}
+            >
+              Показать все
+            </Button>
+          ) : (
+            <p className="text-xs text-muted-foreground">Здесь появятся сообщения абонентов</p>
+          )}
         </div>
       ) : (
-        threads.map((thread) => (
-          <Card key={thread.user_id} className="tg-mini-config-card">
-            <CardContent className="p-0">
+        visible.length > 0 && (
+          <div className="mini-inbox">
+            {visible.map((thread) => (
               <button
                 type="button"
+                key={thread.user_id}
                 className="tg-mini-chat-thread"
                 onClick={() => setSelected(thread)}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium">{thread.username}</span>
-                    {thread.unread_count > 0 && (
-                      <Badge variant="destructive" className="text-[10px]">
-                        {thread.unread_count > 9 ? '9+' : thread.unread_count}
-                      </Badge>
-                    )}
-                    <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">
+                <span className="mini-initials" aria-hidden>
+                  {thread.username.slice(0, 2).toUpperCase()}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2">
+                    <strong className="truncate text-sm font-semibold">{thread.username}</strong>
+                    <span className="ml-auto shrink-0 text-xs text-muted-foreground">
                       {formatRelative(thread.last_at)}
                     </span>
-                  </div>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {thread.last_direction === 'out' ? 'Вы: ' : ''}
-                    {thread.last_text}
-                  </p>
-                </div>
+                  </span>
+                  <span className="mt-1 flex items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+                      {drafts[thread.user_id] ? (
+                        <span className="text-primary">Черновик</span>
+                      ) : (
+                        <>
+                          {thread.last_direction === 'out' ? 'Вы · ' : ''}
+                          {thread.last_text}
+                        </>
+                      )}
+                    </span>
+                    {thread.unread_count > 0 && (
+                      <span className="mini-unread" aria-label={'Непрочитанных ' + thread.unread_count}>
+                        {thread.unread_count > 9 ? '9+' : thread.unread_count}
+                      </span>
+                    )}
+                  </span>
+                </span>
               </button>
-            </CardContent>
-          </Card>
-        ))
+            ))}
+          </div>
+        )
       )}
     </div>
   )

@@ -7,13 +7,12 @@ import {
   Loader2,
   Play,
   Plus,
-  Search,
+  ChevronRight,
   Shield,
   Trash2,
   UserRound,
 } from 'lucide-react'
 import { ApiError } from '@/api/client'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import {
@@ -24,6 +23,8 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import '../styles/subscribers.css'
+import MiniListToolbar from '@/tg-mini/components/MiniListToolbar'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
 import MiniConfirmDialog from '@/tg-mini/components/MiniConfirmDialog'
 import MiniLoadError from '@/tg-mini/components/MiniLoadError'
@@ -76,12 +77,12 @@ const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
 function statusBadge(user: User) {
   const status = clientStatus(user)
   if (status === 'suspended') {
-    return <Badge variant="destructive">Заблокирован</Badge>
+    return <span className="tm-state is-blocked">Заблокирован</span>
   }
   if (status === 'expired') {
-    return <Badge variant="warning">Истёк</Badge>
+    return <span className="tm-state is-expired">Истёк</span>
   }
-  return <Badge variant="success">Активен</Badge>
+  return <span className="tm-state is-active">Активен</span>
 }
 
 function accessLabel(user: User): string {
@@ -89,7 +90,7 @@ function accessLabel(user: User): string {
   return `до ${formatDate(user.access_until)}`
 }
 
-/** Admin «Клиенты» — аккаунты абонентов (паритет с веб «Пользователи», без CSV). */
+/** Admin «Абоненты» — аккаунты абонентов (паритет с веб «Пользователи», без CSV). */
 export default function Clients() {
   const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
@@ -120,6 +121,12 @@ export default function Clients() {
   }, [load])
 
   const subscribers = useMemo(() => users.filter((user) => user.role !== 'admin'), [users])
+
+  const counts = useMemo(() => {
+    const totals = { all: subscribers.length, active: 0, suspended: 0, expired: 0 }
+    for (const user of subscribers) totals[clientStatus(user)]++
+    return totals
+  }, [subscribers])
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -157,7 +164,7 @@ export default function Clients() {
   return (
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
-        title="Клиенты"
+        title="Абоненты"
         subtitle={clientsSubtitle(subscribers.length)}
         onRefresh={() => void load()}
         refreshing={loading}
@@ -170,19 +177,14 @@ export default function Clients() {
 
       {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
 
-      <div className="tg-mini-search-wrap">
-        <Search size={15} className="tg-mini-search-icon" aria-hidden />
-        <Input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Имя, базовое имя или Telegram ID…"
-          className="tg-mini-search-input"
-          aria-label="Поиск клиентов"
-        />
-      </div>
+      <MiniListToolbar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Логин, имя или Telegram ID"
+      />
 
       <div
-        className="tg-mini-segmented"
+        className="tg-mini-segmented tm-categories"
         role="tablist"
         aria-label="Фильтр статуса"
         data-cols={STATUS_FILTERS.length}
@@ -197,7 +199,8 @@ export default function Clients() {
             className={cn('tg-mini-segment', status === filter.value && 'is-active')}
             onClick={() => setStatus(filter.value)}
           >
-            {filter.label}
+            <span>{filter.label}</span>
+            <span className="tg-mini-segment-count">{counts[filter.value]}</span>
           </button>
         ))}
       </div>
@@ -207,8 +210,12 @@ export default function Clients() {
       ) : !error && filtered.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <UserRound size={22} className="text-muted-foreground" aria-hidden />
-          <p className="text-sm font-medium">Нет клиентов</p>
-          <p className="text-xs text-muted-foreground">Измените фильтр или создайте абонента</p>
+          <p className="text-sm font-medium">{subscribers.length ? 'Абоненты не найдены' : 'Пока нет абонентов'}</p>
+          {subscribers.length > 0 && (
+            <Button type="button" variant="outline" onClick={() => { setSearch(''); setStatus('all') }}>
+              Сбросить фильтры
+            </Button>
+          )}
         </div>
       ) : (
         filtered.map((user) => (
@@ -216,28 +223,46 @@ export default function Clients() {
             <CardContent className="p-0">
               <button
                 type="button"
-                className="flex w-full items-center justify-between gap-3 p-3 text-left hover:bg-muted/50"
+                className="tm-subscriber"
                 onClick={() => {
                   setSelected(user)
                   setFeedback(null)
                 }}
               >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate font-medium">{user.username}</span>
-                    {statusBadge(user)}
-                    {user.online && <Badge variant="success">онлайн</Badge>}
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {user.client_base_name ?? '—'} · {accessLabel(user)}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Трафик: {formatBytes(user.traffic_consumed_bytes ?? 0)}
+                <span className="tm-account">
+                  <span className="tm-initials" aria-hidden>{user.username.slice(0, 2).toUpperCase()}</span>
+                  <span className="min-w-0">
+                    <strong className="tm-name">{user.username}</strong>
+                    <span className="tm-caption">
+                      {user.online && <span className="tm-online">В сети · </span>}
+                      {user.client_base_name && user.client_base_name !== user.username
+                        ? user.client_base_name
+                        : user.telegram_id ? `ID ${user.telegram_id}` : `Абонент №${user.id}`}
+                    </span>
+                  </span>
+                  <ChevronRight className="text-muted-foreground" size={16} aria-hidden />
+                </span>
+                <span className="tm-line">
+                  {statusBadge(user)}
+                  <span>{accessLabel(user)}</span>
+                </span>
+                <span className="tm-line">
+                  <span>Трафик</span>
+                  <span>
+                    {formatBytes(user.traffic_consumed_bytes ?? 0)}
                     {user.traffic_limit_bytes
                       ? ` из ${formatBytes(user.traffic_limit_bytes)}`
                       : ' · без лимита'}
-                  </p>
-                </div>
+                  </span>
+                </span>
+                {Boolean(user.traffic_limit_bytes) && (
+                  <progress
+                    className="tm-meter"
+                    aria-label="Использовано трафика"
+                    value={user.traffic_consumed_bytes ?? 0}
+                    max={user.traffic_limit_bytes ?? undefined}
+                  />
+                )}
               </button>
             </CardContent>
           </Card>
