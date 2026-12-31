@@ -12,11 +12,12 @@ for(const [,k,v] of pages.matchAll(/(\w+):'([^']+)'/g))routes.push([v,'/settings
 for(const [,title,path] of pages.split('.map(([k,label])')[1].matchAll(/\['([^']+)','([^']*)'/g))routes.push([title,'/'+path])
 const known=new Set(routes.map(r=>r[1]))
 if(!routes.length||known.size!==routes.length)throw Error('Список маршрутов')
-for(const key of [...design,...inProgress,next,...tasks.map(t=>t.route)])if(!known.has(key))throw Error(key)
+for(const key of [...design,...inProgress,...(next==null?[]:[next]),...tasks.map(t=>t.route)])if(!known.has(key))throw Error(key)
 for(const [route,ids] of Object.entries(links)){
  if(!known.has(route)||ids.some(id=>!tasks.some(t=>t.id===id)))throw Error(route)
 }
 for(const route of design)if(!links[route]?.length&&!tasks.some(t=>t.route===route))throw Error('Нет задачи '+route)
+if(next==null&&design.length!==routes.length)throw Error('Укажите следующий маршрут')
 if(new Set(design).size!==design.length||design.includes(next))throw Error('Проверьте этапы дизайна')
 const statuses=['К проверке','В работе','В демо','Идея','Отложено','Проверено']
 const fields=['status','note']

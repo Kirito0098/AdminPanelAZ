@@ -39,6 +39,13 @@ function mountGuide(){
  modal.querySelector('nav').before(az)
  const search=modal.querySelector('input'),nav=modal.querySelector('nav')
  const shortcuts=[
+ ['Портал · Истёк доступ','p/demo-expired','продление ключ'],
+ ['Портал · Блокировка','p/demo-blocked','заблокирован'],
+ ['Портал · Нет связи с узлом','p/demo-offline','недоступен'],
+ ['Портал · Лимит трафика','p/demo-limit','исчерпан'],
+ ['Портал · Нет профилей','p/demo-empty'],
+ ['Портал · Уведомление','p/demo-banner'],
+ ['Портал · Ссылка отозвана','p/demo-revoked'],
  ['Службы VPN','settings/maintenance?part=services','перезапуск службы openvpn wireguard'],
  ['Управление сервером','settings/maintenance?part=reboot','перезагрузка ос reboot'],
  ['Приложения портала','settings/config_delivery?part=apps','ссылки скачать приложение wireguard amneziawg'],

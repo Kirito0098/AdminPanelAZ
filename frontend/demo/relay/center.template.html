@@ -86,8 +86,13 @@ function overview(){
  const m=el('div','','metrics')
  m.append(metric('Обновлено в демо',design.length,pages.length,'#design'),metric('Реализовано в панели',tasks.filter(t=>t.implementation==='Реализовано').length,tasks.length,'#tech'),metric('Проверено в панели',tasks.filter(t=>t.verification==='Проверено').length,tasks.length,'#tests'))
  const n=el('div','','panel next'),info=el('div')
+ if(next){
  info.append(el('small',inProgress.includes(next)?'Дизайн в работе':'Следующий предложенный раздел'),el('h2',pages.find(p=>p.route===next).title),el('p',pageTasks(next)[0]?.acceptance||'Сверить экран с рабочей панелью.'))
  n.append(info,link('Открыть раздел →','#design:'+next,'btn primary'))
+ }else{
+  info.append(el('small','Все разделы обновлены в демо'),el('h2','Проверка пользовательских сценариев'),el('p','Сверьте связанные разделы и выберите задачи для переноса в рабочую панель.'))
+  n.append(info,link('Техническая карта →','#tech','btn primary'))
+ }
  const box=el('div','','panel')
  box.append(el('h2','Перенос по разделам'))
  for(const s of sections){

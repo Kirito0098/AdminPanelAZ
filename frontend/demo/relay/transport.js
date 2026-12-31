@@ -53,6 +53,13 @@ document.addEventListener('click',e=>{
   window.dispatchEvent(new CustomEvent('fleet-help',{detail:a.href}));return
  }
  if(/^\/api\/configs\/\d+\/download$/.test(a.getAttribute('href'))){const file=document.createElement('a');file.href=URL.createObjectURL(new Blob(['# Relay demo · без ключей']));file.download='relay-demo.txt';file.click();setTimeout(()=>URL.revokeObjectURL(file.href),1000);return}
+ if(a.hostname==='panel.example.test'&&a.pathname.startsWith('/api/public/portal/')&&a.download){
+  const file=document.createElement('a')
+  file.href=URL.createObjectURL(new Blob(['# Relay · '+a.download+' · без ключей']))
+  file.download=a.download+'.txt';file.click()
+  setTimeout(()=>URL.revokeObjectURL(file.href),1000)
+  return
+ }
  if(a.href.startsWith(location.href.split('#')[0]+'#/p/'))location.hash=a.hash
  else notice('Внешний переход отключён в демо')
 },true)

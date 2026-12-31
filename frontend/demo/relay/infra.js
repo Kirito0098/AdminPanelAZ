@@ -419,17 +419,15 @@ function infrastructure(p,m,b,q,s,c){
  }
  if(p==='/feature-modules')return {...s,settings_tabs:moduleTabs,features:Object.fromEntries(toggles.map(x=>[x.key,x.enabled]))}
  if(area==='portal'&&['users','clients'].includes(key)){
-  const token=key+'-'+sub
-  if(arg==='revoke'){links.delete(token);return ok}
-  const link={token,client_name:sub,url:location.href.split('#')[0]+'#/p/'+token,revoked:false}
-  links.set(token,link);return link
+  const owner=key+'-'+sub
+  if(arg==='revoke'){links.set(owner,null);return ok}
+  if(arg!=='rotate'&&links.get(owner))return links.get(owner)
+  if(m==='GET'&&links.has(owner))return fault('Ссылка отозвана',410)
+  const token='link-'+(++counter)
+  const link={token,...(key==='users'?{kind:'user',user_id:Number(sub)}:{kind:'client',client_name:sub}),url:location.href.split('#')[0]+'#/p/'+token,revoked:false}
+  links.set(owner,link);return link
  }
- if(area==='public'&&key==='portal'){
-  const x=all().find(x=>sub==='clients-'+x.client_name||sub==='users-'+x.owner_id)??c[0]
-  if(!x)return fault('Нет профилей',404)
-  const closed=blocked(x);const status={status:closed?'blocked':'active',status_label:closed?'Заблокирован':'Активен',expires_at:x.cert_expires_at,expires_label:new Date(x.cert_expires_at).toLocaleDateString('ru-RU'),traffic_used_bytes:x.used,traffic_limit_bytes:x.limit,traffic_label:human(x.used)+(x.limit?' / '+human(x.limit):'')}
-  return {kind:'client',status,app_links:portalAppLinks(),brand_title:'Relay · Демо',node_id:x.node_id,client_name:x.client_name,protocols:[x.vpn_type],unlock_codes_enabled:false,files:x.profile_files.map(f=>({...f,file_id:f.filename,vpn_type:x.vpn_type,label:f.variant,download_url:'/api/configs/'+x.id+'/download'}))}
- }
+ if(area==='public'&&key==='portal')return publicPortal(sub,arg,b)
  if(p.endsWith('link-code'))return {code:'DEMO-'+(++counter),expires_in_seconds:300}
  if(p==='/stream-ticket')return {ticket:'demo',expires_in_seconds:60}
  if(p==='/auth/login/json'||p==='/auth/refresh')return {access_token:'demo',token_type:'bearer'}
@@ -445,4 +443,52 @@ function infrastructure(p,m,b,q,s,c){
   return Object.assign(value(p),b)
  }
  if(m==='POST'&&s&&Object.hasOwn(s,'task_id')&&!p.startsWith('/users/')){notice('Сценарий демо · на сервере ничего не изменено');return task(p)}
+}
+
+// Scoped fixtures for public demo links. Never substitute someone else's profile.
+const portalRenewals=new Map(),portalDismissed=new Set()
+function publicPortal(token,action,body){
+ const example=['demo','demo-expired','demo-blocked','demo-offline','demo-limit','demo-empty','demo-banner'].includes(token)
+ const owner=[...links].find(([,link])=>link?.token===token)?.[0]
+ if(!example&&!owner)return fault('Ссылка недоступна',410)
+ const accounts=all().filter(x=>owner==='clients-'+encodeURIComponent(x.client_name)||owner==='users-'+x.owner_id)
+ const first=accounts[0]
+ if(!example&&!first)return fault('Профиль не найден',404)
+ const renewed=portalRenewals.get(token)
+ const suspended=token==='demo-blocked'||(!example&&blocked(first))
+ const expired=!renewed&&token==='demo-expired'
+ const limited=!renewed&&token==='demo-limit'
+ if(action==='redeem'){
+  if(!example||suspended)return fault('Продление недоступно',400)
+  if(renewed)return fault('Этот ключ уже использован',400)
+  if(body.code!=='RELAY-30')return fault('Ключ не найден. Проверьте ввод.',400)
+  const until=date(expired||limited?30:60)
+  portalRenewals.set(token,until)
+  return {access_until:until,protocols_applied:['openvpn','wireguard','amneziawg2']}
+ }
+ if(action==='banner'){portalDismissed.add(token);return {ok:true}}
+ const access_until=renewed||date(expired?-1:30)
+ const state=suspended?'suspended':expired?'expired':limited?'traffic_limit':null
+ function client(name,id,protocols,x){
+  const used=x?x.used:limited?100*GB:24*GB,limit=x?x.limit:100*GB
+  const stop=x?blocked(x):suspended,until=x?x.cert_expires_at:access_until
+  const status={status:stop||limited?'blocked':expired?'expired':'active',status_label:stop?'Заблокирован':limited?'Лимит исчерпан':expired?'Истёк':'Активен',expires_at:until,expires_label:until?'':'Бессрочно',traffic_used_bytes:used,traffic_limit_bytes:limit,traffic_label:human(used)+(limit?' / '+human(limit):'')}
+  const files=protocols.flatMap(vpn_type=>['AZ','VPN'].flatMap(route=>(vpn_type==='openvpn'?['both','udp','tcp']:[null]).map(transport=>{
+   const filename=route+'-'+name+(transport&&transport!=='both'?'-'+transport:'')+(transport?'.ovpn':'.conf')
+   const file_id=[id,vpn_type,filename].join('-')
+   const download_url='https://panel.example.test/api/public/portal/'+encodeURIComponent(token)+'/download?file_id='+encodeURIComponent(file_id)
+   return {file_id,vpn_type,filename,label:route,client_name:name,transport,download_url,openvpn_import_url:transport?'openvpn://import-profile/'+download_url:undefined}
+  })))
+  return {client_name:name,node_id:id,status,protocols,files}
+ }
+ const base={brand_title:'Relay VPN',unlock_codes_enabled:example&&!suspended,app_links:portalAppLinks()}
+ if(!example){
+  const entry=x=>client(x.client_name,x.node_id,x.vpn_type==='wireguard'?['wireguard','amneziawg']:[x.vpn_type],x)
+  if(owner.startsWith('clients-'))return {...base,kind:'client',...entry(first)}
+  return {...base,kind:'user',nodes:nodes.filter(n=>accounts.some(x=>x.node_id===n.id)).map(n=>({node_id:n.id,label:n.portal_label||n.name,clients:accounts.filter(x=>x.node_id===n.id).map(entry)}))}
+ }
+ const list=token==='demo-empty'?[]:[{node_id:1,label:'Амстердам',clients:[client('alex-router',1,['openvpn','wireguard','amneziawg','amneziawg2']),client('alex-phone',1,['wireguard','amneziawg'])]}]
+ if(list.length&&token!=='demo-offline')list.push({node_id:2,label:'Франкфурт',clients:[client('alex-laptop',2,['openvpn','wireguard'])]})
+ return {...base,kind:'user',nodes:list,servers_unavailable:token==='demo-offline',closed_access:state?{state,access_until}:null,
+  portal_banner:token==='demo-banner'&&!portalDismissed.has(token)?{text:'Сегодня с 23:00 до 23:15 возможны короткие перерывы связи.'}:null}
 }
