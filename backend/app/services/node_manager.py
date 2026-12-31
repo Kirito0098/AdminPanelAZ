@@ -36,7 +36,14 @@ from app.models import (
     WgAccessPolicy,
 )
 from app.services.crypto import decrypt_secret, encrypt_secret
-from app.services.expected_node import confirmed_node_id, ensure_expected_node, forget_expected_node
+from app.services.expected_node import (
+    confirm_work_node,
+    confirmed_node_id,
+    ensure_expected_node,
+    forget_expected_node,
+    work_node_id,
+    work_node_unavailable,
+)
 from app.services.antizapret import AntiZapretService
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.node_adapter import LocalNodeAdapter, NodeAdapter, RemoteNodeAdapter
@@ -226,7 +233,12 @@ def get_active_node(db: Session) -> Node:
     A request that names the node shown in its UI (``X-Expected-Node-Id``) gets ``409``
     when the active node was switched elsewhere in the meantime. Once the check passed, later
     lookups in the same request return that node.
+
+    A web-panel admin's own choice (``X-Work-Node-Id``) wins over both.
     """
+    work_id = work_node_id()
+    if work_id is not None:
+        return _resolve_work_node(db, work_id)
     confirmed_id = confirmed_node_id()
     if confirmed_id is not None:
         confirmed = db.query(Node).filter(Node.id == confirmed_id).first()
@@ -234,6 +246,21 @@ def get_active_node(db: Session) -> Node:
             return confirmed
     node = _resolve_active_node(db)
     ensure_expected_node(node)
+    return node
+
+
+def _resolve_work_node(db: Session, node_id: int) -> Node:
+    node = db.query(Node).filter(Node.id == node_id).first()
+    if node is not None and confirmed_node_id() == node_id:
+        return node
+    if (
+        node is None
+        or not is_vpn_node(node)
+        or (node.is_local and not settings.local_antizapret_enabled)
+        or is_ha_replica_node(db, node)
+    ):
+        raise work_node_unavailable()
+    confirm_work_node(node)
     return node
 
 

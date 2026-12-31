@@ -15,9 +15,12 @@ from starlette.websockets import WebSocketDisconnect
 
 import app.database as database_module
 from app.auth import create_access_token
-from app.database import Base
-from app.models import User, UserRole
-from app.routers import server_monitor
+from app.database import Base, get_db
+from app.models import Node, User, UserRole
+from app.routers import server_monitor, session
+from app.services.app_setting_store import _set_setting
+from app.services.expected_node import ExpectedNodeMiddleware
+from app.services.node_manager import ACTIVE_NODE_KEY, get_active_node
 from app.services.stream_ticket import issue_stream_ticket
 
 
@@ -151,3 +154,36 @@ def test_ws_payload_includes_host_snapshot_fields(ws):
     assert payload["memory_used"] == 1024
     assert payload["memory_total"] == 4096
     assert payload["timestamp"] == "2026-12-17T10:00:00+00:00"
+
+
+def test_ws_reads_the_node_the_ticket_was_issued_for(ws, monkeypatch):
+    with ws.factory() as db:
+        main, chosen = (
+            Node(name=name, host=host, port=9100, api_key_hash="h", api_key_encrypted="e", node_kind="vpn")
+            for name, host in (("main", "127.0.0.2"), ("chosen", "127.0.0.3"))
+        )
+        db.add_all([main, chosen])
+        db.commit()
+        _set_setting(db, ACTIVE_NODE_KEY, str(main.id), commit=True)
+        chosen_id = chosen.id
+
+    def adapter_of_active_node(db):
+        ws.adapter.get_server_metrics.return_value = {"cpu_percent": get_active_node(db).id, "memory_percent": 0}
+        return ws.adapter
+
+    def _db():
+        with ws.factory() as db:
+            yield db
+
+    monkeypatch.setattr(server_monitor, "get_active_adapter", adapter_of_active_node)
+    ws.client.app.add_middleware(ExpectedNodeMiddleware)
+    ws.client.app.include_router(session.router)
+    ws.client.app.dependency_overrides[get_db] = _db
+    ticket = ws.client.post(
+        "/stream-ticket",
+        json={"stream": "server_monitor"},
+        headers={"Authorization": f"Bearer {create_access_token({'sub': 'admin'})}", "X-Work-Node-Id": str(chosen_id)},
+    ).json()["ticket"]
+
+    with ws.client.websocket_connect(f"/server-monitor/ws?ticket={ticket}") as conn:
+        assert [conn.receive_json()["cpu_percent"] for _ in range(2)] == [chosen_id, chosen_id]

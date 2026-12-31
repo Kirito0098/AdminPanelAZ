@@ -26,7 +26,14 @@ const notif = vi.hoisted(() => ({
   error: vi.fn(),
 }))
 
+const nodeCtx = vi.hoisted(() => ({
+  activeNode: { id: 1, name: 'main' },
+  defaultNodeId: 1,
+  nodes: [{ id: 1, name: 'main' }],
+}))
+
 vi.mock('@/api/client', () => api)
+vi.mock('@/context/NodeContext', () => ({ useNode: () => nodeCtx }))
 vi.mock('@/context/NotificationContext', () => ({
   useNotifications: () => notif,
 }))
@@ -120,5 +127,21 @@ describe('RouteResultsPanel предпросмотр файлов', () => {
     })
     const box = screen.getByRole('textbox')
     expect((box as HTMLTextAreaElement).value).toBe('MIKROTIK-CONTENT')
+  })
+})
+
+describe('RouteResultsPanel: публичные ссылки', () => {
+  afterEach(() => {
+    nodeCtx.defaultNodeId = 1
+  })
+
+  it.each([
+    [1, 0],
+    [2, 1],
+  ])('предупреждает, когда ссылки ведут на другой узел (основной %i)', async (defaultNodeId, notes) => {
+    nodeCtx.defaultNodeId = defaultNodeId
+    render(<RouteResultsPanel showPublicLinks />)
+    await screen.findByText('Keenetic')
+    expect(screen.queryAllByRole('note')).toHaveLength(notes)
   })
 })

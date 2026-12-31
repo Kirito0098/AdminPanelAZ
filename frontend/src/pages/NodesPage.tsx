@@ -18,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  Star,
   WifiOff,
 } from 'lucide-react'
 import {
@@ -42,7 +43,7 @@ import NodeCard from '@/components/nodes/NodeCard'
 import NodeOfflineNotifyCard from '@/components/nodes/NodeOfflineNotifyCard'
 import NodeSyncGroupSection from '@/components/nodes/NodeSyncGroupSection'
 import NodeTransportBadge from '@/components/nodes/NodeTransportBadge'
-import ProxyNodePanel, { AZ_PROXY_SH_DOCS_URL } from '@/components/nodes/ProxyNodePanel'
+import ProxyNodePanel from '@/components/nodes/ProxyNodePanel'
 import {
   formatLastSeen,
   getNodeMeta,
@@ -105,12 +106,12 @@ import type {
   NodeTransportPatchBody,
 } from '@/types'
 import { Link, Navigate } from 'react-router-dom'
-import { DOCS } from '@/lib/docsUrls'
+import { AZ_PROXY_SH_DOCS_URL, DOCS } from '@/lib/docsUrls'
 
 /** User guide for SSH node transport (GitHub). */
 const NODE_SSH_TRANSPORT_DOCS_URL = DOCS.nodeSsh
 
-type ConfirmAction = 'delete' | 'rotate-key' | 'enable-mtls' | 'switch-http' | 'restart-agent' | null
+type ConfirmAction = 'delete' | 'rotate-key' | 'enable-mtls' | 'switch-http' | 'restart-agent' | 'make-default' | null
 function NodeDeletionNotes() {
   return (
     <ul className="list-disc space-y-0.5 pl-5">
@@ -157,6 +158,7 @@ function Infrastructure() {
   const navigate = useNavigate()
   const {
     activeNode,
+    defaultNodeId,
     nodes: rawNodes,
     syncGroups,
     syncGroupsLoaded,
@@ -166,6 +168,7 @@ function Infrastructure() {
     refreshSyncGroups,
     applySyncGroups,
     activate,
+    makeDefault,
     deleteNode,
   } = useNode()
   const { features, isEnabled } = useFeatureModules()
@@ -743,6 +746,10 @@ function Infrastructure() {
         closeConfirm()
         success(`API-ключ узла «${target.name}» обновлён`)
         await reloadNodes()
+      } else if (action === 'make-default') {
+        await makeDefault(target.id)
+        closeConfirm()
+        success(`Основной узел для пользователей: ${target.name}`)
       } else if (action === 'enable-mtls') {
         const preflight = await preflightNodeTransport(target.id, 'mtls')
         if (!preflight.ok) {
@@ -833,14 +840,15 @@ function Infrastructure() {
     setActivateLoading(node.id)
     try {
       await activate(node.id)
-      success(`Активный узел: ${node.name}`)
+      success(`Открыт узел: ${node.name}`)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка активации')
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось открыть узел')
     } finally {
       setActivateLoading(null)
     }
   }
 
+  const defaultNode = nodes.find((node) => node.id === defaultNodeId)
   const scoped = nodes.filter((n) => isProxyNode(n) === (view === 'proxy'))
   const onlineCount = scoped.filter((n) => n.status === 'online').length
   const offlineCount = scoped.filter((n) => n.status === 'offline').length
@@ -1109,6 +1117,17 @@ function Infrastructure() {
       <PageSectionHeader
         icon={Server}
         title="Инфраструктура"
+        description={
+          (view === 'overview' || view === 'nodes') && (
+            <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>Открыт у вас · {activeNode?.name ?? 'не выбран'}</span>
+              <span className="inline-flex items-center gap-1">
+                <Star size={14} className="text-primary" aria-hidden />
+                Основной для пользователей · {defaultNode?.name ?? 'не выбран'}
+              </span>
+            </span>
+          )
+        }
         docsHref={view === 'proxy' ? DOCS.proxyNodes : DOCS.nodes}
         actions={
           <>
@@ -1343,6 +1362,7 @@ function Infrastructure() {
                           key={node.id}
                           node={node}
                           isActive={activeNode?.id === node.id}
+                          isDefault={defaultNodeId === node.id}
                           showProxyUi={proxyNodesEnabled}
                           nodes={nodes}
                           syncGroups={syncGroups}
@@ -1351,6 +1371,7 @@ function Infrastructure() {
                           selected={selectedNodeIds.includes(node.id)}
                           onToggleSelect={() => toggleNodeSelection(node.id)}
                           onActivate={() => handleActivate(node)}
+                          onMakeDefault={() => openConfirm('make-default', node)}
                           onHealth={() => handleHealth(node)}
                           onUpdate={() => setUpdateNodeTarget(node)}
                           onRestart={() => handleRestartAgent(node)}
@@ -1467,7 +1488,13 @@ function Infrastructure() {
                                           {isActive && (
                                             <Badge variant="default" className="text-[10px]">
                                               <Check size={10} />
-                                              активный
+                                              открыт у вас
+                                            </Badge>
+                                          )}
+                                          {defaultNodeId === node.id && (
+                                            <Badge variant="secondary" className="text-[10px]">
+                                              <Star size={10} />
+                                              основной для пользователей
                                             </Badge>
                                           )}
                                         </div>
@@ -1517,11 +1544,13 @@ function Infrastructure() {
                                         <NodeActions
                                           node={node}
                                           isActive={isActive}
+                                          isDefault={defaultNodeId === node.id}
                                           isReplica={isNodeHaReplica(node.id, syncGroups)}
                                           isProxy={isProxy}
                                           healthLoading={healthLoading === node.id}
                                           activateLoading={activateLoading === node.id}
                                           onActivate={() => handleActivate(node)}
+                                          onMakeDefault={() => openConfirm('make-default', node)}
                                           onHealth={() => handleHealth(node)}
                                           onUpdate={() => setUpdateNodeTarget(node)}
                                           onRestart={() => handleRestartAgent(node)}
@@ -2108,7 +2137,9 @@ function Infrastructure() {
                     : 'Вернуть узел на HTTP?'
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить node agent?'
-                    : ''
+                    : confirmAction === 'make-default'
+                      ? 'Сделать узел основным для пользователей?'
+                      : ''
         }
         description={
           confirmTarget ? (
@@ -2191,7 +2222,14 @@ function Infrastructure() {
                         children:
                           'Node agent перезапустится через несколько секунд (~5–30 сек). VPN-службы на узле не затрагиваются.',
                       }
-                    : undefined
+                    : confirmAction === 'make-default'
+                      ? {
+                          variant: 'warning',
+                          title: confirmTarget?.status === 'offline' ? 'Узел сейчас не в сети' : 'Изменится у всех',
+                          children:
+                            'Пользователи будут создавать новые конфиги на этом узле. На него же перейдут Telegram-бот, Mini App и публичные ссылки на маршруты. Уже выданные конфиги останутся на своих узлах, у администраторов открытый узел не изменится.',
+                        }
+                      : undefined
         }
         confirmLabel={
           confirmAction === 'delete'
@@ -2210,7 +2248,9 @@ function Infrastructure() {
                       : 'Вернуть HTTP'
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить'
-                    : 'Подтвердить'
+                    : confirmAction === 'make-default'
+                      ? 'Сделать основным для пользователей'
+                      : 'Подтвердить'
         }
         destructive={confirmAction === 'delete'}
         loading={confirmLoading}

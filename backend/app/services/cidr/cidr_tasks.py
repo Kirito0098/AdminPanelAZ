@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from app.cidr_database import resolve_cidr_db_path
 from app.services.antizapret_settings import setup_file_lock
 from app.services.background_tasks import background_task_service
+from app.services.expected_node import work_node_id
 
 CIDR_TASK_RETENTION = timedelta(hours=2)
 
@@ -22,6 +23,9 @@ ACTIVE_PIPELINE_TASK_TYPES = (
     "cidr_deploy",
     "cidr_rollback",
 )
+
+# These write to the node the admin has open; the rest only touch the shared CIDR database.
+_NODE_TASK_TYPES = {"cidr_generate_from_db", "cidr_deploy", "cidr_rollback"}
 
 CIDR_TASK_CANCELLED_MESSAGE = "Операция отменена: превышено время выполнения"
 
@@ -57,8 +61,8 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def create_cidr_task(task_type: str, message: str) -> str:
-    return background_task_service.create_queued_task(task_type, message)
+def create_cidr_task(task_type: str, message: str, *, subject_key: str | None = None) -> str:
+    return background_task_service.create_queued_task(task_type, message, subject_key=subject_key)
 
 
 def update_cidr_task(task_id: str, **fields: Any) -> None:
@@ -108,17 +112,21 @@ def start_pipeline_task(
 
     Returns ``(task_id, active_task)``. ``active_task`` is the running task of
     the same type (callers keep answering ``queued: true`` with its id); a task
-    of another type raises 409. Holding ``_PIPELINE_LOCK`` makes the
+    of another type, or one started for another node, raises 409. Holding ``_PIPELINE_LOCK`` makes the
     check-then-create pair race-free.
     """
+    node_id = work_node_id() if task_type in _NODE_TASK_TYPES else None
+    subject_key = f"node:{node_id}" if node_id is not None else None
     with _PIPELINE_LOCK, setup_file_lock(resolve_cidr_db_path().with_name("cidr-pipeline")):
         active = find_active_pipeline_task(exclude_task_type=task_type)
         if active:
             raise _pipeline_busy_error(active)
         same_type = find_active_cidr_task(task_type)
         if same_type:
+            if subject_key and not background_task_service.find_active_task(task_type, subject_key):
+                raise _pipeline_busy_error(same_type)
             return None, same_type
-        return create_cidr_task(task_type, message), None
+        return create_cidr_task(task_type, message, subject_key=subject_key), None
 
 
 def request_cancel(task_id: str) -> None:

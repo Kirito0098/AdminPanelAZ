@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NodesPage from '@/pages/NodesPage'
@@ -35,6 +35,7 @@ const api = vi.hoisted(() => ({
 const nodeCtx = vi.hoisted(() => ({
   loading: false,
   activeNode: null as Node | null,
+  defaultNodeId: null as number | null,
   nodes: [] as Node[],
   syncGroups: [] as unknown[],
   syncGroupsLoaded: true,
@@ -44,6 +45,7 @@ const nodeCtx = vi.hoisted(() => ({
   refreshSyncGroups: vi.fn(),
   applySyncGroups: vi.fn(),
   activate: vi.fn(),
+  makeDefault: vi.fn(),
   deleteNode: vi.fn(),
 }))
 
@@ -67,10 +69,6 @@ vi.mock('@/hooks/useBackgroundTaskPoll', () => ({
 vi.mock('@/components/proxy/ProxyHubView', () => ({ default: () => <div data-testid="proxy-hub" /> }))
 vi.mock('@/components/nodes/NodeSyncGroupSection', () => ({ default: () => null }))
 vi.mock('@/components/nodes/NodeOfflineNotifyCard', () => ({ default: () => null }))
-vi.mock('@/components/nodes/ProxyNodePanel', () => ({
-  default: () => null,
-  AZ_PROXY_SH_DOCS_URL: 'https://example.com/proxy.sh',
-}))
 vi.mock('@/components/NodeUpdateDialog', () => ({ default: () => null }))
 
 function makeNode(patch: Partial<Node>): Node {
@@ -126,6 +124,7 @@ beforeEach(() => {
   feats.provisioning = false
   nodeCtx.loading = false
   nodeCtx.activeNode = null
+  nodeCtx.defaultNodeId = null
   nodeCtx.nodes = []
   nodeCtx.syncGroups = []
   nodeCtx.syncGroupsLoaded = true
@@ -134,7 +133,8 @@ beforeEach(() => {
   nodeCtx.refreshNodes.mockReset().mockResolvedValue(undefined)
   nodeCtx.refreshSyncGroups.mockReset().mockResolvedValue(undefined)
   nodeCtx.applySyncGroups.mockReset()
-  nodeCtx.activate.mockReset()
+  nodeCtx.activate.mockReset().mockResolvedValue(undefined)
+  nodeCtx.makeDefault.mockReset().mockResolvedValue(undefined)
   nodeCtx.deleteNode.mockReset()
   api.checkNodeHealth.mockReset().mockResolvedValue({ node_id: 1, status: 'online', health: {} })
   api.createNode.mockReset()
@@ -417,4 +417,33 @@ it.each([true, false])('без модуля узлов доступность п
   expect(Boolean(screen.queryByTestId('proxy-hub'))).toBe(proxy)
   expect(nodeCtx.refreshSyncGroups).not.toHaveBeenCalled()
   expect(api.getNodeMtlsStatus).not.toHaveBeenCalled()
+})
+
+describe('NodesPage: открытый и основной узел', () => {
+  beforeEach(() => {
+    nodeCtx.nodes = [makeNode({ id: 1, name: 'node-1' }), makeNode({ id: 2, name: 'node-2' })]
+    nodeCtx.activeNode = nodeCtx.nodes[0]
+    nodeCtx.defaultNodeId = 1
+  })
+
+  it('«Открыть» не меняет узел пользователей', async () => {
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }))
+
+    await waitFor(() => expect(nodeCtx.activate).toHaveBeenCalledWith(2))
+    expect(nodeCtx.makeDefault).not.toHaveBeenCalled()
+  })
+
+  it('основной узел меняется только после подтверждения', async () => {
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Сделать основным для пользователей' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(nodeCtx.makeDefault).not.toHaveBeenCalled()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сделать основным для пользователей' }))
+
+    await waitFor(() => expect(nodeCtx.makeDefault).toHaveBeenCalledWith(2))
+    expect(nodeCtx.activate).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
 })

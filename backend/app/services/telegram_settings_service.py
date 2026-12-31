@@ -352,6 +352,7 @@ def update_telegram_settings(
 
 def build_admin_notify_settings_response(db: Session, user: User) -> AdminNotifySettingsResponse:
     from app.services.node_status_notify import get_node_offline_grace_seconds
+    from app.services.user_reminder_service import get_reminder_settings
 
     merged = user.merged_tg_notify_events()
     stored_recipients = get_notify_recipient_user_ids(lambda key, default="": _get_setting(db, key, default))
@@ -376,6 +377,7 @@ def build_admin_notify_settings_response(db: Session, user: User) -> AdminNotify
             for group_id, title, icon, keys in TG_NOTIFY_EVENT_GROUPS
         ],
         node_offline_grace_seconds=get_node_offline_grace_seconds(db),
+        user_reminders=get_reminder_settings(db),
     )
 
 
@@ -449,6 +451,10 @@ def update_admin_notify_settings(
         from app.services.node_status_notify import set_node_offline_grace_seconds
 
         set_node_offline_grace_seconds(db, payload.node_offline_grace_seconds)
+    if payload.user_reminders is not None:
+        from app.services.user_reminder_service import set_reminder_settings
+
+        set_reminder_settings(db, payload.user_reminders)
     db.commit()
     db.refresh(admin)
     if payload.telegram_id is not None:

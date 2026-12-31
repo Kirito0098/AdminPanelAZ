@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ComponentProps } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import NodeActions from './NodeActions'
@@ -26,16 +27,22 @@ const remoteNode = {
 
 const noop = () => {}
 
-function renderActions(compact = false, node: Node = localNode, isReplica = false) {
+function renderActions(
+  compact = false,
+  node: Node = localNode,
+  over: Partial<ComponentProps<typeof NodeActions>> = {},
+) {
   return render(
     <NodeActions
       node={node}
       isActive={false}
-      isReplica={isReplica}
+      isDefault={false}
+      isReplica={false}
       isProxy={false}
       healthLoading={false}
       activateLoading={false}
       onActivate={noop}
+      onMakeDefault={noop}
       onHealth={noop}
       onUpdate={noop}
       onRestart={noop}
@@ -44,6 +51,7 @@ function renderActions(compact = false, node: Node = localNode, isReplica = fals
       onEdit={noop}
       onDelete={noop}
       compact={compact}
+      {...over}
     />,
   )
 }
@@ -79,11 +87,13 @@ describe('NodeActions: SSH-узел', () => {
       <NodeActions
         node={sshNode}
         isActive={false}
+        isDefault={false}
         isReplica={false}
         isProxy={false}
         healthLoading={false}
         activateLoading={false}
         onActivate={noop}
+        onMakeDefault={noop}
         onHealth={noop}
         onUpdate={noop}
         onRestart={noop}
@@ -100,14 +110,21 @@ describe('NodeActions: SSH-узел', () => {
   })
 })
 
-describe('NodeActions: HA-реплика', () => {
-  it('не предлагает активировать реплику', () => {
-    renderActions(false, remoteNode, true)
-    expect(screen.queryByRole('button', { name: 'Активировать' })).toBeNull()
-  })
+describe('NodeActions: выбор узла', () => {
+  const open = () => screen.queryByRole('button', { name: 'Открыть' }) !== null
+  const makeDefault = () => screen.queryByRole('button', { name: 'Сделать основным для пользователей' }) !== null
 
-  it('предлагает активировать обычный удалённый узел', () => {
-    renderActions(false, remoteNode, false)
-    expect(screen.getByRole('button', { name: 'Активировать' })).toBeTruthy()
+  it.each([
+    ['обычный узел', {}, true, true],
+    ['открытый в этой вкладке', { isActive: true }, false, true],
+    ['основной', { isDefault: true }, true, false],
+    ['HA-реплика', { isReplica: true }, false, false],
+    ['прокси', { isProxy: true }, false, false],
+  ])('%s', (_name, over, canOpen, canMakeDefault) => {
+    for (const compact of [false, true]) {
+      renderActions(compact, remoteNode, over)
+      expect([open(), makeDefault()]).toEqual([canOpen, canMakeDefault])
+      cleanup()
+    }
   })
 })

@@ -54,6 +54,7 @@ from app.services.node_transport import (
 from app.services.node_health import is_agent_outdated
 from app.services.node_manager import (
     _node_kind,
+    _resolve_active_node,
     check_node_health,
     clear_active_node_id,
     sync_local_node,
@@ -386,7 +387,9 @@ def _apply_ssh_transport_update(node: Node, body: NodeTransportUpdate, db: Sessi
     return node
 
 
-def _active_node_response(db: Session, node: Node, current_user: User) -> ActiveNodeResponse:
+def _active_node_response(
+    db: Session, node: Node, current_user: User, *, default_node_id: int | None = None
+) -> ActiveNodeResponse:
     ha_data = build_ha_node_context(db, node.id)
     is_admin = current_user.role == UserRole.admin
     node_response = _to_response(node)
@@ -417,7 +420,7 @@ def _active_node_response(db: Session, node: Node, current_user: User) -> Active
                     "primary_node_name": None,
                 }
             )
-    return ActiveNodeResponse(node=node_response, ha=ha)
+    return ActiveNodeResponse(node=node_response, ha=ha, default_node_id=default_node_id if is_admin else None)
 
 
 @router.get("", response_model=list[NodeResponse])
@@ -644,6 +647,7 @@ def get_active(
     # This is the request a tab learns about a switch from: it must name the new node, not refuse.
     forget_expected_node()
     sync_local_node(db)
+    default_node_id = _resolve_active_node(db).id
     node = get_active_node(db)
     if force_check or not _should_skip_live_health_check(node):
         _detach_node_for_network(db, node)
@@ -655,7 +659,7 @@ def get_active(
             fresh = db.query(Node).filter(Node.id == node.id).first()
             if fresh is not None:
                 node = fresh
-    return _active_node_response(db, node, current_user)
+    return _active_node_response(db, node, current_user, default_node_id=default_node_id)
 
 
 @router.get("/mtls/status", response_model=NodeMtlsStatusResponse)
@@ -1390,7 +1394,7 @@ def activate_node(
             remote_addr=ip_restriction_service.get_client_ip(request),
             details=f"name={node.name}, id={node.id}",
         )
-    return _active_node_response(db, node, admin)
+    return _active_node_response(db, node, admin, default_node_id=node.id)
 
 
 def _get_node_or_404(node_id: int, db: Session) -> Node:

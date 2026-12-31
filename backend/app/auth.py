@@ -14,6 +14,7 @@ from app.config import get_settings
 from app.database import get_db
 from app.models import ActiveWebSession, AppSetting, User, UserRole
 from app.services.auth_rate_limit import auth_rate_limit_service
+from app.services.expected_node import allow_work_node
 
 # bcrypt accepts at most 72 bytes; passlib historically truncated — keep that behaviour
 # so existing hashes and long passwords remain verifiable under bcrypt 5.x.
@@ -407,6 +408,8 @@ def get_current_user(
         and not getattr(request.scope.get("endpoint"), _PASSWORD_CHANGE_ENDPOINT_ATTR, False)
     ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PASSWORD_CHANGE_REQUIRED_DETAIL)
+    if user.role == UserRole.admin and not via_tg_mini:
+        allow_work_node()
     return user
 
 

@@ -330,6 +330,8 @@ class UserUpdate(BaseModel):
     config_quota: int | None = Field(default=None, ge=0, le=1000)
     can_create_configs: bool | None = None
     can_manage_configs: bool | None = None
+    # Все личные напоминания абонента в Telegram сразу.
+    tg_reminders_enabled: bool | None = None
     visible_vpn_profiles: dict | None = None
     panel_login_enabled: bool | None = None
     # Stage 3: лимит трафика пользователя (None — без ограничения).
@@ -521,6 +523,7 @@ class UserProvisionSummary(BaseModel):
     # Права абонента на свои конфиги (панель и Telegram Mini App).
     can_create_configs: bool = True
     can_manage_configs: bool = False
+    tg_reminders_enabled: bool = True
     # Stage 3: приостановка и лимит трафика.
     suspended_at: datetime | None = None
     suspend_reason: str | None = None
@@ -1722,6 +1725,28 @@ class AdminNotifyGroupInfo(BaseModel):
     keys: list[str]
 
 
+REMINDER_BOUNDS = {
+    "access_days": (1, 90),
+    "cert_days": (1, 90),
+    "repeat_days": (1, 30),
+    "traffic_percent": (50, 99),
+}
+
+
+def _reminder_field(name: str) -> Any:
+    low, high = REMINDER_BOUNDS[name]
+    return Field(ge=low, le=high)
+
+
+class ReminderSettings(BaseModel):
+    """Напоминания абонентам: за сколько дней, как часто повторять, порог лимита трафика клиента."""
+
+    access_days: int = _reminder_field("access_days")
+    cert_days: int = _reminder_field("cert_days")
+    repeat_days: int = _reminder_field("repeat_days")
+    traffic_percent: int = _reminder_field("traffic_percent")
+
+
 class AdminNotifySettingsResponse(BaseModel):
     telegram_id: str = ""
     recipient_user_ids: list[int] = Field(default_factory=list)
@@ -1733,6 +1758,8 @@ class AdminNotifySettingsResponse(BaseModel):
     events: list[AdminNotifyEventItem]
     groups: list[AdminNotifyGroupInfo] = Field(default_factory=list)
     node_offline_grace_seconds: int = 180
+    # None — абоненту в Mini App настройки панели не показываются.
+    user_reminders: ReminderSettings | None = None
 
 
 class AdminNotifySettingsUpdate(BaseModel):
@@ -1741,6 +1768,7 @@ class AdminNotifySettingsUpdate(BaseModel):
     recipient_user_ids_all: bool | None = None
     events: dict[str, bool] | None = None
     node_offline_grace_seconds: int | None = None
+    user_reminders: ReminderSettings | None = None
 
 
 class NocReportPreviewRequest(BaseModel):
@@ -2238,6 +2266,8 @@ class ActiveNodeResponse(BaseModel):
     node: NodeResponse
     active: bool = True
     ha: "NodeHaContext | None" = None
+    # Node regular users work with; an admin may look at another one. None for non-admins.
+    default_node_id: int | None = None
 
 
 class NodeHaContext(BaseModel):

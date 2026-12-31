@@ -102,3 +102,27 @@ def test_second_snapshot_joins_running_task(monkeypatch):
     assert response["queued"] is True
     assert response["already_running"] is True
     assert response["task_id"] == active_id
+
+
+@pytest.mark.parametrize(
+    ("task_type", "same_node", "joins"),
+    [
+        ("cidr_deploy", True, True),
+        ("cidr_deploy", False, False),
+        ("cidr_generate_from_db", False, False),
+        ("cidr_rollback", False, False),
+        # The CIDR database is shared by all nodes: one refresh serves every admin.
+        ("cidr_db_refresh", False, True),
+    ],
+)
+def test_task_of_another_node_is_not_reported_as_own(monkeypatch, task_type, same_node, joins):
+    monkeypatch.setattr(cidr_tasks, "work_node_id", lambda: 1)
+    first, _ = cidr_tasks.start_pipeline_task(task_type, "первый администратор")
+
+    monkeypatch.setattr(cidr_tasks, "work_node_id", lambda: 1 if same_node else 2)
+    if joins:
+        assert cidr_tasks.start_pipeline_task(task_type, "второй")[1]["task_id"] == first
+    else:
+        with pytest.raises(HTTPException) as excinfo:
+            cidr_tasks.start_pipeline_task(task_type, "второй")
+        assert excinfo.value.status_code == 409

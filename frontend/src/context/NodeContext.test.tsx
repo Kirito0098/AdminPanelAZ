@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
+import { useEffect } from 'react'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NodeProvider, useNode } from './NodeContext'
+import { applyExpectedNodeHeader } from '@/lib/expectedNode'
 import type { Node, NodeSyncGroup } from '@/types'
 
 const api = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {
     status: number
-    constructor(message: string, status = 500) {
+    payload?: unknown
+    constructor(message: string, status = 500, payload?: unknown) {
       super(message)
       this.name = 'ApiError'
       this.status = status
+      this.payload = payload
     }
   },
   getActiveNode: vi.fn(),
@@ -24,10 +28,13 @@ const authState = vi.hoisted(() => ({
   user: { id: 1, username: 'admin', role: 'admin' } as { id: number; role: string } | null,
 }))
 
+const notify = vi.hoisted(() => ({ warning: vi.fn() }))
+
 const interval = vi.hoisted(() => ({ mock: vi.fn() }))
 
 vi.mock('@/api/client', () => api)
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: authState.user }) }))
+vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notify }))
 vi.mock('@/hooks/useIntervalWhenVisible', () => ({ useIntervalWhenVisible: interval.mock }))
 
 function makeNode(id: number): Node {
@@ -81,6 +88,8 @@ async function renderReady() {
 beforeEach(() => {
   authState.user = { id: 1, role: 'admin' }
   vi.clearAllMocks()
+  localStorage.clear()
+  sessionStorage.clear()
   interval.mock.mockClear()
   api.getActiveNode.mockResolvedValue({ node: null, ha: null })
   api.getNodes.mockResolvedValue([])
@@ -239,5 +248,197 @@ describe('NodeContext: опрос и применение HA-групп', () => 
     })
 
     expect(api.getNodeSyncGroups).not.toHaveBeenCalled()
+  })
+})
+
+describe('NodeContext: узел своей вкладки', () => {
+  const MAIN = 1
+  let unavailable: Set<number>
+  let mainId: number
+
+  /** Как сервер: без аргумента узел берётся из заголовка вкладки, null просит основной. */
+  function serveNodes() {
+    unavailable = new Set()
+    mainId = MAIN
+    api.getActiveNode.mockImplementation(async (asked?: number | null) => {
+      const named = asked === undefined ? Number(sentHeaders().work) || mainId : (asked ?? mainId)
+      if (unavailable.has(named)) {
+        throw new api.ApiError('недоступен', 409, { code: 'work_node_unavailable' })
+      }
+      return { node: makeNode(named), ha: null, default_node_id: mainId }
+    })
+  }
+
+  function sentHeaders() {
+    const headers = new Headers()
+    applyExpectedNodeHeader(headers)
+    return { work: headers.get('X-Work-Node-Id'), expected: headers.get('X-Expected-Node-Id') }
+  }
+
+  /** Новая вкладка: общий localStorage, пустой sessionStorage. */
+  async function openNewTab() {
+    cleanup()
+    sessionStorage.clear()
+    await renderReady()
+  }
+
+  async function reloadTab() {
+    cleanup()
+    await renderReady()
+  }
+
+  beforeEach(serveNodes)
+
+  it('выбор администратора не трогает основной узел и уходит в запросы вкладки', async () => {
+    await renderReady()
+    expect(ctx.activeNode?.id).toBe(MAIN)
+    expect(sentHeaders()).toEqual({ work: '1', expected: null })
+
+    await act(() => ctx.activate(2))
+
+    expect(api.activateNode).not.toHaveBeenCalled()
+    expect(ctx.activeNode?.id).toBe(2)
+    expect(ctx.defaultNodeId).toBe(MAIN)
+    expect(sentHeaders()).toEqual({ work: '2', expected: null })
+  })
+
+  it('обычный пользователь по-прежнему называет только ожидаемый узел', async () => {
+    localStorage.setItem('az-node:1', '2')
+    authState.user = { id: 1, role: 'user' }
+    render(
+      <NodeProvider>
+        <Consumer />
+      </NodeProvider>,
+    )
+    await waitFor(() => expect(ctx.activeNode?.id).toBe(MAIN))
+    expect(sentHeaders()).toEqual({ work: null, expected: '1' })
+  })
+
+  it('перезагрузка оставляет узел вкладки, новая вкладка берёт последний выбор', async () => {
+    await renderReady()
+    await act(() => ctx.activate(2))
+    localStorage.setItem('az-node:1', '3') // выбрали в соседней вкладке
+
+    await reloadTab()
+    expect(ctx.activeNode?.id).toBe(2)
+
+    await openNewTab()
+    expect(ctx.activeNode?.id).toBe(3)
+  })
+
+  it('первые запросы страниц уже идут на сохранённый узел', async () => {
+    localStorage.setItem('az-node:1', '2')
+    const first: (string | null)[] = []
+    function Page() {
+      useEffect(() => {
+        first.push(sentHeaders().work)
+      }, [])
+      return null
+    }
+    render(
+      <NodeProvider>
+        <Page />
+        <Consumer />
+      </NodeProvider>,
+    )
+    await waitFor(() => expect(ctx.loading).toBe(false))
+    expect(first).toEqual(['2'])
+  })
+
+  it('пропавший узел: вкладка переходит на основной и предупреждает один раз', async () => {
+    await renderReady()
+    await act(() => ctx.activate(2))
+    unavailable.add(2)
+
+    await act(async () => {
+      await Promise.all([ctx.refresh(), ctx.refresh()])
+    })
+
+    expect(ctx.activeNode?.id).toBe(MAIN)
+    expect(sentHeaders().work).toBe('1')
+    expect(notify.warning).toHaveBeenCalledTimes(1)
+
+    await openNewTab()
+    expect(ctx.activeNode?.id).toBe(MAIN)
+    expect(notify.warning).toHaveBeenCalledTimes(1)
+  })
+
+  it('пока основной узел не ответил, запросы не уходят на него молча', async () => {
+    await renderReady()
+    await act(() => ctx.activate(2))
+    unavailable.add(2).add(MAIN)
+
+    await act(() => ctx.refresh())
+
+    expect(ctx.activeNode?.id).toBe(2)
+    expect(sentHeaders().work).toBe('2')
+  })
+
+  it('неудачный выбор оставляет прежний узел', async () => {
+    await renderReady()
+    unavailable.add(2)
+
+    await act(async () => {
+      await expect(ctx.activate(2)).rejects.toThrow('недоступен')
+    })
+
+    expect(ctx.activeNode?.id).toBe(MAIN)
+    expect(sentHeaders().work).toBe('1')
+    await openNewTab()
+    expect(ctx.activeNode?.id).toBe(MAIN)
+  })
+
+  it('из двух быстрых выборов остаётся последний', async () => {
+    await renderReady()
+    let answerSlow!: () => void
+    api.getActiveNode.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerSlow = () => resolve({ node: makeNode(2), ha: null, default_node_id: MAIN })
+        }),
+    )
+
+    await act(async () => {
+      const slow = ctx.activate(2)
+      await ctx.activate(3)
+      answerSlow()
+      await slow
+    })
+
+    expect(ctx.activeNode?.id).toBe(3)
+    expect(sentHeaders().work).toBe('3')
+  })
+
+  it('makeDefault меняет основной узел и оставляет вкладку на своём', async () => {
+    api.activateNode.mockImplementation(async (id: number) => {
+      mainId = id
+      return { node: makeNode(id), ha: null, default_node_id: id }
+    })
+    await renderReady()
+
+    await act(() => ctx.makeDefault(2))
+
+    expect(ctx.defaultNodeId).toBe(2)
+    expect(ctx.activeNode?.id).toBe(MAIN)
+    expect(sentHeaders().work).toBe('1')
+  })
+
+  it('удаление своего узла переводит вкладку на основной без предупреждения', async () => {
+    await renderReady()
+    await act(() => ctx.activate(2))
+    api.deleteNode.mockImplementation(async (id: number) => {
+      unavailable.add(id)
+      return { message: 'ok' }
+    })
+
+    await act(async () => {
+      await ctx.deleteNode(2)
+    })
+
+    expect(ctx.activeNode?.id).toBe(MAIN)
+    expect(notify.warning).not.toHaveBeenCalled()
+    await openNewTab()
+    expect(ctx.activeNode?.id).toBe(MAIN)
+    expect(notify.warning).not.toHaveBeenCalled()
   })
 })

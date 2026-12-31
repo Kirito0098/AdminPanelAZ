@@ -1,12 +1,13 @@
 import {
   Download,
+  Eye,
   HeartPulse,
   KeyRound,
   Loader2,
   Pencil,
-  Power,
   RefreshCw,
   Server,
+  Star,
   Trash2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -16,12 +17,16 @@ import NodeTransportSelect from './NodeTransportSelect'
 
 type NodeActionsProps = {
   node: Node
+  /** Открыт в этой вкладке. */
   isActive: boolean
+  /** С ним работают пользователи, бот и Mini App. */
+  isDefault: boolean
   isReplica: boolean
   isProxy: boolean
   healthLoading: boolean
   activateLoading: boolean
   onActivate: () => void
+  onMakeDefault: () => void
   onHealth: () => void
   onUpdate: () => void
   onRestart: () => void
@@ -38,11 +43,13 @@ type NodeActionsProps = {
 export default function NodeActions({
   node,
   isActive,
+  isDefault,
   isReplica,
   isProxy,
   healthLoading,
   activateLoading,
   onActivate,
+  onMakeDefault,
   onHealth,
   onUpdate,
   onRestart,
@@ -63,16 +70,29 @@ export default function NodeActions({
         <Button
           variant={compact ? 'ghost' : 'outline'}
           size={btnSize}
-          title="Активировать узел"
+          title="Открыть узел только у вас"
+          aria-label="Открыть"
           disabled={activateLoading}
           onClick={onActivate}
         >
           {activateLoading ? (
             <Loader2 size={iconSize} className="animate-spin" />
           ) : (
-            <Power size={iconSize} />
+            <Eye size={iconSize} />
           )}
-          {!compact && 'Активировать'}
+          {!compact && 'Открыть'}
+        </Button>
+      )}
+      {!isProxy && !isReplica && !isDefault && (
+        <Button
+          variant={compact ? 'ghost' : 'outline'}
+          size={btnSize}
+          title="Сделать узел основным для пользователей"
+          aria-label="Сделать основным для пользователей"
+          onClick={onMakeDefault}
+        >
+          <Star size={iconSize} />
+          {!compact && 'Сделать основным для пользователей'}
         </Button>
       )}
       <Button

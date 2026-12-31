@@ -1,4 +1,5 @@
-import { apiFetch } from './http'
+import { WORK_NODE_HEADER } from '@/lib/expectedNode'
+import { apiFetch, apiFetchResponse } from './http'
 import type {
   NodeTransportOption,
   NodeTransportId,
@@ -71,8 +72,14 @@ export async function getNodes() {
   return apiFetch<Node[]>('/nodes')
 }
 
-export async function getActiveNode() {
-  return apiFetch<ActiveNode>('/nodes/active')
+/**
+ * Without ``workNodeId`` the tab's own node is asked for, ``null`` asks for the main one.
+ * Not ``apiFetch``: it holds refused reads until the tab knows its node, and this is how it learns.
+ */
+export async function getActiveNode(workNodeId?: number | null): Promise<ActiveNode> {
+  const headers = workNodeId === undefined ? undefined : { [WORK_NODE_HEADER]: String(workNodeId ?? '') }
+  const response = await apiFetchResponse('/nodes/active', { headers })
+  return response.json()
 }
 
 export async function createNode(data: {

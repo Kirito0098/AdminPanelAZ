@@ -958,9 +958,9 @@ export default function MonitoringPage() {
         void activate(nodeId)
           .then(() => {
             setScope('node')
-            success(`Активный узел: ${nodeName}`)
+            success(`Открыт узел: ${nodeName}`)
           })
-          .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Ошибка активации узла'))
+          .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Не удалось открыть узел'))
       } else {
         setScope('node')
       }

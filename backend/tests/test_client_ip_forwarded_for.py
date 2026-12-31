@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.routers import nodes
 from app.services.ip_restriction import IpRestrictionService
 
 
@@ -52,8 +53,6 @@ def test_empty_forwarded_for_uses_peer(service):
     [(None, "203.0.113.5"), ("192.0.2.44", "192.0.2.44")],
 )
 def test_geo_routing_hint_ignores_spoofed_forwarded_for(service, monkeypatch, client_ip, expected):
-    from app.routers import nodes
-
     seen = {}
     monkeypatch.setattr(nodes, "build_geo_routing_hint", lambda _db, client_ip: seen.setdefault("ip", client_ip))
     request = _request("127.0.0.1", "198.51.100.7, 203.0.113.5")

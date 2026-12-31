@@ -41,7 +41,7 @@ function useMinWidth(breakpoint: ResponsiveBreakpoint): boolean {
 
 /**
  * Renders either the mobile or desktop data layout for the active breakpoint.
- * Only one tree is mounted so effects (e.g. ProxyNodePanel status fetch) do not
+ * Only one tree is mounted so effects (e.g. ProxyDestinationLine status fetch) do not
  * run twice via CSS-only dual DOM.
  */
 export default function ResponsiveDataView({
