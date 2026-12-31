@@ -69,16 +69,16 @@ def _callbacks(keyboard: dict) -> list[str]:
     ]
 
 
-def test_fallback_menu_shows_pay_for_linked_user_without_accept_new_requests(db):
+def test_fallback_menu_shows_renew_for_linked_user_without_accept_new_requests(db):
     _set_setting(db, uar.SETTING_ACCEPT_REQUESTS, "false")
     db.commit()
     user = _user(2, "ivan", telegram_id="796")
 
     keyboard = menu.build_more_inline_menu(_ctx(db, user, telegram_user_id="796"))
-    assert "nav:pay_request" in _callbacks(keyboard)
+    assert "nav:renew" in _callbacks(keyboard)
 
     guest_keyboard = menu.build_more_inline_menu(_ctx(db, None, telegram_user_id="797"))
-    assert "nav:pay_request" not in _callbacks(guest_keyboard)
+    assert "nav:renew" not in _callbacks(guest_keyboard)
 
 
 def test_queue_rechecks_role_feature_and_expiry_on_click(db, monkeypatch):

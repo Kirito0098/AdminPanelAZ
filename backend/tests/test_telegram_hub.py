@@ -8,7 +8,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 from app.models import User, UserRole
 from app.services.telegram_widgets import access_request, hub
@@ -139,9 +139,8 @@ def test_admin_menu_lists_queue_and_modules(monkeypatch):
     assert state["r"] == "admin"
     assert "pc" not in state
     assert state["m"][1][3] == 2
-    assert [item[2] for item in state["m"][:7]] == [
-        "v:requests", "a:inbox", "v:status", "a:configs", "v:nodes", "v:traffic", "a:settings"
-    ]
+    assert {"v:requests", "a:inbox", "a:summary", "a:subscribers", "v:status", "a:configs",
+            "v:nodes", "v:traffic", "a:settings"} <= {item[2] for item in state["m"]}
     assert state["m"][0][3] == 3
 
 
@@ -178,37 +177,29 @@ def test_guest_cannot_run_admin_action(monkeypatch):
 
 def test_guest_cannot_decide_requests(monkeypatch):
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: None)
-    decided = MagicMock()
-    monkeypatch.setattr(hub, "_decide", decided)
+    action = AsyncMock()
+    monkeypatch.setattr(hub, "_run_action", action)
     answered, _ = _wire(monkeypatch)
 
     asyncio.run(hub.handle_query(_FakeDb(), _row(), _query("q:a:5"), bot_token="t"))
 
-    decided.assert_not_called()
+    action.assert_not_awaited()
     assert answered.await_args.kwargs["data"] == '{"e":"forbidden"}'
 
 
-def test_admin_approves_from_queue_and_refreshes_view(monkeypatch):
+@pytest.mark.parametrize("data", ["q:view:5", "q:a:5", "q:r:5"])
+def test_admin_queue_only_opens_request_card_even_for_legacy_buttons(monkeypatch, data):
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
     monkeypatch.setattr(hub, "_feature_on", lambda key: True)
-    monkeypatch.setattr(hub, "_decide", lambda *args, **kwargs: "ok")
+    monkeypatch.setattr("app.services.telegram_bot._build_context", lambda *_args, **_kwargs: "ctx")
+    dispatch = AsyncMock()
+    monkeypatch.setattr("app.services.telegram_bot_handlers.menu._dispatch_action", dispatch)
     answered, edited = _wire(monkeypatch)
 
-    asyncio.run(hub.handle_query(_FakeDb(), _row(), _query("q:a:5"), bot_token="t"))
+    asyncio.run(hub.handle_query(_FakeDb(), _row(), _query(data), bot_token="t"))
 
+    dispatch.assert_awaited_once_with("ctx", "request_card", argument=5)
     assert answered.await_args.kwargs["data"] == '{"ok":1}'
-    edited.assert_awaited_once()
-
-
-def test_admin_reject_reports_already_decided(monkeypatch):
-    monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
-    monkeypatch.setattr(hub, "_feature_on", lambda key: True)
-    monkeypatch.setattr(hub, "_decide", lambda *args, **kwargs: "decided")
-    answered, edited = _wire(monkeypatch)
-
-    asyncio.run(hub.handle_query(_FakeDb(), _row(), _query("q:r:5"), bot_token="t"))
-
-    assert answered.await_args.kwargs["data"] == '{"e":"decided"}'
     edited.assert_not_awaited()
 
 
@@ -325,6 +316,13 @@ def test_nodes_view_marks_active_node(monkeypatch):
 # Всё, что виджет может показать сам. Новый пункт меню обязан быть видом (v:),
 # обновлением (r) или осознанно добавленным исключением из списка ниже.
 _MESSAGE_ACTIONS = {
+    "a:summary",
+    "a:subscribers",
+    "a:connect",
+    "a:access",
+    "a:renew",
+    "a:devices",
+    "a:support_history",
     "a:inbox",
     "a:requests",
     "a:configs",  # полный список с фильтрами/пагинацией
@@ -535,8 +533,8 @@ def test_disabled_admin_modules_block_menu_refresh_and_old_buttons(monkeypatch, 
     db = _FakeDb()
     monkeypatch.setattr(hub, "resolve_user", lambda db, tid: _admin_user())
     monkeypatch.setattr(hub, "_feature_on", lambda key: key not in {"user_provisioning", "user_messaging"})
-    decided = MagicMock()
-    monkeypatch.setattr(hub, "_decide", decided)
+    action = AsyncMock()
+    monkeypatch.setattr(hub, "_run_action", action)
     state = asyncio.run(hub.build_state(db, telegram_id="42", view="requests"))
     assert state["v"] == "menu" and "q" not in state
     assert not {"v:requests", "a:inbox"}.intersection(item[2] for item in state["m"])
@@ -544,7 +542,7 @@ def test_disabled_admin_modules_block_menu_refresh_and_old_buttons(monkeypatch, 
     asyncio.run(hub.handle_query(db, _row(), _query(data), bot_token="t"))
     assert answered.await_args.kwargs["data"] == '{"e":"forbidden"}'
     edited.assert_not_awaited()
-    decided.assert_not_called()
+    action.assert_not_awaited()
 
 
 def test_widget_inbox_is_admin_only(monkeypatch):

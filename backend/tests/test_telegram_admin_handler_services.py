@@ -406,3 +406,92 @@ def test_monitor_update_uses_service_without_router(db: Session, admin: User, mo
 
     assert captured["payload"].cpu_threshold == 77
     assert captured["actor"].source == "telegram_bot"
+
+
+def test_operator_extension_is_single_use_and_stale_buttons_cannot_spend_new_confirmation(db, admin, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from app.services.telegram_bot import _dispatch_callback
+    from app.services.telegram_bot_handlers import menu, operator_menu as op
+    from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
+
+    ctx = _ctx(db, admin)
+    initial = datetime.utcnow() + timedelta(days=5)
+    user = User(username="sample", role=UserRole.user, password_hash="x", access_until=initial)
+    db.add(user)
+    db.commit()
+    monkeypatch.setattr(menu, "_feature_on", lambda key: True)
+    monkeypatch.setattr(op, "get_feature_service", lambda: SimpleNamespace(is_enabled=lambda name: True))
+    send = AsyncMock()
+    monkeypatch.setattr(op, "send_or_edit", send)
+    monkeypatch.setattr("app.services.user_access_extend.send_tg_message", MagicMock())
+    monkeypatch.setattr("app.services.user_subscription.sync_owned_clients_access_until", lambda *_a, **_kw: {})
+
+    def callback(data):
+        asyncio.run(_dispatch_callback(ctx, data, message_id=1))
+
+    def prompt():
+        callback(f"nav:extend30:{user.id}")
+        rows = send.await_args.kwargs["markup"]["inline_keyboard"]
+        return rows[0][0]["callback_data"]
+
+    first = prompt()
+    callback(f"nav:subscriber:{user.id}")
+    callback(first)
+    second = prompt()
+    reset_user_flows(ctx.telegram_user_id)
+    callback(second)
+    old = prompt()
+    current = prompt()
+    callback(old)
+    assert user.access_until == initial
+    callback(current)
+    callback(current)
+    db.refresh(user)
+    assert user.access_until == initial + timedelta(days=30)
+    assert db.query(UserActionLog).filter_by(action="user_extend", target_user_id=user.id).count() == 1
+
+
+def test_operator_search_does_not_expose_admin_or_deleted_subscribers(db, admin, monkeypatch):
+    from app.services.telegram_bot_handlers import operator_menu as op
+
+    ctx = _ctx(db, admin)
+    user = User(username="bot_sub", role=UserRole.user, password_hash="x", telegram_id="9020")
+    db.add_all([user, User(username="bot_removed", role=UserRole.user, password_hash="x",
+                           provision_state="pending_deletion")])
+    db.commit()
+    monkeypatch.setattr(op, "get_feature_service", lambda: SimpleNamespace(is_enabled=lambda name: True))
+    send = AsyncMock()
+    monkeypatch.setattr(op, "send_or_edit", send)
+    asyncio.run(op.handle_operator(ctx, "subscribers"))
+    try:
+        for query in ("bot_", "9020", f"#{user.id}"):
+            assert asyncio.run(op.handle_search_text(ctx, query))
+            rows = send.await_args.kwargs["markup"]["inline_keyboard"]
+            results = [b["callback_data"] for row in rows for b in row if b["callback_data"].startswith("nav:subscriber:")]
+            assert results == [f"nav:subscriber:{user.id}"]
+    finally:
+        op.clear_search(ctx.telegram_user_id)
+
+
+def test_node_link_checks_admin_and_feature_before_opening_node(db, admin, monkeypatch):
+    from app.services.telegram_bot_handlers import nodes, start
+
+    ctx = _ctx(db, admin)
+    enabled = {"value": False}
+    feature = SimpleNamespace(is_enabled=lambda key: enabled["value"])
+    monkeypatch.setattr(nodes, "get_feature_service", lambda: feature)
+    monkeypatch.setattr(nodes, "send_message", AsyncMock())
+    monkeypatch.setattr("app.services.telegram_widgets.send_hub", AsyncMock(return_value=True))
+    lookup = MagicMock(return_value=None)
+    monkeypatch.setattr(nodes, "_get_node", lookup)
+    asyncio.run(start.handle_start(ctx, payload="node_42"))
+    lookup.assert_not_called()
+    enabled["value"] = True
+    asyncio.run(start.handle_start(ctx, payload="node_123456789012345678901234"))
+    lookup.assert_not_called()
+    asyncio.run(start.handle_start(ctx, payload="node_42"))
+    lookup.assert_called_once_with(db, 42)
+    admin.role = UserRole.user
+    asyncio.run(start.handle_start(ctx, payload="node_42"))
+    lookup.assert_called_once()

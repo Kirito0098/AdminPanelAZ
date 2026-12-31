@@ -27,7 +27,8 @@ from app.services.telegram_bot_handlers.base import is_admin, resolve_user
 from app.services.telegram_bot_handlers.menu_matrix import action_available
 from app.services.telegram_widgets.access_request import widgets_enabled
 from app.services.telegram_widgets.common import apply_state, state_text
-from app.services.user_access_requests import REQUEST_TYPE_NEW_USER, pending_guest_request, pending_requests
+from app.services import telegram_bot_i18n_guest as guest_copy
+from app.services.user_access_requests import guest_request, guest_request_status, pending_guest_request, pending_requests
 from app.services.user_closed_access import access_label
 
 logger = logging.getLogger(__name__)
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 KIND_HUB = "hub"
 _VIEWS = frozenset(
     {
-        "menu", "status", "traffic", "requests", "configs",
+        "menu", "guide", "status", "traffic", "requests", "configs",
         "nodes", "more", "cidr", "warper", "awg2", "help", "link",
     }
 )
@@ -89,6 +90,14 @@ button:focus-visible{outline:2px solid var(--tg-theme-button-color,#ff873e);outl
 .no,.err{color:var(--tg-theme-destructive-text-color,#ff7575)}
 .err{font-size:13px;margin-top:6px}
 .err:empty{display:none}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.grid .item{border-radius:11px;background:var(--tg-theme-secondary-bg-color,#19191c);font-size:13px;padding:10px 8px;gap:6px}
+.grid .item:last-child:nth-child(odd){grid-column:span 2}
+.grid .rt{display:none}
+.grid .item:has(.badge){display:grid;grid-template-columns:1fr auto}
+.grid .item:has(.badge) .lb{grid-area:2/1/3/3}
+.item[data-a="a:connect"],.item[data-a="a:request_access"]{background:var(--tg-theme-button-color,#ff873e);color:var(--tg-theme-button-text-color,#141415)}
+.item[data-a="a:connect"] span,.item[data-a="a:request_access"] span{color:inherit}
 </style></head><body>
 <div id="v"></div>
 <p class="err" id="e" role="alert"></p>
@@ -124,6 +133,14 @@ button:focus-visible{outline:2px solid var(--tg-theme-button-color,#ff873e);outl
     return '<div class="kv"><span>' + esc(l) + "</span><b>" + esc(v) + "</b></div>";
   }
   var icons = {
+    access:"M4 10H20V22H4ZM7 10V7A5 5 0 0 1 17 7V10M12 15V17",
+    support_history:"M3 14V11A9 9 0 0 1 21 11V17Q21 21 14 21M3 11H7V17H3ZM17 11H21V17H17Z",
+    connect:"M8 3V8M16 3V8M5 8H19V12A7 7 0 0 1 5 12ZM12 19V22",
+    renew:"M20 9A9 9 0 1 0 20 16M20 3V9H14M12 7V12L15 14",
+    subscribers:"M2 21V19Q2 14 9 14T16 19V21M13 7A4 4 0 1 1 5 7A4 4 0 1 1 13 7M17 4Q23 7 17 10M18 14Q22 15 22 20",
+    summary:"M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z",
+    devices:"M13 17H2V3H20V7M6 21H11M9 17V21M15 10H22V22H15Z",
+    guide:"M12 5Q7 2 2 5V20Q7 17 12 20Q17 17 22 20V5Q17 2 12 5V20",
     requests:"M3 4H21V20H3ZM3 13H8L10 16H14L16 13H21",
     status:"M2 12H7L10 3L14 21L17 12H22",
     configs:"M3 5H10L12 8H21V20H3ZM3 11H21",
@@ -163,29 +180,35 @@ button:focus-visible{outline:2px solid var(--tg-theme-button-color,#ff873e);outl
     if (g === "pending") { return "ожидает решения"; }
     if (g === "approved") { return "доступ выдан"; }
     if (g === "rejected") { return "заявка отклонена"; }
-    if (g === "expired") { return "заявка истекла — подайте новую"; }
+    if (g === "expired") { return "срок заявки истёк"; }
+    if (g === "cancelled") { return "заявка отменена"; }
     return "заявки нет";
   }
   function menu(d) {
-    var role = d.r === "admin" ? "Администратор" : d.r === "user" ? "Абонент" : "Гость";
+    var role = d.r === "admin" ? "Администратор" : d.r === "user" ? "Абонент" : "Добро пожаловать!";
     var primary = "", other = "";
     (d.m || []).forEach(function (it) {
       var a = it[2], sub = "", count = it[3];
-      if (a === "r") { return; }
-      if (a === "v:status") { sub = d.u ? d.u.until : d.g ? guestLine(d.g) : ""; }
+      if (a === "r" || (d.g === "none" && a === "v:status")) { return; }
+      if (a === "v:traffic" && d.u) { sub = d.u.usage; }
+      if (a === "v:nodes" && d.ns) { sub = d.ns; }
+      if (a === "v:status" || a === "a:access") { sub = d.u ? d.u.until : d.g ? guestLine(d.g) : ""; }
       if (a === "v:configs" && d.u) { count = d.u.c; }
       var item = rowItem(it[0], it[1], sub, a, "›", count || null);
-      if (["a:portal","a:request_more_config","a:admin_chat","v:more","v:help"].indexOf(a) >= 0) { other += item; }
+      if (d.r === "admin") { primary += item; }
+      else if (["a:portal","a:devices","a:support_history","v:more","v:help"].indexOf(a) >= 0) { other += item; }
       else { primary += item; }
     });
     return '<div class="h"><b>' + role + '</b><span>' + esc(d.n) + '</span>' +
       '<button data-a="r" aria-label="Обновить">↻</button></div>' +
-      '<div class="list">' + primary + '</div><div class="list">' + other + '</div>';
+      '<div class="' + (d.r === "admin" ? "grid" : "list") + '">' + primary + '</div>' +
+      (other ? '<div class="list">' + other + '</div>' : "");
   }
   function status(d) {
     if (d.r === "guest") {
       return head("Статус заявки", "") +
-        '<div class="list">' + kv("Заявка", guestLine(d.g)) + "</div>" + nav();
+        '<div class="list">' + kv("Заявка", d.reason || guestLine(d.g)) +
+          (d.gi ? rowItem("×", "Отменить заявку", "", "a:cancel_request:" + d.gi, "›") : "") + "</div>" + nav();
     }
     if (d.r === "user") {
       return head("Мой доступ", d.n || "") +
@@ -218,30 +241,31 @@ button:focus-visible{outline:2px solid var(--tg-theme-button-color,#ff873e);outl
     var rows = q.map(function (it) {
       return '<div class="req"><span class="lb"><span class="nm">' + esc(it.n) + "</span>" +
         '<span class="sub">' + esc(CLOSE[it.k] || "") + " · " + esc(it.m) + ' мин</span></span>' +
-        '<button class="ok" aria-label="Одобрить ' + esc(it.n) + (it.k === "ex" ? " на 30 дней" : "") +
-        '" data-a="q:a:' + it.i + '">' + (it.k === "ex" ? "+30 дн." : "✓") + "</button>" +
-        '<button class="no" aria-label="Отклонить ' + esc(it.n) + '" data-a="q:r:' + it.i + '">✕</button></div>';
+        '<button aria-label="Открыть заявку ' + esc(it.n) + '" data-a="q:view:' + it.i + '">Открыть</button></div>';
     }).join("");
     return head("Заявки", "Показано · " + q.length) + '<div class="list">' + rows + "</div>" +
       nav('<button data-a="a:requests">Все заявки</button>');
   }
   function configs(d) {
     var c = d.cf;
+    if (!c && d.u && d.u.c) {
+      return head("Конфиги", "") + '<p class="sub">Список не загрузился. Нажмите «Обновить».</p>' + nav();
+    }
     if (!c || !c.c || !c.c.length) {
-      return head("Конфиги", "") + '<p class="sub">Конфигов нет</p>' + nav();
+      return head("Конфиги", "") + '<p class="sub">У вас пока нет конфигураций VPN. Откройте «Устройства», чтобы запросить конфигурацию.</p>' + nav();
     }
     var rows = c.c.map(function (it) {
-      return '<button class="item" data-a="a:cfg:' + it.i + '">' +
+      return (d.ro ? '<div class="item">' : '<button class="item" data-a="a:cfg:' + it.i + '">') +
         '<span class="ic">📄</span>' +
         '<span class="lb"><span class="nm">' + esc(it.n) + '</span>' +
         '<span class="sub">' + esc(it.p) + " · " + esc(it.t) + '</span>' +
         '<span class="sub">' + esc(it.nd) + (it.d ? " · до " + esc(it.d) : "") + "</span></span>" +
-        '<span class="rt">›</span></button>';
+        (d.ro ? '</div>' : '<span class="rt">›</span></button>');
     }).join("");
     var more = c.n > c.c.length
       ? '<p class="sub" style="padding:6px 2px">Показаны ' + c.c.length + " из " + c.n + "</p>" : "";
     return head("Конфиги", c.n + " шт") + '<div class="list">' + rows + "</div>" + more +
-      '<div class="nav"><button data-a="a:configs">Все конфиги</button>' +
+      '<div class="nav">' + (d.ro ? '' : '<button data-a="a:configs">Все конфиги</button>') +
       '<button data-a="v:menu">← Меню</button></div>';
   }
   function cidr(d) {
@@ -292,7 +316,15 @@ button:focus-visible{outline:2px solid var(--tg-theme-button-color,#ff873e);outl
     if (!c || !c.c || !c.c.length) {
       return head("Узлы", "") + '<p class="sub">Узлов нет</p>' + nav();
     }
-    var icons = {on: "🟢", off: "🔴", unk: "🟡"};
+    var icons = {
+    access:"M4 10H20V22H4ZM7 10V7A5 5 0 0 1 17 7V10M12 15V17",
+    support_history:"M3 14V11A9 9 0 0 1 21 11V17Q21 21 14 21M3 11H7V17H3ZM17 11H21V17H17Z",
+    connect:"M8 3V8M16 3V8M5 8H19V12A7 7 0 0 1 5 12ZM12 19V22",
+    renew:"M20 9A9 9 0 1 0 20 16M20 3V9H14M12 7V12L15 14",
+    subscribers:"M2 21V19Q2 14 9 14T16 19V21M13 7A4 4 0 1 1 5 7A4 4 0 1 1 13 7M17 4Q23 7 17 10M18 14Q22 15 22 20",
+    summary:"M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z",
+    devices:"M13 17H2V3H20V7M6 21H11M9 17V21M15 10H22V22H15Z",
+    guide:"M12 5Q7 2 2 5V20Q7 17 12 20Q17 17 22 20V5Q17 2 12 5V20",on: "🟢", off: "🔴", unk: "🟡"};
     var labels = {on: "в сети", off: "не в сети", unk: "неизвестно"};
     var rows = c.c.map(function (it) {
       return rowItem(icons[it.s] || icons.unk, it.n,
@@ -308,6 +340,7 @@ button:focus-visible{outline:2px solid var(--tg-theme-button-color,#ff873e);outl
     var d = state();
     var v = d.v || "menu";
     if (v === "status") { ROOT.innerHTML = status(d); }
+    else if (v === "guide") { ROOT.innerHTML = head("Как подключиться","") + '<p>' + esc(d.guide) + '</p>' + nav(); }
     else if (v === "traffic") { ROOT.innerHTML = traffic(d); }
     else if (v === "requests") { ROOT.innerHTML = requests(d); }
     else if (v === "configs") { ROOT.innerHTML = configs(d); }
@@ -353,6 +386,10 @@ button:focus-visible{outline:2px solid var(--tg-theme-button-color,#ff873e);outl
 </body></html>"""
 
 
+# Keep the inline document small without compressing spaces inside labels.
+HUB_HTML = "".join(line.strip() for line in HUB_HTML.splitlines())
+
+
 def _role(user: User | None) -> str:
     if user is None:
         return "guest"
@@ -365,6 +402,8 @@ def _view_enabled(view: str) -> bool:
 
 
 def _view_allowed(role: str, view: str) -> bool:
+    if view == "guide":
+        return role == "guest"
     if view in ("menu", "status", "help", "link"):
         return True
     if view == "traffic":
@@ -383,18 +422,7 @@ def _pending_count(db: Session) -> int:
 
 
 def _guest_status(db: Session, telegram_id: str) -> str:
-    if pending_guest_request(db, telegram_id) is not None:
-        return "pending"
-    row = (
-        db.query(UserAccessRequest)
-        .filter(UserAccessRequest.telegram_id == str(telegram_id), UserAccessRequest.request_type == REQUEST_TYPE_NEW_USER)
-        .order_by(UserAccessRequest.id.desc())
-        .first()
-    )
-    if row is None:
-        return "none"
-    # Pending but outside the shared TTL window. A read must not update the database.
-    return "expired" if row.status == "pending" else row.status
+    return guest_request_status(guest_request(db, telegram_id))
 
 
 def _queue_snapshot(db: Session) -> list[dict]:
@@ -453,7 +481,13 @@ def _traffic_view(db: Session, user: User) -> dict | None:
 def _user_summary(db: Session, user: User) -> dict:
     from app.services.telegram_bot_data import list_user_configs
 
+    from app.services.traffic_limit import human_bytes
+    from app.services.user_traffic_limit import user_consumed_bytes
+
+    limit = getattr(user, "traffic_limit_bytes", None)
+    usage = f"{human_bytes(user_consumed_bytes(user))} из {human_bytes(limit)}" if limit else ""
     return {
+        "usage": usage,
         "c": len(list_user_configs(db, user)),
         "until": access_label(user),
     }
@@ -590,7 +624,7 @@ def _awg2_view(db: Session) -> dict | None:
     }
 
 
-def _help_items(db: Session, role: str) -> list[list[str]]:
+def _help_items(db: Session, role: str, *, guest_status: str = "none") -> list[list[str]]:
     from html import unescape
 
     from app.services.telegram_bot_commands import FEATURE_BY_COMMAND
@@ -599,7 +633,7 @@ def _help_items(db: Session, role: str) -> list[list[str]]:
     # The widget is already the help screen. /config needs an argument typed in chat.
     destinations = {
         "start": ("🏠", "a:home"),
-        "status": ("📊", "v:status"),
+        "status": ("📊", "a:access" if role == "user" else "v:status"),
         "requests": ("📥", "v:requests"),
         "inbox": ("✉️", "a:inbox"),
         "configs": ("📁", "a:configs"),
@@ -634,7 +668,9 @@ def _help_items(db: Session, role: str) -> list[list[str]]:
         icon, target = destinations[command]
         args = unescape(i18n.HELP_ARGUMENTS.get(command, ""))
         items.append([icon, f"/{command}{args} — {short.get(command, description)}", target])
-    if role == "guest" and _accept_requests(db):
+    if role == "guest" and guest_status == "pending":
+        items.append(["📋", "Статус заявки", "v:status"])
+    elif role == "guest" and _accept_requests(db):
         items.append(["📝", "Получить доступ", "a:request_access"])
     return items
 
@@ -664,6 +700,9 @@ def _menu_items(
             from app.services.user_messages import unread_total
 
             items.append(["✉️", "Обращения", "a:inbox", unread_total(db)])
+        items.append(["📊", "Сводка", "a:summary"])
+        if _feature_on("user_provisioning"):
+            items.append(["👥", "Абоненты", "a:subscribers"])
         items.append(["📊", "Статус", "v:status"])
         items.append(["📁", "Конфиги", "a:configs"])
         if _view_enabled("nodes"):
@@ -674,25 +713,26 @@ def _menu_items(
             items.append(["🔗", "Портал", "a:portal"])
         items.append(["⋯", "Ещё", "v:more"])
     elif role == "user":
-        items = [
+        items = []
+        if _feature_on("qr_downloads"):
+            items.append(["🔌", "Подключить VPN", "a:connect"])
+        items += [
+            ["🔐", "Мой доступ", "a:access"],
             ["📁", "Мои конфиги", "v:configs"],
-            ["🔐", "Мой доступ", "v:status"],
             ["📈", "Трафик", "v:traffic"],
+            ["🎟", "Продлить", "a:renew"],
+            ["📱", "Устройства", "a:devices"],
         ]
-        if _feature_on("unlock_codes"):
-            items.append(["🎟", "Продлить по ключу", "a:redeem_unlock"])
-        # Оплата по чеку не зависит от приёма новых заявок.
-        items.append(["💳", "Продлить по чеку", "a:pay_request"])
         if _feature_on("client_portal"):
             items.append(["🔗", "Портал", "a:portal"])
-        items.append(["➕", "Запросить ещё конфиг", "a:request_more_config"])
         if _feature_on("user_messaging"):
-            items.append(["✉️", "Написать администратору", "a:admin_chat"])
+            items.append(["✉️", "Поддержка", "a:support_history"])
     else:
         if guest_status != "pending" and _accept_requests(db):
             items.append(["📝", "Получить доступ", "a:request_access"])
         items.append(["📋", "Статус заявки", "v:status"])
         items.append(["🔗", "Привязать Telegram", "v:link"])
+        items.append(["ℹ️", guest_copy.BTN_HOW, "v:guide"])
         items.append(["🔄", "Обновить статус", "r"])
     items.append(["❓", "Помощь", "v:help"])
     return items
@@ -750,6 +790,13 @@ async def build_state(db: Session, *, telegram_id: str, view: str = "menu") -> d
         state["n"] = user.username
     pending = 0
     if role == "admin":
+        if view == "menu" and _view_enabled("nodes"):
+            from app.models import Node
+
+            statuses = db.query(Node.status).all()
+            if statuses:
+                online = sum(row[0] == NodeStatus.online for row in statuses)
+                state["ns"] = f"В сети {online} из {len(statuses)}"
         if view == "menu" and _view_enabled("requests"):
             pending = _pending_count(db)
         if view == "requests":
@@ -767,12 +814,26 @@ async def build_state(db: Session, *, telegram_id: str, view: str = "menu") -> d
     elif role == "user":
         if user is not None:
             state["u"] = _user_summary(db, user)
+            if view == "configs" and not _feature_on("qr_downloads"):
+                state["ro"] = 1
     else:
         state["g"] = _guest_status(db, telegram_id)
+        if view == "guide":
+            intro = guest_copy.STATUS["pending"] if state["g"] == "pending" else (
+                guest_copy.OPEN if _accept_requests(db) else guest_copy.CLOSED
+            )
+            state["guide"] = " ".join((intro, guest_copy.LINK, guest_copy.HOW))
+        if view == "status" and state["g"] == "rejected":
+            if reason := guest_copy.rejection_reason(guest_request(db, telegram_id)):
+                state["reason"] = reason
+        if view == "status" and state["g"] == "pending":
+            pending_item = pending_guest_request(db, telegram_id)
+            if pending_item:
+                state["gi"] = pending_item.id
     if view == "menu":
         state["m"] = _menu_items(db, role, pending, guest_status=state.get("g", "none"))
     if view == "help":
-        state["hm"] = _help_items(db, role)
+        state["hm"] = _help_items(db, role, guest_status=state.get("g", "none"))
 
     builder = _network_builder(role, view)
     if builder is not None and user is not None:
@@ -885,6 +946,8 @@ def _allowed_actions(db: Session, _user: User | None, role: str) -> set[str]:
         candidates = {
             "configs",
             "requests",
+            "summary",
+            "subscribers",
             "inbox",
             "settings",
             "more",
@@ -903,7 +966,9 @@ def _allowed_actions(db: Session, _user: User | None, role: str) -> set[str]:
             if action_available(action, is_admin=True, feature_on=_feature_on)
         }
     candidates = {
-        "configs",
+        "access",
+        "renew",
+        "devices",
         "help",
         "home",
         "request_more_config",
@@ -912,6 +977,10 @@ def _allowed_actions(db: Session, _user: User | None, role: str) -> set[str]:
         "redeem_unlock",
         "admin_chat",
     }
+    if _feature_on("qr_downloads"):
+        candidates.update(("connect", "configs"))
+    if _feature_on("user_messaging"):
+        candidates.add("support_history")
     return {
         action
         for action in candidates
@@ -936,6 +1005,7 @@ async def _run_action(
     action: str,
     *,
     mini_app_url: str,
+    request_id: int | None = None,
 ) -> None:
     from app.services.telegram_bot import _build_context
     from app.services.telegram_bot_handlers.menu import _dispatch_action
@@ -950,6 +1020,12 @@ async def _run_action(
         telegram_username=username,
         telegram_name=name,
     )
+    if action.startswith("cancel_request:"):
+        await _dispatch_action(ctx, "cancel_request", argument=int(action.split(":")[1]))
+        return
+    if action == "request_card" and request_id is not None:
+        await _dispatch_action(ctx, "request_card", argument=request_id)
+        return
     if action == "requests":
         # Explicit page 0 opens the complete queue instead of reopening this widget.
         await _dispatch_action(ctx, action, argument=0)
@@ -970,42 +1046,6 @@ async def _run_action(
         await handle_node_detail(ctx, int(action[3:]))
         return
     await _dispatch_action(ctx, action)
-
-
-def _decide(db: Session, request_id: int, *, approve: bool, admin: User) -> str:
-    """Решение по заявке через общий сервис; наружу — только код для UI."""
-    from app.services.user_access_requests import (
-        AlreadyDecided,
-        PresetRequired,
-        TelegramAlreadyBound,
-        decide_access_request,
-    )
-
-    request = db.get(UserAccessRequest, request_id)
-    if request is None or request.status != "pending":
-        return "decided"
-    if approve and request.request_type not in ("new_user", "add_config", "extend_access"):
-        return "unsupported"
-    try:
-        decide_access_request(
-            db,
-            request_id=request_id,
-            admin=admin,
-            approve=approve,
-            days=30 if approve and request.request_type == "extend_access" else None,
-        )
-    except AlreadyDecided:
-        return "decided"
-    except PresetRequired:
-        return "preset"
-    except TelegramAlreadyBound:
-        return "already_bound"
-    except ValueError:
-        return "invalid"
-    except Exception:  # noqa: BLE001 — решение не должно ронять виджет
-        logger.exception("telegram hub: decide request %s failed", request_id)
-        return "error"
-    return "ok"
 
 
 async def handle_query(
@@ -1046,8 +1086,11 @@ async def handle_query(
         action = data[2:]
         role = _role(user)
         prefixed_ok = (
-            action.startswith("cfg:") and role in ("admin", "user")
-        ) or (action.startswith("nd:") and role == "admin")
+            action.startswith("cfg:") and (role == "admin" or (role == "user" and _feature_on("qr_downloads")))
+        ) or (action.startswith("nd:") and role == "admin" and _feature_on("nodes"))
+        if role == "guest" and action.startswith("cancel_request:"):
+            ref = action.removeprefix("cancel_request:")
+            prefixed_ok = len(ref) <= 18 and ref.isascii() and ref.isdecimal()
         if not prefixed_ok and action not in _allowed_actions(db, user, role):
             await answer(json.dumps({"e": "forbidden"}, separators=(",", ":")))
             return
@@ -1070,16 +1113,22 @@ async def handle_query(
 
     if data.startswith("q:"):
         parts = data.split(":", 2)
-        if len(parts) != 3 or parts[1] not in ("a", "r") or not parts[2].isdigit():
+        # Даже кнопки старого виджета ведут только в карточку. Проверку срока
+        # и состояния заявки выполняет handle_request_card по актуальной БД.
+        if (len(parts) != 3 or parts[1] not in ("view", "a", "r")
+                or not parts[2].isascii() or not parts[2].isdecimal() or len(parts[2]) > 18):
             await answer(json.dumps({"e": "unknown"}, separators=(",", ":")))
             return
         if user is None or not _view_allowed(_role(user), "requests"):
             await answer(json.dumps({"e": "forbidden"}, separators=(",", ":")))
             return
-        code = _decide(db, int(parts[2]), approve=parts[1] == "a", admin=user)
-        await answer(json.dumps({"ok": 1} if code == "ok" else {"e": code}, separators=(",", ":")))
-        if code == "ok":
-            await _set_view(db, row, view="requests", bot_token=bot_token)
+        try:
+            await _run_action(db, row, query, "request_card", mini_app_url=mini_app_url, request_id=int(parts[2]))
+        except Exception:  # noqa: BLE001 — ошибка доставки карточки не должна ломать меню
+            logger.exception("telegram hub: request card failed")
+            await answer('{"e":"error"}')
+            return
+        await answer('{"ok":1}')
         return
 
     await answer(json.dumps({"e": "unknown"}, separators=(",", ":")))

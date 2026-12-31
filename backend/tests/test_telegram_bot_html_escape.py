@@ -160,6 +160,7 @@ def test_new_message_card_escapes_subscriber_text_and_username(db, monkeypatch):
         return None
 
     monkeypatch.setattr(notify_module, "send_tg_message", fake_send)
+    monkeypatch.setattr(notify_module, "get_feature_service", lambda: SimpleNamespace(is_enabled=lambda _key: True))
     monkeypatch.setattr(notify_module, "write_admin_panel_notification", lambda *_a, **_k: None)
     monkeypatch.setattr(
         "app.services.admin_notify.get_feature_service",

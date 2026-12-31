@@ -52,13 +52,12 @@ logger = logging.getLogger(__name__)
 
 _PUBLIC_COMMANDS = frozenset({"/start", "/help", "/link"})
 
-# Гостю в inline-футере доступна только «Главная» и «Помощь»: остальные callback'и
-# (настройки, конфиги, заявки) отвечают приглашением привязать аккаунт.
-_GUEST_CALLBACK_ACTIONS = frozenset({"home", "help"})
+# Гость может работать только со своей заявкой и общедоступной навигацией.
+_GUEST_CALLBACK_ACTIONS = frozenset({"home", "help", "my_request", "how_to_connect", "link_code", "request_access"})
 
 # Префиксы callback'ов, которые не должны выполняться у обычного пользователя.
 # Fail-closed сеть: даже если хендлер забудет свою проверку, dispatch не пустит.
-_ADMIN_CALLBACK_PREFIXES = ("st:", "uc:", "nodes:", "nd:", "ndh:", "nda:", "ar:")
+_ADMIN_CALLBACK_PREFIXES = ("st:", "uc:", "nodes:", "nd:", "ndh:", "nda:", "ar:", "ib:")
 
 
 def _is_admin_callback(data: str) -> bool:
@@ -75,8 +74,10 @@ def _is_shared_chat(chat: dict[str, Any]) -> bool:
 
 
 def _guest_callback_allowed(data: str) -> bool:
-    """Callback'ы, которые гость может нажать: только навигация «Главная» и «Помощь»."""
+    """Гостю доступна навигация и работа только со своей заявкой."""
     action = data[len("nav:") :] if data.startswith("nav:") else data
+    if data.startswith(("nav:cancel_request:", "nav:confirm_cancel:")):
+        return True
     return action in _GUEST_CALLBACK_ACTIONS
 
 
@@ -205,7 +206,11 @@ async def _dispatch_command(ctx: BotContext, command: str, args: str) -> None:
 
 
 async def _dispatch_callback(ctx: BotContext, data: str, *, message_id: int | None) -> None:
-    if not data.startswith(("st:", "uc:")):
+    if data.startswith("receipt:"):
+        from app.services.telegram_bot_handlers.access_requests import handle_receipt_callback
+        await handle_receipt_callback(ctx, data, message_id=message_id)
+        return
+    if not data.startswith(("st:", "uc:", "nav:")):
         from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
 
         reset_user_flows(ctx.telegram_user_id)
@@ -213,6 +218,10 @@ async def _dispatch_callback(ctx: BotContext, data: str, *, message_id: int | No
         from app.services.telegram_api import send_message
 
         await send_message(ctx.bot_token, ctx.chat_id, i18n.ADMIN_ONLY)
+        return
+    if data.startswith("ib:"):
+        from app.services.telegram_bot_handlers.chat import handle_inbox_callback
+        await handle_inbox_callback(ctx, data)
         return
     if data.startswith("ar:"):
         from app.services.telegram_bot_handlers.access_requests import (
@@ -372,6 +381,10 @@ class TelegramBotService:
                     return
             if text.strip() and await handle_menu_text(ctx, text):
                 return
+            if text.strip() and is_admin(ctx.user) and not message.get("reply_to_message"):
+                from app.services.telegram_bot_handlers.operator_menu import handle_search_text
+                if await handle_search_text(ctx, text):
+                    return
             if text.strip() and await handle_settings_text(
                 ctx, text, message_id=message.get("message_id")
             ):

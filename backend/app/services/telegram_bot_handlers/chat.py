@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 from html import escape
+from secrets import token_hex
+
+from starlette.concurrency import run_in_threadpool
 
 from app.services import telegram_bot_i18n as i18n
+from app.services import telegram_bot_i18n_admin as labels
 from app.services import user_messages as chat_service
 from app.services.feature_guards import get_feature_service
 from app.services.telegram_api import edit_message_reply_markup, send_message, send_message_result
 from app.services.telegram_bot_handlers.base import BotContext, inline_button, inline_keyboard, is_admin
 from app.services.telegram_bot_handlers.menu import build_reply_keyboard
-from app.services.telegram_bot_handlers.ui import nav_footer_keyboard, role_label, send_or_edit
+from app.services.telegram_bot_handlers.ui import (
+    confirm_button,
+    nav_footer_keyboard,
+    role_label,
+    send_or_edit,
+    take_confirmation,
+)
 from app.models import User, UserRole
 from app.services.user_message_notify import notify_admins_new_message
 
@@ -75,7 +85,7 @@ async def handle_inbox(ctx: BotContext, *, message_id: int | None = None, page: 
         await send_or_edit(ctx, text, markup=markup, message_id=message_id)
 
 
-async def handle_inbox_thread(ctx: BotContext, user_id: int) -> None:
+async def handle_inbox_thread(ctx: BotContext, user_id: int, *, before_id: int | None = None) -> None:
     """Каждый диалог получает отдельное сообщение для Telegram Reply."""
     if not await _inbox_allowed(ctx):
         return
@@ -83,35 +93,104 @@ async def handle_inbox_thread(ctx: BotContext, user_id: int) -> None:
     if target is None or target.role != UserRole.user or target.provision_state == "pending_deletion":
         await send_message(ctx.bot_token, ctx.chat_id, i18n.INBOX_MISSING)
         return
-    messages = chat_service.list_messages(ctx.db, user_id=user_id, limit=5)
+    messages = chat_service.list_messages(ctx.db, user_id=user_id, limit=6, before_id=before_id)
     if not messages:
         await send_message(ctx.bot_token, ctx.chat_id, i18n.INBOX_MISSING)
         return
 
-    # Оставляем место под подписи и эмодзи. Усечённый текст и вложения остаются непрочитанными.
+    # Сначала самые свежие сообщения. Длинное делим без потери текста,
+    # остальные доступны через курсор по ID, не зависящий от новых ответов.
     budget = 1450
     parts: list[str] = []
     shown: list[int] = []
-    for message in reversed(messages):
-        if budget < 100:
+    name = escape(target.username)
+    for message in reversed(messages[-5:]):
+        if parts and len(message.text) > budget:
             break
         incoming = message.direction == chat_service.DIRECTION_IN
-        sender = target.username if incoming else role_label("admin")
-        body = message.text[:budget]
-        if len(message.text) > budget:
-            body += "…"
-        elif incoming and not message.attachment_file_id:
+        sender = name if incoming else role_label("admin")
+        body = message.text
+        parts.append(f"<b>{sender}</b> · {message.created_at:%d.%m %H:%M} UTC\n")
+        if incoming and not message.attachment_file_id:
             shown.append(message.id)
-        parts.append(f"<b>{escape(sender)}</b> · {message.created_at:%d.%m %H:%M} UTC\n{escape(body)}")
         budget -= len(body)
-    text = "\n\n".join([f"{i18n.INBOX_TITLE} · <b>{escape(target.username)}</b>", *reversed(parts), i18n.INBOX_REPLY_HINT])
-    sent = await send_message_result(ctx.bot_token, ctx.chat_id, text)
-    message_id = (sent or {}).get("message_id")
-    if type(message_id) is not int or message_id <= 0:
-        return
-    chat_service.record_card(ctx.db, admin_chat_id=str(ctx.chat_id), message_id=message_id, user_id=user_id)
+        if budget < 0:
+            break
+        parts[-1] += escape(body)
+
+    rows = [[inline_button(labels.BTN_TEMPLATES, callback_data=f"ib:templates:{user_id}")]]
+    if len(parts) < len(messages):
+        oldest = messages[-len(parts)].id
+        rows.append([inline_button(labels.BTN_HISTORY, callback_data=f"ib:before:{user_id}:{oldest}")])
+    header = f"{i18n.INBOX_TITLE} · <b>{name}</b>"
+    if budget < 0:
+        body = messages[-1].text
+        pages = [parts[0] + escape(body[i : i + 1450]) for i in range(0, len(body), 1450)]
+    else:
+        pages = ["\n\n".join(reversed(parts))]
+    for index, content in enumerate(pages):
+        text = "\n\n".join([header, content, i18n.INBOX_REPLY_HINT])
+        sent = await send_message_result(
+            ctx.bot_token, ctx.chat_id, text, reply_markup=inline_keyboard(rows) if index == len(pages) - 1 else None
+        )
+        message_id = (sent or {}).get("message_id")
+        if type(message_id) is not int or message_id <= 0:
+            return
+        chat_service.record_card(ctx.db, admin_chat_id=str(ctx.chat_id), message_id=message_id, user_id=user_id)
     if shown:
         chat_service.mark_read(ctx.db, user_id=user_id, ids=shown)
+
+
+async def handle_inbox_callback(ctx: BotContext, data: str) -> bool:
+    if not data.startswith("ib:"):
+        return False
+    if not await _inbox_allowed(ctx):
+        return True
+    parts = data.split(":")
+    if len(parts) < 3 or not parts[2].isascii() or not parts[2].isdecimal() or len(parts[2]) > 18:
+        return True
+    user_id = int(parts[2])
+    if parts[1] == "before" and len(parts) == 4:
+        if parts[3].isascii() and parts[3].isdecimal() and len(parts[3]) <= 18:
+            await handle_inbox_thread(ctx, user_id, before_id=int(parts[3]))
+        return True
+    target = ctx.db.get(User, user_id)
+    if (
+        target is None
+        or target.role != UserRole.user
+        or target.provision_state == "pending_deletion"
+        or not chat_service.list_messages(ctx.db, user_id=user_id, limit=1)
+    ):
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.INBOX_MISSING)
+        return True
+    name = escape(target.username)
+    if parts[1] == "templates" and len(parts) == 3:
+        rows = [
+            [inline_button(label, callback_data=f"ib:preview:{user_id}:{i}")]
+            for i, (label, _) in enumerate(labels.TEMPLATES)
+        ]
+        await send_message(
+            ctx.bot_token, ctx.chat_id, f"{labels.BTN_TEMPLATES} · <b>{name}</b>", reply_markup=inline_keyboard(rows)
+        )
+        return True
+    if len(parts) < 4 or parts[3] not in {str(i) for i in range(len(labels.TEMPLATES))}:
+        return True
+    reply = labels.TEMPLATES[int(parts[3])][1]
+    if parts[1] == "preview" and len(parts) == 4:
+        key = f"ib:send:{user_id}:{parts[3]}:{token_hex(6)}"
+        rows = [
+            [confirm_button(ctx, labels.BTN_SEND, key)],
+            [inline_button(i18n.BTN_BACK, callback_data=f"ib:templates:{user_id}")],
+        ]
+        await send_message(
+            ctx.bot_token,
+            ctx.chat_id,
+            f"{labels.PREVIEW.format(name=name)}\n\n{escape(reply)}",
+            reply_markup=inline_keyboard(rows),
+        )
+    elif parts[1] == "send" and len(parts) == 5 and await take_confirmation(ctx, data):
+        await _reply_to_subscriber(ctx, target, reply)
+    return True
 
 
 async def handle_admin_chat(ctx: BotContext) -> None:
@@ -137,9 +216,7 @@ async def handle_admin_chat(ctx: BotContext) -> None:
             ctx.bot_token,
             ctx.chat_id,
             message_id,
-            reply_markup=inline_keyboard(
-                [[inline_button(i18n.BTN_CHAT_STOP, callback_data="nav:chat_stop")]]
-            ),
+            reply_markup=inline_keyboard([[inline_button(i18n.BTN_CHAT_STOP, callback_data="nav:chat_stop")]]),
         )
 
 
@@ -147,9 +224,7 @@ async def handle_chat_stop(ctx: BotContext) -> None:
     """Выход из режима переписки."""
     if ctx.user is not None:
         chat_service.leave_chat_mode(ctx.db, ctx.user)
-    await send_message(
-        ctx.bot_token, ctx.chat_id, i18n.CHAT_STOPPED, reply_markup=build_reply_keyboard(ctx)
-    )
+    await send_message(ctx.bot_token, ctx.chat_id, i18n.CHAT_STOPPED, reply_markup=build_reply_keyboard(ctx))
 
 
 async def handle_admin_card_reply(ctx: BotContext, message: dict) -> bool:
@@ -162,9 +237,7 @@ async def handle_admin_card_reply(ctx: BotContext, message: dict) -> bool:
     reply_id = reply.get("message_id")
     if not isinstance(reply_id, int):
         return False
-    card = chat_service.find_card(
-        ctx.db, admin_chat_id=str(ctx.chat_id), message_id=reply_id
-    )
+    card = chat_service.find_card(ctx.db, admin_chat_id=str(ctx.chat_id), message_id=reply_id)
     if card is None:
         return False
     target = ctx.db.get(User, card.user_id)
@@ -178,8 +251,15 @@ async def handle_admin_card_reply(ctx: BotContext, message: dict) -> bool:
     if len(text) > limit:
         await send_message(ctx.bot_token, ctx.chat_id, i18n.CHAT_TOO_LONG)
         return True
-    _, delivered, warning = chat_service.send_admin_reply(
-        ctx.db, user=target, admin=ctx.user, text=text
+    await _reply_to_subscriber(ctx, target, text)
+    return True
+
+
+async def _reply_to_subscriber(ctx: BotContext, target: User, text: str) -> None:
+    if not await _inbox_allowed(ctx):
+        return
+    _, delivered, warning = await run_in_threadpool(
+        chat_service.send_admin_reply, ctx.db, user=target, admin=ctx.user, text=text
     )
     confirm = (
         f"Отправлено абоненту {escape(target.username)}."
@@ -187,7 +267,6 @@ async def handle_admin_card_reply(ctx: BotContext, message: dict) -> bool:
         else f"Сохранено, но не доставлено: {escape(warning or '')}"
     )
     await send_message(ctx.bot_token, ctx.chat_id, confirm)
-    return True
 
 
 async def handle_chat_text(ctx: BotContext, message: dict) -> bool:
@@ -200,6 +279,10 @@ async def handle_chat_text(ctx: BotContext, message: dict) -> bool:
         return False
     if not chat_service.in_chat_mode(ctx.user):
         return False
+    if not chat_available():
+        chat_service.leave_chat_mode(ctx.db, ctx.user)
+        await send_message(ctx.bot_token, ctx.chat_id, i18n.CHAT_DISABLED)
+        return True
     text = (message.get("text") or "").strip()
     if not text:
         # Фото, файлы, стикеры и прочие вложения в переписке не принимаем:
@@ -220,8 +303,6 @@ async def handle_chat_text(ctx: BotContext, message: dict) -> bool:
         # Повторная доставка того же апдейта: молчим, чтобы не дублировать ответ.
         return True
     first_in_thread = chat_service.unread_for_user(ctx.db, user_id=ctx.user.id) == 1
-    await notify_admins_new_message(
-        ctx.db, user=ctx.user, message=stored, first_in_thread=first_in_thread
-    )
+    await notify_admins_new_message(ctx.db, user=ctx.user, message=stored, first_in_thread=first_in_thread)
     await send_message(ctx.bot_token, ctx.chat_id, i18n.CHAT_SENT)
     return True

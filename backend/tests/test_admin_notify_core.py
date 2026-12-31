@@ -338,3 +338,22 @@ def test_preview_covers_every_notify_event_key():
         text = build_notify_event_preview_text(key)
         assert text, key
         assert len(text) <= admin_notify.TELEGRAM_MESSAGE_MAX
+
+
+@pytest.mark.parametrize("interactive, username, expected", [
+    ("true", "@sample_bot", True), ("false", "sample_bot", False), ("true", "invalid?t=1", False),
+])
+def test_node_event_link_requires_interactive_bot_and_valid_username(db, monkeypatch, interactive, username, expected):
+    _patch_telegram(monkeypatch)
+    db.add(_user(1, "operator"))
+    db.commit()
+    settings = {
+        "telegram_bot_interactive_enabled": interactive,
+        "telegram_bot_username": username,
+        "telegram_notify_enabled": "true",
+        "telegram_bot_token": "token",
+    }
+    monkeypatch.setattr(admin_notify, "_get_setting", lambda _db, key, default="": settings.get(key, default))
+    admin_notify.admin_notify_service.send_node_offline(db, node_id=27, node_name="test")
+    text = admin_notify.dispatch_admin_notify.call_args.kwargs["text"]
+    assert ("https://t.me/sample_bot?start=node_27" in text) is expected

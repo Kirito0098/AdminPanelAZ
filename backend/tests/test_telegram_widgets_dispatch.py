@@ -86,7 +86,7 @@ def _row(*, telegram_id: str = "42", last_state: str | None = None):
 def _request(status: str = "approved"):
     return SimpleNamespace(
         status=status,
-        created_at=datetime(2026, 11, 12, 10, 0),
+        created_at=datetime.utcnow(),
     )
 
 

@@ -267,6 +267,35 @@ def pending_requests(db: Session):
     )
 
 
+def guest_request(db: Session, telegram_id: str) -> UserAccessRequest | None:
+    return (
+        db.query(UserAccessRequest)
+        .filter_by(telegram_id=str(telegram_id), request_type=REQUEST_TYPE_NEW_USER)
+        .order_by(UserAccessRequest.id.desc())
+        .first()
+    )
+
+
+def guest_request_status(request: UserAccessRequest | None) -> str:
+    if request is None:
+        return "none"
+    created = getattr(request, "created_at", None)
+    if request.status == "pending" and created and created < datetime.utcnow() - timedelta(days=PENDING_REQUEST_TTL_DAYS):
+        return "expired"
+    return request.status
+
+
+def cancel_guest_request(db: Session, telegram_id: str, request_id: int) -> bool:
+    """Claim the same pending row as approval does, without imposing a rejection cooldown."""
+    changed = (
+        pending_requests(db)
+        .filter_by(id=request_id, telegram_id=str(telegram_id), request_type=REQUEST_TYPE_NEW_USER)
+        .update({UserAccessRequest.status: "cancelled"}, synchronize_session="fetch")
+    )
+    db.commit()
+    return changed == 1
+
+
 def pending_guest_request(db: Session, telegram_id: str) -> UserAccessRequest | None:
     return (
         pending_requests(db)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 # Protocol names live in one place; badges and module labels must not drift.
+from app.services import telegram_bot_i18n_admin as admin_text, telegram_bot_i18n_guest as guest_text
 from app.services.protocols import PROTOCOL_MODULE_LABELS as VPN_TYPE_LABELS
 
 # --- Shared helpers ---
@@ -96,7 +97,6 @@ BTN_TG_WEBHOOK_DELETE = "🗑 Удалить webhook"
 # --- Main menu (Reply Keyboard + inline nav) ---
 
 BTN_MENU_STATUS = "📊 Статус"
-BTN_MENU_OVERVIEW = "📊 Сводка"
 BTN_MENU_CONFIGS = "📁 Конфиги"
 BTN_MENU_MORE = "⋯ Ещё"
 BTN_MENU_TRAFFIC = "📈 Трафик"
@@ -130,24 +130,59 @@ BTN_RENEW_KEY = "🎟 Ввести ключ"
 REQUEST_QUEUE_TITLE = "📥 <b>Заявки на рассмотрении</b>"
 REQUEST_QUEUE_EMPTY = "Нет заявок на рассмотрении."
 REQUEST_GONE = "Заявка уже обработана или срок рассмотрения истёк."
-GUEST_PENDING = "⏳ <b>Заявка №{number} на рассмотрении</b>\nБот сообщит о решении здесь. Повторно подавать заявку не нужно."
-GUEST_NO_PENDING = "Сейчас у вас нет открытой заявки на доступ."
 MENU_KEYBOARD_PLACEHOLDER = "Управление панелью"
 MENU_KEYBOARD_PLACEHOLDER_USER = "Доступ и подключение"
 MENU_KEYBOARD_PLACEHOLDER_GUEST = "Начало работы"
 MENU_MORE_TITLE = "📋 <b>Все разделы</b>"
 
+PAY_REQUEST_CREATED = (
+    "Пришлите одно фото чека в течение 10 минут. Перед отправкой администратору "
+    "бот попросит подтверждение. Закройте на фото лишние личные данные."
+)
+RECEIPT_ONE = "Принимается одно фото. Если вы уже выбрали чек, подтвердите или отмените его отправку."
+RECEIPT_CONFIRM = "Отправить это фото администратору как чек по заявке №{number}?"
+RECEIPT_CANCELLED = "Загрузка отменена. Фото не отправлено. Заявка на продление осталась открытой."
+RECEIPT_INACTIVE = "Фото не отправлено. Для загрузки чека откройте «Продлить»."
+RECEIPT_STALE = "Это подтверждение больше не действует. Проверьте статус продления."
+RECEIPT_EXISTS = "Чек уже отправлен на проверку. Повторно отправлять его не нужно."
+BTN_RECEIPT_SEND = "Отправить чек"
+BTN_RECEIPT_CANCEL = "Отменить загрузку"
+BTN_CONNECT = "🔌 Подключить VPN"
+BTN_RENEW = "Продлить"
+BTN_DEVICES = "Устройства"
+BTN_ADD_DEVICE = "Добавить устройство"
+REJECT_PROMPT = "Почему вы отклоняете заявку №{number}? Абонент увидит выбранную причину."
+REJECT_REASONS = {
+    "details": "Недостаточно данных",
+    "payment": "Не удалось подтвердить оплату",
+    "duplicate": "Повторная заявка",
+    "other": "Без указания причины",
+}
+DECISION_RESULT = "Заявка №{number} · {result}"
+DECISION_APPROVE = "одобрена"
+DECISION_REJECT = "отклонена"
+BTN_BACK_REQUEST = "Вернуться к заявке"
+
 MENU_ACTIONS: dict[str, str] = {
+    BTN_CONNECT: "connect",
+    BTN_RENEW: "renew",
+    BTN_DEVICES: "devices",
+    BTN_ADD_DEVICE: "request_more_config",
+
+    BTN_RECEIPT_SEND: "pay_request",
     BTN_INBOX: "inbox",
     BTN_REQUESTS: "requests",
     BTN_MY_REQUEST: "my_request",
     BTN_MY_CONFIGS: "hub_configs",
     BTN_MY_ACCESS: "status",
-    BTN_SUPPORT: "admin_chat",
+    BTN_SUPPORT: "support_history",
     BTN_BIND: "link_code",
     BTN_RENEW_KEY: "redeem_unlock",
     BTN_MENU_STATUS: "status",
-    BTN_MENU_OVERVIEW: "status",
+    admin_text.BTN_SUMMARY: "summary",
+    admin_text.BTN_SUBSCRIBERS: "subscribers",
+    admin_text.BTN_ALERTS: "node_alerts",
+    guest_text.BTN_HOW: "how_to_connect",
     BTN_MENU_CONFIGS: "hub_configs",
     BTN_MENU_MORE: "more",
     BTN_MENU_TRAFFIC: "hub_traffic",
@@ -184,8 +219,8 @@ BTN_REQUEST_APPROVE = "Одобрить"
 BTN_REQUEST_CONFIGURE = "Настроить"
 BTN_REQUEST_APPROVE_MORE = "Одобрить (+1)"
 BTN_REQUEST_REJECT = "Отклонить"
-BTN_REQUEST_EXTEND_30 = "+30"
-BTN_REQUEST_EXTEND_60 = "+60"
+BTN_REQUEST_EXTEND_30 = "+30 дней"
+BTN_REQUEST_EXTEND_60 = "+60 дней"
 BTN_REQUEST_EXTEND_CUSTOM = "Свой срок"
 BTN_OPEN_REQUEST_PANEL = "Открыть заявку в панели"
 
@@ -193,15 +228,15 @@ REQUESTS_CLOSED = "Приём заявок временно закрыт"
 RECEIPT_NOT_PHOTO = "Пришлите чек фотографией (не файлом)"
 RECEIPT_ONLY_FOR_EXTEND = (
     "Фото чека принимается только для заявки на продление доступа. "
-    "Нажмите «Оплатить (чек)» и отправьте чек."
+    "Выберите «Продлить» → «Отправить чек»."
 )
-REQUEST_ALREADY_DECIDED = "Заявка уже обработана"
+REQUEST_ALREADY_DECIDED = "Заявка уже закрыта или срок её рассмотрения истёк."
 REQUEST_E1 = "Заявка не может быть принята, напишите администратору"
 REQUEST_SUBMITTED = "Заявка отправлена администратору. Ожидайте решения."
 
 # Карточка-виджет статуса заявки (Bot API 10.4). Тексты в HTML шаблона статичны,
 # здесь — заголовок и caption, который видят клиенты без поддержки виджетов.
-WIDGET_ACCESS_TITLE = "🔐 Доступ к панели"
+WIDGET_ACCESS_TITLE = "🔐 Заявка на доступ к VPN"
 WIDGET_ACCESS_PENDING = "⏳ Заявка ожидает решения администратора"
 WIDGET_ACCESS_APPROVED = "✅ Доступ выдан"
 WIDGET_ACCESS_REJECTED = "❌ Заявка отклонена"
@@ -209,27 +244,22 @@ WIDGET_ACCESS_UNKNOWN = "❔ Заявка не найдена"
 
 # Hub-виджет: главное меню, статус, трафик и заявки в одном сообщении.
 WIDGET_HUB_CAPTION = "🧭 Меню панели — нажмите кнопку в сообщении"
-REQUEST_MORE_SUBMITTED = "Заявка на ещё один конфиг отправлена администратору. Ожидайте решения."
+REQUEST_MORE_SUBMITTED = "Запрос на дополнительное устройство отправлен администратору."
 REQUEST_RECEIPT_OK = "Чек принят. Администратор проверит оплату."
 REQUEST_LINK_HINT = "Привязка: отправьте боту <code>/link &lt;код&gt;</code>. Код — в панели: «Мой профиль» → Telegram."
-CHAT_ADMIN_HINT = "Чат с абонентами — в панели, раздел «Сообщения». Здесь режим переписки не нужен."
 CHAT_ENTER = (
     "Напишите сообщение — оно уйдёт администратору. "
     "Чтобы выйти из переписки, нажмите «Завершить»."
 )
 CHAT_SENT = "Отправлено администратору."
-CHAT_STOPPED = "Режим переписки закрыт."
-CHAT_TEXT_ONLY = "В переписке только текст: фото чека отправьте через «Оплатить (чек)»."
+CHAT_STOPPED = "Диалог завершён. Если понадобится помощь, напишите снова."
+CHAT_TEXT_ONLY = "В переписке только текст: фото чека отправьте через «Продлить» → «Отправить чек»."
 CHAT_TOO_LONG = "Сообщение длиннее 4096 символов — сократите текст."
 CHAT_DISABLED = "Чат с администратором отключён в настройках панели."
 CHAT_NEED_LINK = "Сначала привяжите аккаунт: отправьте <code>/link &lt;код&gt;</code>."
-PAY_REQUEST_CREATED = (
-    "Заявка на продление создана. Отправьте фото чека одним сообщением — "
-    "администратор проверит оплату."
-)
-ADMIN_NO_RIGHTS = "Недостаточно прав."
-ADMIN_REQUEST_APPROVED = "✅ Одобрено в веб-панели: {admin}"
-ADMIN_REQUEST_REJECTED = "❌ Отклонено в веб-панели: {admin}"
+ADMIN_NO_RIGHTS = "Это действие доступно только администраторам."
+ADMIN_REQUEST_APPROVED = "✅ Одобрено · {admin}"
+ADMIN_REQUEST_REJECTED = "❌ Отклонено · {admin}"
 REQUEST_OPEN_IN_PANEL = "Параметры заявки настройте в веб-панели: <code>/users?request={request_id}</code>"
 REQUEST_NEED_PRESET = (
     "Шаблон по умолчанию не задан — одобрить в один клик нельзя. "
@@ -251,7 +281,6 @@ BOT_COMMANDS_USER: tuple[tuple[str, str], ...] = (
     ("traffic", "Мой трафик"),
     ("portal", "Открыть клиентский портал"),
     ("admin", "Написать администратору"),
-    ("link", "Привязать аккаунт"),
     ("help", "Справка по командам"),
 )
 
@@ -270,38 +299,15 @@ BOT_COMMANDS_ADMIN: tuple[tuple[str, str], ...] = (
     ("unlock", "Создать ключ продления"),
     ("portal", "Открыть клиентский портал"),
     ("settings", "Настройки панели"),
-    ("link", "Привязать аккаунт"),
     ("help", "Справка по командам"),
 )
 
 # --- /start ---
 
-START_TITLE = "👋 <b>AdminPanelAZ Bot</b>"
-START_UNLINKED = (
-    "{title}\n\n"
-    "Привяжите аккаунт панели, чтобы открыть меню:\n"
-    "<code>/link &lt;код&gt;</code>\n\n"
-    "Код — в панели: <b>Мой профиль</b>."
-)
-START_UNLINKED_WITH_REQUESTS = (
-    "{title}\n\n"
-    "Нет аккаунта — нажмите <b>Запросить доступ</b> внизу.\n\n"
-    "Уже есть аккаунт — привяжите Telegram:\n"
-    "<code>/link &lt;код&gt;</code>\n"
-    "Код — в панели: <b>Мой профиль</b>."
-)
-START_LINKED = (
-    "{title}\n\n"
-    "Привет, <b>{username}</b> · {role_display}\n\n"
-    "<i>Разделы — кнопками внизу чата.</i>"
-)
+START_LINKED = "<b>{username} · Мой VPN</b>\nДоступ · {access}"
 ROLE_LABELS = {
     "admin": "Администратор",
     "user": "Пользователь",
-}
-START_ROLE_DISPLAY = {
-    "admin": f"🔑 {ROLE_LABELS['admin']}",
-    "user": f"👤 {ROLE_LABELS['user']}",
 }
 
 # --- /help ---

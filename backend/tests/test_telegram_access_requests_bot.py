@@ -240,6 +240,9 @@ def test_reject_callback_rejects_and_relabels_the_card(db, bot, monkeypatch):
 
     assert _run_callback(db, admin, f"ar:r:{request.id}") is True
 
+    assert not rejected
+    assert _run_callback(db, admin, f"ar:details:{request.id}") is True
+    assert rejected[0]["reason"] == i18n.REJECT_REASONS["details"]
     assert rejected[0]["request_id"] == request.id
     assert bot["synced"] == [i18n.ADMIN_REQUEST_REJECTED.format(admin="root")]
 
@@ -353,7 +356,7 @@ def test_extend_button_creates_a_request_for_a_bound_user(db, bot, monkeypatch):
 
     def fake_submit(_db, **kwargs):
         submitted.append(kwargs)
-        return object()
+        return UserAccessRequest(id=5, **kwargs)
 
     monkeypatch.setattr(ar, "submit_access_request", fake_submit)
 
@@ -393,19 +396,39 @@ def test_photo_attaches_the_receipt_and_sends_the_card_to_admins(db, bot, monkey
     card = AsyncMock()
     monkeypatch.setattr(ar, "send_receipt_card_to_admins", card)
 
-    handled = asyncio.run(
-        ar.handle_request_photo(
-            _ctx(db, user, telegram_user_id="77001"),
-            _photo_message(901, ("small", "large")),
-        )
-    )
+    from app.services.telegram_bot import _dispatch_callback
+    from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
 
-    assert handled is True
+    ctx = _ctx(db, user, telegram_user_id="77001")
+
+    def upload(number):
+        asyncio.run(ar.handle_request_photo(ctx, _photo_message(number, ("small", "large"))))
+        return bot["sent"][-1][1].get("reply_markup", {}).get("inline_keyboard", [])
+
+    def click(button):
+        asyncio.run(_dispatch_callback(ctx, button["callback_data"], message_id=910))
+
+    assert not upload(898)
+    card.assert_not_awaited()
+    asyncio.run(ar.handle_pay_request(ctx))
+    first = upload(899)
+    click(first[1][0])
+    asyncio.run(ar.handle_pay_request(ctx))
+    second = upload(900)
+    reset_user_flows(ctx.telegram_user_id)
+    click(second[0][0])
+    asyncio.run(ar.handle_pay_request(ctx))
+    last = upload(901)
+    assert bot["sent"][-1][1]["reply_to_message_id"] == 901
+    click(first[0][0])
+    assert request.receipt_file_id is None
+    card.assert_not_awaited()
+    click(last[0][0])
+    click(last[0][0])
     db.refresh(request)
     assert request.receipt_file_id == "large"
     assert card.await_count == 1
     assert card.await_args.args[1].id == request.id
-    assert [text for text, _kwargs in bot["sent"]] == [i18n.REQUEST_RECEIPT_OK]
     receipt_in_chat = db.query(UserMessage).filter(UserMessage.attachment_file_id == "large").one()
     assert receipt_in_chat.user_id == user.id
 

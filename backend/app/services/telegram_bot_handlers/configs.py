@@ -37,6 +37,7 @@ from app.services.telegram_profile_ui import (
     format_config_protocol_badge_for_filter,
 )
 from app.services import telegram_bot_i18n as i18n
+from app.services.vpn_install_instructions import InstallPlatform
 from app.services.vpn_profile_visibility import (
     EMPTY_CATALOG_MESSAGE,
     EMPTY_CATALOG_MESSAGE_USER,
@@ -782,6 +783,7 @@ async def handle_config_file_send(
     file_index: int,
     *,
     filter_key: str = "all",
+    install_platform: InstallPlatform | None = None,
     message_id: int | None = None,
 ) -> None:
     if ctx.user is None:
@@ -832,6 +834,7 @@ async def handle_config_file_send(
                 chat_id_override=chat_id,
                 run_async=False,
                 files=enriched,
+                install_platform=install_platform,
             )
 
     try:

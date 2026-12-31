@@ -258,13 +258,13 @@ def _reply_actions(**kwargs):
 
 
 def test_reply_actions_follow_role_and_modules(monkeypatch):
-    _features(monkeypatch, enabled={"user_provisioning", "user_messaging", "nodes", "unlock_codes"})
-    assert _reply_actions(is_admin=True) == {"requests", "inbox", "hub_configs", "hub_nodes", "home", "settings"}
-    assert _reply_actions() == {"hub_configs", "status", "hub_traffic", "admin_chat", "home", "redeem_unlock"}
+    _features(monkeypatch, enabled={"user_provisioning", "user_messaging", "nodes", "unlock_codes", "qr_downloads"})
+    assert _reply_actions(is_admin=True) == {"requests", "inbox", "subscribers", "summary", "hub_configs", "hub_nodes", "home", "settings"}
+    assert _reply_actions() == {"connect", "hub_configs", "status", "hub_traffic", "support_history", "home", "renew"}
     assert "chat_stop" in _reply_actions(in_chat=True)
     _features(monkeypatch, enabled=set())
-    assert _reply_actions(is_admin=True) == {"hub_configs", "home", "settings"}
-    assert _reply_actions() == {"hub_configs", "status", "hub_traffic", "help", "home"}
+    assert _reply_actions(is_admin=True) == {"summary", "hub_configs", "home", "settings"}
+    assert _reply_actions() == {"renew", "hub_configs", "status", "hub_traffic", "help", "home"}
 
 
 def test_panel_status_shows_user_summary(db, sent):
@@ -285,8 +285,8 @@ def test_user_more_menu_holds_rare_actions(db, monkeypatch):
 
     labels = _inline_labels(menu.build_more_inline_menu(_context(db, UserRole.user)))
 
-    assert i18n.BTN_REDEEM_UNLOCK in labels
-    assert i18n.BTN_REQUEST_MORE_CONFIG in labels
+    assert i18n.BTN_RENEW in labels
+    assert i18n.BTN_DEVICES in labels
     assert i18n.BTN_MENU_HELP in labels
 
 

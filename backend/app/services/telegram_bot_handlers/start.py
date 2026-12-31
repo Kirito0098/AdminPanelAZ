@@ -5,16 +5,9 @@ from html import escape
 from app.services import telegram_bot_i18n as i18n
 from app.services.telegram_api import send_message
 from app.services.telegram_bot_commands import refresh_start_commands
-from app.services.telegram_bot_handlers.base import BotContext, inline_button
+from app.services.telegram_bot_handlers.base import BotContext, inline_button, is_admin
 from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
 from app.services.telegram_bot_handlers.menu import build_more_inline_menu, build_reply_keyboard
-from app.services.telegram_bot_handlers.ui import role_label
-from app.services.user_access_requests import _accept_requests, pending_guest_request
-
-
-def _start_role_display(role: str | None) -> str:
-    value = (role or "").strip().lower()
-    return i18n.START_ROLE_DISPLAY.get(value, f"🔑 {role_label(value)}")
 
 
 async def handle_start(ctx: BotContext, *, payload: str | None = None, refresh_commands: bool = False) -> None:
@@ -32,6 +25,15 @@ async def handle_start(ctx: BotContext, *, payload: str | None = None, refresh_c
 
 async def _show_start(ctx: BotContext, payload: str | None) -> None:
     reset_user_flows(ctx.telegram_user_id)
+    if payload and payload.startswith("node_"):
+        from app.services.telegram_bot_handlers.nodes import handle_node_detail
+
+        raw_id = payload.removeprefix("node_")
+        if (is_admin(ctx.user) and str(ctx.chat_id) == ctx.telegram_user_id and ctx.user.telegram_id == ctx.telegram_user_id
+                and raw_id.isascii() and raw_id.isdecimal() and len(raw_id) <= 18 and int(raw_id) > 0):
+            # handle_node_detail проверяет доступность модуля и наличие узла.
+            await handle_node_detail(ctx, int(raw_id))
+            return
     if payload == "chat":
         from app.services.telegram_bot_handlers.chat import handle_admin_chat
 
@@ -57,12 +59,9 @@ async def _show_start(ctx: BotContext, payload: str | None) -> None:
     ):
         return
     if ctx.user is None:
-        request = pending_guest_request(ctx.db, ctx.telegram_user_id)
-        if request is not None:
-            text = i18n.GUEST_PENDING.format(number=request.id)
-        else:
-            template = i18n.START_UNLINKED_WITH_REQUESTS if _accept_requests(ctx.db) else i18n.START_UNLINKED
-            text = template.format(title=i18n.START_TITLE)
+        from app.services.telegram_bot_handlers.guest import welcome_text
+
+        text = welcome_text(ctx)
         await send_message(
             ctx.bot_token,
             ctx.chat_id,
@@ -71,11 +70,14 @@ async def _show_start(ctx: BotContext, payload: str | None) -> None:
         )
         return
 
-    text = i18n.START_LINKED.format(
-        title=i18n.START_TITLE,
-        username=escape(ctx.user.username),
-        role_display=_start_role_display(ctx.user.role.value),
-    )
+    if is_admin(ctx.user):
+        from app.services.telegram_bot_handlers.operator_menu import operator_summary
+
+        text, _ = operator_summary(ctx)
+    else:
+        from app.services.user_closed_access import access_label
+
+        text = i18n.START_LINKED.format(username=escape(ctx.user.username), access=access_label(ctx.user))
     await send_message(
         ctx.bot_token,
         ctx.chat_id,

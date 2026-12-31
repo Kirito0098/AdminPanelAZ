@@ -972,6 +972,16 @@ class AdminNotifyService:
                     )
                     if text is None:
                         continue
+                    if (event_type in {"node_online", "node_offline"} and node_id and node_id > 0
+                            and get_feature_service().is_enabled("nodes")
+                            and _get_setting(notify_db, "telegram_bot_interactive_enabled", "false") == "true"):
+                        from app.services.telegram_bot_i18n_admin import BTN_NODE
+
+                        bot = _get_setting(notify_db, "telegram_bot_username", "").strip().lstrip("@")
+                        if re.fullmatch(r"[a-zA-Z0-9_]{5,32}", bot):
+                            link = f'\n<a href="https://t.me/{bot}?start=node_{node_id}">{BTN_NODE}</a>'
+                            if len(text) + len(link) <= TELEGRAM_MESSAGE_MAX:
+                                text += link
                     dispatch_admin_notify(
                         notify_db,
                         event_type=event_type,

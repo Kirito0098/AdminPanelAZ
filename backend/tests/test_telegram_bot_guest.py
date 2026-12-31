@@ -263,3 +263,76 @@ def test_public_command_consumes_the_limiter_and_still_runs(db, sent, monkeypatc
 
     start.assert_awaited_once()
     assert consumed == ["42"]
+
+
+@pytest.mark.parametrize(
+    ("owner", "kind", "status", "age", "allowed"),
+    [
+        ("42", "new_user", "pending", 0, True),
+        ("43", "new_user", "pending", 0, False),
+        ("42", "extend_access", "pending", 0, False),
+        ("42", "new_user", "approved", 0, False),
+        ("42", "new_user", "rejected", 0, False),
+        ("42", "new_user", "pending", 8, False),
+    ],
+)
+def test_guest_cancel_only_own_active_signup(db, owner, kind, status, age, allowed):
+    from datetime import datetime, timedelta
+
+    from app.models import UserAccessRequest
+    from app.services.user_access_requests import cancel_guest_request
+
+    item = UserAccessRequest(
+        telegram_id=owner, request_type=kind, status=status, created_at=datetime.utcnow() - timedelta(days=age)
+    )
+    db.add(item)
+    db.commit()
+    assert cancel_guest_request(db, "42", item.id) is allowed
+    assert item.status == ("cancelled" if allowed else status)
+    assert not cancel_guest_request(db, "42", item.id)
+
+
+def test_guest_cancellation_needs_confirmation_for_exact_request(db, sent, monkeypatch):
+    from app.models import UserAccessRequest
+    from app.services import telegram_widgets
+    from app.services.telegram_bot_handlers import guest, ui
+
+    monkeypatch.setattr(bot_module, "answer_callback_query", AsyncMock())
+    monkeypatch.setattr(guest, "send_or_edit", AsyncMock())
+    monkeypatch.setattr(guest, "send_message", AsyncMock())
+    monkeypatch.setattr(ui, "send_message", AsyncMock())
+    monkeypatch.setattr(telegram_widgets, "refresh_access_request_cards", AsyncMock())
+    states = {}
+    monkeypatch.setattr(ui, "put_state", lambda ns, key, value, **kw: states.update({(ns, key): value}))
+    monkeypatch.setattr(ui, "pop_state", lambda ns, key: states.pop((ns, key), None))
+    item = UserAccessRequest(telegram_id="42", request_type="new_user")
+    db.add(item)
+    db.commit()
+    _run_callback(db, f"nav:confirm_cancel:{item.id}")
+    assert item.status == "pending"
+    _run_callback(db, f"nav:cancel_request:{item.id}")
+    assert item.status == "pending"
+    _run_callback(db, f"nav:confirm_cancel:{item.id}")
+    assert item.status == "cancelled"
+    db.add(UserAccessRequest(telegram_id="42", request_type="new_user"))
+    db.commit()
+    _run_callback(db, f"nav:confirm_cancel:{item.id}")
+    assert db.query(UserAccessRequest).filter_by(status="pending").count() == 1
+
+
+@pytest.mark.parametrize("reason_code", ["details", "other", None])
+def test_guest_widgets_show_only_public_rejection_choices(db, monkeypatch, reason_code):
+    import json
+
+    from app.models import UserAccessRequest
+    from app.services.telegram_widgets import access_request, hub
+
+    reason = i18n.REJECT_REASONS.get(reason_code, "<private>")
+    item = UserAccessRequest(telegram_id="42", request_type="new_user", status="rejected", reject_reason=reason)
+    db.add(item)
+    db.commit()
+    monkeypatch.setattr(hub, "resolve_user", lambda *_: None)
+    card = json.loads(access_request._state_text(item))
+    details = asyncio.run(hub.build_state(db, telegram_id="42", view="status"))
+    for data in (card, details):
+        assert (reason in data.get("reason", "")) == (reason_code == "details")

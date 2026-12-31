@@ -19,6 +19,7 @@ from app.services import telegram_bot_i18n as i18n
 from app.services.telegram_bot_handlers.fsm_reset import reset_user_flows
 from app.services.telegram_bot_handlers.menu_matrix import (
     ADMIN_ONLY_ACTIONS,
+    OPERATOR_ACTIONS,
     action_available,
     module_key_for,
 )
@@ -27,7 +28,7 @@ from app.services.user_access_requests import _accept_requests, pending_guest_re
 _ADMIN_ACTIONS = ADMIN_ONLY_ACTIONS
 
 # Что гостю (Telegram без привязки) разрешено текстом/кнопкой: навигация, /link и заявка.
-_GUEST_ACTIONS = frozenset({"home", "help", "link_code", "request_access", "my_request"})
+_GUEST_ACTIONS = frozenset({"home", "help", "link_code", "request_access", "my_request", "how_to_connect", "cancel_request", "confirm_cancel"})
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,16 @@ def _linked_user_menu_visible(ctx: BotContext) -> bool:
 
 
 def _menu_button_label(action: str) -> str:
+    from app.services import telegram_bot_i18n_admin as admin_text
+
     return {
+        "summary": admin_text.BTN_SUMMARY,
+        "subscribers": admin_text.BTN_SUBSCRIBERS,
+        "node_alerts": admin_text.BTN_ALERTS,
+        "connect": i18n.BTN_CONNECT,
+        "renew": i18n.BTN_RENEW,
+        "devices": i18n.BTN_DEVICES,
+        "support_history": i18n.BTN_SUPPORT,
         "home": i18n.BTN_MENU_HOME,
         "requests": i18n.BTN_REQUESTS,
         "inbox": i18n.BTN_INBOX,
@@ -80,25 +90,14 @@ def _more_menu_row_actions(ctx: BotContext) -> list[list[str]]:
         return [["home", "help"]]
     rows: list[list[str]] = []
     if is_admin(ctx.user):
-        for group in (("requests", "inbox"), ("status", "traffic"), ("nodes", "portal"),
+        for group in (("requests", "inbox"), ("subscribers", "configs"), ("nodes", "node_alerts"), ("status", "traffic"), ("settings", "portal"),
                       ("cidr", "warper", "awg2"), ("unlock", "help")):
             if visible := [action for action in group if _action_visible(ctx, action)]:
                 rows.append(visible)
         return rows
-    if _action_visible(ctx, "status"):
-        rows.append(["status"])
-    if _action_visible(ctx, "redeem_unlock"):
-        rows.append(["redeem_unlock"])
-    rows.append(["request_more_config"])
-    if _action_visible(ctx, "portal"):
-        rows.append(["portal"])
-    if _action_visible(ctx, "admin_chat"):
-        rows.append(["admin_chat"])
-    # «Оплатить (чек)» — продление по чеку не зависит от приёма новых заявок;
-    # показываем его привязанному абоненту (гостю платить нечем).
-    if ctx.user is not None:
-        rows.append(["pay_request"])
-    rows.append(["help"])
+    for group in (("connect",), ("devices", "renew"), ("traffic", "portal"), ("support_history", "help")):
+        if visible := [action for action in group if _action_visible(ctx, action)]:
+            rows.append(visible)
     return rows
 
 
@@ -107,18 +106,22 @@ def build_linked_reply_keyboard(
 ) -> dict:
     """Частые действия роли. Используется также после одобрения заявки."""
     if is_admin:
+        from app.services import telegram_bot_i18n_admin as admin_text
+
         labels = [
             [i18n.BTN_REQUESTS if _feature_on("user_provisioning") else None,
              i18n.BTN_INBOX if _feature_on("user_messaging") else None],
-            [i18n.BTN_MENU_CONFIGS, i18n.BTN_MENU_NODES if _feature_on("nodes") else None],
+            [admin_text.BTN_SUBSCRIBERS if _feature_on("user_provisioning") else None, i18n.BTN_MENU_CONFIGS],
+            [i18n.BTN_MENU_NODES if _feature_on("nodes") else None, admin_text.BTN_SUMMARY],
             [i18n.BTN_MENU_HUB, i18n.BTN_MENU_SETTINGS],
         ]
     else:
         support = i18n.BTN_SUPPORT if _feature_on("user_messaging") else i18n.BTN_MENU_HELP
         labels = [
+            [i18n.BTN_CONNECT if _feature_on("qr_downloads") else None],
             [i18n.BTN_MY_CONFIGS, i18n.BTN_MY_ACCESS],
-            [i18n.BTN_MENU_TRAFFIC, i18n.BTN_CHAT_STOP if in_chat else support],
-            [i18n.BTN_MENU_HUB, i18n.BTN_RENEW_KEY if _feature_on("unlock_codes") else None],
+            [i18n.BTN_RENEW, i18n.BTN_CHAT_STOP if in_chat else support],
+            [i18n.BTN_MENU_HUB, i18n.BTN_MENU_TRAFFIC],
         ]
     rows = [[reply_button(label) for label in pair if label] for pair in labels if any(pair)]
     return reply_keyboard(
@@ -136,7 +139,9 @@ def build_reply_keyboard(ctx: BotContext) -> dict:
             rows.append([reply_button(i18n.BTN_MY_REQUEST)])
         elif _accept_requests(ctx.db):
             rows.append([reply_button(i18n.BTN_REQUEST_ACCESS)])
+        from app.services import telegram_bot_i18n_guest as guest_text
         rows.append([reply_button(i18n.BTN_BIND)])
+        rows.append([reply_button(guest_text.BTN_HOW)])
         return reply_keyboard(rows, placeholder=i18n.MENU_KEYBOARD_PLACEHOLDER_GUEST)
 
     return build_linked_reply_keyboard(
@@ -218,13 +223,22 @@ async def _dispatch_action(ctx: BotContext, action: str, *, message_id: int | No
 
         leave_chat_mode(ctx.db, ctx.user)
 
-    if action == "my_request":
-        from app.services.telegram_bot_handlers.access_requests import handle_my_request
+    from app.services.telegram_bot_handlers.subscriber import handle_subscriber_action, is_subscriber_action
+
+    if action in {"my_request", "how_to_connect", "cancel_request", "confirm_cancel"}:
         if ctx.user is None:
-            await handle_my_request(ctx)
+            from app.services.telegram_bot_handlers.guest import handle_guest_action
+            await handle_guest_action(ctx, action, message_id=message_id, argument=argument)
         else:
             from app.services.telegram_bot_handlers.start import handle_start
             await handle_start(ctx)
+    elif action in OPERATOR_ACTIONS:
+        from app.services.telegram_bot_handlers.operator_menu import handle_operator
+        await handle_operator(ctx, action, message_id=message_id, argument=argument)
+    elif action == "status" and not is_admin(ctx.user):
+        await handle_subscriber_action(ctx, "access", message_id=message_id)
+    elif is_subscriber_action(action):
+        await handle_subscriber_action(ctx, action, message_id=message_id)
     elif action == "requests":
         if argument is None and await _open_hub_view(ctx, "requests"):
             return
@@ -364,10 +378,17 @@ async def handle_menu_text(ctx: BotContext, text: str) -> bool:
 async def handle_menu_callback(ctx: BotContext, data: str, *, message_id: int | None) -> bool:
     if not data.startswith("nav:"):
         return False
-    action, separator, raw = data[len("nav:") :].partition(":")
+    from app.services.telegram_bot_handlers.subscriber import is_subscriber_action
+
+    raw_action = data[len("nav:") :]
+    if is_subscriber_action(raw_action):
+        reset_user_flows(ctx.telegram_user_id)
+        await _dispatch_action(ctx, raw_action, message_id=message_id)
+        return True
+    action, separator, raw = raw_action.partition(":")
     argument = None
     if separator:
-        if action not in {"requests", "inbox", "thread", "request_card"}:
+        if action not in {"requests", "inbox", "thread", "request_card", "cancel_request", "confirm_cancel", "subscriber", "extend30", "extend_confirm"}:
             return True
         if len(raw) > 18 or not raw.isascii() or not raw.isdecimal():
             return True
@@ -376,6 +397,6 @@ async def handle_menu_callback(ctx: BotContext, data: str, *, message_id: int | 
             return True
     if not action:
         return True
-    reset_user_flows(ctx.telegram_user_id)
+    reset_user_flows(ctx.telegram_user_id, keep="extend" if action == "extend_confirm" else None)
     await _dispatch_action(ctx, action, message_id=message_id, argument=argument)
     return True
