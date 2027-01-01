@@ -186,8 +186,8 @@
 | `/protocols/openvpn` | `OpenVpnPanelPage` (`OpenVpnPanelTab`) | `openvpn` | [antizapret-config](antizapret-config.md#openvpn-профили-логи-и-состояние-установки) | OpenVPN-панель: адреса, multihome, тюнинг (бывшая вкладка `/antizapret?tab=openvpn-panel`) |
 | `/dns` | `DnsPage` | `openvpn` | [DNS](antizapret-config.md#dns-серверы) | Наборы резолверов и ответы AAAA для выбранного узла |
 | `/nodes?tab=proxy` | `ProxyHubView` | `proxy_nodes` | [proxy-nodes](proxy-nodes.md) | Назначение прокси и адреса профилей. Переход с `/proxy` сохраняет параметры. |
-| `/protocols/warper` | `WarperPage` | `warper` | [warper](warper.md) | AZ-WARP / Cloudflare WARP, дополнительные выходы (ExitsTab, ExitRules, warper_exits.py), транспорт DNS (DnsTransport) |
-| `/protocols/awg2` | `Awg2Page` | `awg2` | [awg2](awg2.md) | AZ-AWG2: health, клиенты, обфускация, мониторинг `amneziawg2` |
+| `/protocols/warper` | `WarperPage` | `warper` | [warper](warper.md) | AZ-WARP / Cloudflare WARP, дополнительные выходы (ExitsTab, ExitRules, warper_exits.py), транспорт DNS (DnsTransport), сбой warper-resolve (service_failure.py) |
+| `/protocols/awg2` | `Awg2Page` | `awg2` | [awg2](awg2.md) | AZ-AWG2: health, клиенты, обфускация, мониторинг `amneziawg2`, сбой awg-expire (service_failure.py) |
 | `/antizapret`, `/warper`, `/awg2` | редиректы → `/protocols/*` (у `/antizapret` `?tab=openvpn-panel` → `/protocols/openvpn`) | — | — | Старые URL |
 | `/telegram` | `TelegramPage` (вкладки **Бот и вход · Mini App · Команды и связь · Уведомления**) | `telegram` | [Telegram](Telegram.md) | Настройки бота, Mini App и Telegram-уведомлений |
 | `/subscription` | `SubscriptionPage` либо редирект → `/users?tab=portal` при `user_provisioning` | `client_portal` / `unlock_codes` | [podpiska](podpiska.md) | Клиентский портал, портал пользователей, unlock-ключи (admin) |

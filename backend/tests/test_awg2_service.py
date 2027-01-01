@@ -131,3 +131,21 @@ def test_add_client_never_deletes_client_it_did_not_create(tmp_path: Path, on_di
     ):
         awg2.Awg2Service().add_client("ivan")
     assert not any("del" in call for call in calls)
+
+
+def test_status_reports_missing_expired_profile_only_for_failed_cleanup(tmp_path, monkeypatch):
+    monkeypatch.setattr(awg2, "is_awg2_installed", lambda: True)
+    monkeypatch.setattr(awg2, "_read_services_env", dict)
+    monkeypatch.setattr(awg2, "AWG2_CLIENT_DIR", tmp_path)
+    monkeypatch.setattr(awg2, "AWG2_EXPIRY_TSV", tmp_path / "expiry.tsv")
+    awg2.AWG2_EXPIRY_TSV.write_text("later\tvpn\t9999999999\nold\tantizapret\t1\n")
+    service = awg2.Awg2Service()
+    monkeypatch.setattr(service, "list_clients", lambda tunnel: [])
+    with patch("app.services.service_failure.subprocess.run") as run:
+        run.return_value.returncode = 0
+        run.return_value.stdout = "ActiveState=failed\nResult=exit-code\nExecMainStatus=1\nExecMainExitTimestamp=@123"
+        assert service.get_status()["expiry_failure"] == {
+            "result": "exit-code", "exit_code": 1, "failed_at": 123, "missing_profile": "old", "tunnel": "antizapret",
+        }
+        run.return_value.stdout = "ActiveState=inactive\nResult=success"
+        assert service.get_status()["expiry_failure"] is None

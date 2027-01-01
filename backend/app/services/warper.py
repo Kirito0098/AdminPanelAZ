@@ -24,6 +24,7 @@ from fastapi import HTTPException, status
 from app.config import get_settings
 from app.services.antizapret_settings import read_antizapret_settings
 from app.services.chart_timezone import naive_utc_to_local
+from app.services.service_failure import service_failure
 from app.services.warper_exits import exits_action as _exits_action
 
 WARPER_BIN = Path("/usr/local/bin/warper")
@@ -754,6 +755,8 @@ class WarperService:
         payload = _result_or_raise(api.get_status(), default={})
         if isinstance(payload, dict) and isinstance(payload.get("slave"), dict):
             payload["slave"] = {k: v for k, v in payload["slave"].items() if k != "password"}
+        if isinstance(payload, dict):
+            payload = {**payload, "resolve_failure": service_failure("warper-resolve.service")}
         return payload
 
     def doctor(self) -> list[dict[str, Any]]:

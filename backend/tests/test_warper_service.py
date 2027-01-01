@@ -293,3 +293,13 @@ def test_bulk_append_preserves_other_writers_and_rejects_concurrent_changes(monk
     service.exits_action("append_exit_domains_text", {"exit_id": "west", "text": "existing.example\nnew.example"})
     api.save_exit_domains_text.assert_called_once_with(exit_id="west", text="# keep\nexisting.example\nnew.example\n")
     api.add_exit_domain.assert_not_called()
+
+
+def test_resolve_failure_is_independent_of_warp_activity(monkeypatch):
+    service = warper_service.WarperService()
+    monkeypatch.setattr(service, "_api_client", lambda: SimpleNamespace(get_status=lambda: {"active": True}))
+    run = MagicMock(return_value=SimpleNamespace(returncode=0, stdout="ActiveState=failed\nResult=timeout"))
+    monkeypatch.setattr("app.services.service_failure.subprocess.run", run)
+    assert service.get_status() == {"active": True, "resolve_failure": {"result": "timeout"}}
+    run.side_effect = FileNotFoundError()
+    assert service.get_status() == {"active": True, "resolve_failure": None}

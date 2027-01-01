@@ -2418,7 +2418,14 @@ export type Awg2InstallStreamEvent =
       detail?: string
     }
 
+export interface ServiceFailure {
+  result: string
+  failed_at?: number
+  exit_code?: number
+}
+
 export interface Awg2StatusResponse {
+  expiry_failure?: (ServiceFailure & { missing_profile?: string; tunnel?: 'antizapret' | 'vpn' }) | null
   installed: boolean
   services_env?: {
     AZ_IFACE?: string | null
@@ -2493,7 +2500,7 @@ export interface Awg2RoutesRefreshResponse {
 }
 
 export interface WarperStatusResponse {
-  status: Record<string, unknown>
+  status: Record<string, unknown> & { resolve_failure?: ServiceFailure | null }
   node_id?: number | null
   node_name?: string | null
 }

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { Activity, Globe, Library, Network, Route, Settings2 } from 'lucide-react'
 import { getWarperDomains, getWarperHealth, getWarperStatus, getWarperTraffic } from '@/api/client'
+import ServiceFailureAlert from '@/components/shared/ServiceFailureAlert'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import CatalogTab from '@/components/warper/CatalogTab'
 import DomainsTab from '@/components/warper/DomainsTab'
@@ -129,6 +130,7 @@ function WarperNode() {
   if (!isAdmin) return <Navigate to="/" replace />
 
   const nodeLabel = formatNodeLabel(health, activeNode)
+  const failure = status?.status?.resolve_failure
   const warperReady = Boolean(health?.installed)
 
   return (
@@ -148,6 +150,18 @@ function WarperNode() {
       />
 
       <WarperAlerts health={health} activeNode={activeNode} loadError={loadError} onToggled={() => void load()} />
+
+      {warperReady && failure && (
+        <ServiceFailureAlert
+          title="Последняя попытка получить IP-адреса доменов завершилась ошибкой"
+          unit="warper-resolve.service"
+          failure={failure}
+        >
+          {domainCount === 0
+            ? 'Список пользовательских доменов пуст. Если вы хотите направлять сайты через WARP, добавьте их на вкладке «Домены».'
+            : 'Проверьте список доменов и доступность DNS на узле. Подробности есть в журнале службы.'}
+        </ServiceFailureAlert>
+      )}
 
       {partialLoadError && (
         <SettingsAlert variant="warning" title="Не удалось загрузить часть данных AZ-WARP">

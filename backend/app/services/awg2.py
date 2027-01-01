@@ -33,6 +33,7 @@ from app.config import get_settings
 from app.services.client_names import CLIENT_NAME_RE
 from app.services.ip_geo import is_local_geoip_loaded, parse_client_endpoint
 from app.services.path_stash import stashed
+from app.services.service_failure import service_failure
 from app.services.shared_helpers import read_kv_file as _read_kv_file
 
 logger = logging.getLogger(__name__)
@@ -146,6 +147,32 @@ def require_awg2_installed(adapter: Any) -> None:
                 "install_command": health.get("install_command") or AWG2_INSTALL_CMD,
             },
         )
+
+
+def _expiry_failure() -> dict | None:
+    failure = service_failure("awg-expire.service")
+    if not failure:
+        return None
+    now = time.time()
+    try:
+        with AWG2_EXPIRY_TSV.open(encoding="utf-8", errors="replace") as rows:
+            for row in rows:
+                parts = row.strip().split("\t")
+                if len(parts) != 3:
+                    continue
+                name, tunnel, stamp = parts
+                if tunnel not in AWG2_TUNNELS or not CLIENT_NAME_RE.fullmatch(name):
+                    continue
+                if not stamp.isdecimal() or len(stamp) > 12 or int(stamp) > now:
+                    continue
+                try:
+                    (AWG2_CLIENT_DIR / tunnel / f"{tunnel}-{name}-am.conf").stat()
+                except FileNotFoundError:
+                    failure.update(missing_profile=name, tunnel=tunnel)
+                    break
+    except OSError:
+        pass
+    return failure
 
 
 def read_expiry_map() -> dict[str, datetime]:
@@ -1228,6 +1255,7 @@ class Awg2Service:
         env = _read_services_env()
         return {
             "installed": True,
+            "expiry_failure": _expiry_failure(),
             "services_env": {
                 "AZ_IFACE": env.get("AZ_IFACE"),
                 "VPN_IFACE": env.get("VPN_IFACE"),

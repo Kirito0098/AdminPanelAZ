@@ -12,6 +12,7 @@ import ObfuscationTab from '@/components/awg2/ObfuscationTab'
 import RoutesTab from '@/components/awg2/RoutesTab'
 import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import { formatAwg2NodeLabel, type Awg2Tab } from '@/components/awg2/utils'
+import ServiceFailureAlert from '@/components/shared/ServiceFailureAlert'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useAuth } from '@/context/AuthContext'
@@ -97,6 +98,7 @@ export default function Awg2Page() {
 
   if (!isAdmin) return <Navigate to="/" replace />
 
+  const failure = status?.expiry_failure
   const nodeLabel = formatAwg2NodeLabel(health, activeNode)
   const ready = Boolean(health?.installed)
 
@@ -122,6 +124,18 @@ export default function Awg2Page() {
         <SettingsAlert variant="warning" title="Не удалось получить статус слоя">
           {statusError}
         </SettingsAlert>
+      )}
+
+      {ready && failure && (
+        <ServiceFailureAlert
+          title="Не удалось завершить очистку просроченных клиентов"
+          unit="awg-expire.service"
+          failure={failure}
+        >
+          {failure.missing_profile
+            ? `В расписании есть клиент «${failure.missing_profile}» (${failure.tunnel === 'vpn' ? 'Полный VPN' : 'AntiZapret'}), но файл профиля отсутствует. Проверьте запись в expiry.tsv на узле.`
+            : 'Проверьте журнал службы на узле. У части клиентов доступ мог сохраниться после окончания срока.'}
+        </ServiceFailureAlert>
       )}
 
       {ready ? (
