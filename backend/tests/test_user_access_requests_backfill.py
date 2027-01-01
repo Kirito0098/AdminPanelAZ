@@ -223,3 +223,23 @@ def test_request_search_ignores_case_of_russian_names(client, db, telegram, sche
 
     assert [item["telegram_id"] for item in response.json()] == ["900000001"]
     assert uar.list_cooldown_blocked(db, q=query)[1] == 1
+
+
+def test_history_preserves_unreviewed_outcomes_and_excludes_pending(client, db, admin, telegram, scheduled):
+    _request(db, "100", status="pending")
+    rejected = _request(db, "101", status="rejected")
+    rejected.reviewed_by_id = admin.id
+    rejected.reject_reason = "QA"
+    _request(db, "102", status="cancelled")
+    _request(db, "103", status="expired")
+    _request(db, "104", status="approved")
+    url = "/api/users/requests"
+    response = client.get(url, params={"status": "history"})
+    assert response.status_code == 200, response.text
+    rows = response.json()
+    assert [row["status"] for row in rows] == ["approved", "expired", "cancelled", "rejected"]
+    assert rows[2]["reviewed_by_username"] is None
+    assert rows[3]["reviewed_by_username"] == admin.username
+    assert rows[3]["reject_reason"] == "QA"
+    assert client.get(url + "/count?status=history").json() == {"count": 4}
+    assert client.get(url + "?status=history&offset=2&limit=1").json() == rows[2:3]

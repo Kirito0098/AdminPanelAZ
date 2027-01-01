@@ -23,13 +23,15 @@ const messages = {
 export default function GuestEntry({ issue, retry }: { issue: Issue; retry: () => Promise<void> }) {
   const guest = issue === 'unlinked'
   const needsBot = guest || issue === 'outside' || issue === 'expired' || issue === 'invalid'
+  const [accepting, setAccepting] = useState<boolean>()
   const [bot, setBot] = useState<string | null>()
   useEffect(() => {
     if (!needsBot) return
     let alive = true
     void getTgMiniPublicConfig()
-      .then(({ bot_configured, bot_username }) => {
+      .then(({ bot_configured, bot_username, accept_access_requests }) => {
         if (!alive) return
+        setAccepting(accept_access_requests)
         setBot(bot_configured && bot_username && /^[a-zA-Z0-9_]{5,32}$/.test(bot_username)
           ? 'https://t.me/' + bot_username : null)
       })
@@ -46,10 +48,13 @@ export default function GuestEntry({ issue, retry }: { issue: Issue; retry: () =
         <p className="tg-mini-muted">{description}</p>
         {guest && bot ? (
           <>
-            <Button onClick={() => openExternalLink(bot + '?start=guest_access')}>
-              <Send size={17} /> Получить доступ <ArrowUpRight size={16} />
-            </Button>
-            <Button variant="outline" onClick={() => openExternalLink(bot + '?start=guest_link')}>
+            {accepting === false && <p role="status" className="tg-mini-muted">Приём новых заявок закрыт.</p>}
+            {accepting && (
+              <Button onClick={() => openExternalLink(bot + '?start=guest_access')}>
+                <Send size={17} /> Запросить доступ <ArrowUpRight size={16} />
+              </Button>
+            )}
+            <Button variant={accepting ? 'outline' : 'default'} onClick={() => openExternalLink(bot + '?start=guest_link')}>
               <Link2 size={17} /> Привязать аккаунт
             </Button>
             <Button variant="outline" onClick={() => openExternalLink(bot + '?start=guest_status')}>
@@ -65,7 +70,8 @@ export default function GuestEntry({ issue, retry }: { issue: Issue; retry: () =
         {guest && (
           <details open={bot === null}>
             <summary>Как подключиться <ChevronDown size={16} /></summary>
-            <p>Если аккаунта ещё нет, запросите доступ в боте и дождитесь решения. Там же можно отменить заявку до одобрения.</p>
+            {accepting && <p>Запросите доступ в боте и дождитесь решения администратора.</p>}
+            <p>Если уже подали заявку, в боте можно проверить её статус или отменить до одобрения.</p>
             <p>Если аккаунт уже есть, получите код в панели в разделе «Мой профиль → Telegram». Отправьте боту команду <code>/link</code> и код через пробел.</p>
             <p>После привязки вернитесь сюда и повторите вход.</p>
           </details>

@@ -31,6 +31,13 @@ function defaultExtendDate(days = 30): string {
   return `${date.getFullYear()}-${mm}-${dd}`
 }
 
+const outcomes: Record<string, string> = {
+  approved: 'Одобрена',
+  rejected: 'Отклонена',
+  cancelled: 'Отменена',
+  expired: 'Срок истёк',
+}
+
 interface AccessRequestsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -61,6 +68,15 @@ export default function AccessRequestsDialog({
   const [loadError, setLoadError] = useState<string | null>(null)
   const requestSeqRef = useRef(0)
   const [receiptUrl, setReceiptUrl] = useState<string | null>(null)
+  const [status, setStatus] = useState('pending')
+  const history = status !== 'pending'
+  const changeStatus = (next: string) => {
+    if (next === status) return
+    requestSeqRef.current++
+    setRequests([])
+    setRequestsLoading(true)
+    setStatus(next)
+  }
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [hasMore, setHasMore] = useState(false)
@@ -98,7 +114,7 @@ export default function AccessRequestsDialog({
     setLoadError(null)
     try {
       const list = await listRequests({
-        status: 'pending',
+        status,
         q: query || undefined,
         limit: PAGE,
       })
@@ -118,7 +134,7 @@ export default function AccessRequestsDialog({
     } finally {
       if (seq === requestSeqRef.current) setRequestsLoading(false)
     }
-  }, [query])
+  }, [query, status])
 
   const loadMoreRequests = async () => {
     if (loadingMore) return
@@ -126,7 +142,7 @@ export default function AccessRequestsDialog({
     setLoadingMore(true)
     try {
       const list = await listRequests({
-        status: 'pending',
+        status,
         q: query || undefined,
         limit: PAGE,
         offset: requests.length,
@@ -158,6 +174,10 @@ export default function AccessRequestsDialog({
   // страницы, а при закрытом диалоге обновляется только бейдж — список не тянется.
   useEffect(() => {
     if (!open) {
+      setRequests([])
+      setStatus('pending')
+      setSearch('')
+      setQuery('')
       if (seenPendingRef.current === pendingRequestsCount) return
       seenPendingRef.current = pendingRequestsCount
       onCountChangeRef.current(pendingRequestsCount)
@@ -258,13 +278,12 @@ export default function AccessRequestsDialog({
       notifyError(err instanceof ApiError ? err.message : 'Не удалось открыть чек')
     }
   }
-  const grouped = (
-    [
+  const kinds = [
       { key: 'new_user', title: 'Новый доступ' },
       { key: 'add_config', title: 'Дополнительный конфиг' },
       { key: 'extend_access', title: 'Продление доступа' },
-    ] as const
-  )
+  ] as const
+  const grouped = history ? [{ key: 'history', title: 'История', items: requests }] : kinds
     .map((group) => ({
       ...group,
       items: requests.filter((r) => r.request_type === group.key),
@@ -303,6 +322,32 @@ export default function AccessRequestsDialog({
         bodyClassName="px-4 py-3 sm:px-6"
       >
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg bg-muted p-1" role="group" aria-label="Раздел заявок">
+              {['pending', 'history'].map((key) => (
+                <Button
+                  key={key}
+                  size="sm"
+                  variant={history === (key === 'history') ? 'default' : 'ghost'}
+                  aria-pressed={history === (key === 'history')}
+                  onClick={() => changeStatus(key)}
+                >
+                  {key === 'pending' ? 'Ожидают' : 'История'}
+                </Button>
+              ))}
+            </div>
+            {history && (
+              <select
+                className="h-9 rounded-lg border bg-background px-3 text-sm"
+                aria-label="Статус заявки"
+                value={status}
+                onChange={(event) => changeStatus(event.target.value)}
+              >
+                <option value="history">Все статусы</option>
+                {Object.entries(outcomes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              </select>
+            )}
+          </div>
           <Input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
@@ -327,7 +372,7 @@ export default function AccessRequestsDialog({
             <Spinner label="Загрузка заявок…" />
           ) : requests.length === 0 ? (
             <div className="py-8 text-center text-sm text-muted-foreground">
-              <p>{query ? `Ничего не найдено по запросу «${query}»` : 'Нет ожидающих заявок'}</p>
+              <p>{query ? `Ничего не найдено по запросу «${query}»` : history ? 'Нет завершённых заявок' : 'Нет ожидающих заявок'}</p>
               {query ? (
                 <Button
                   type="button"
@@ -353,6 +398,8 @@ export default function AccessRequestsDialog({
                   r.telegram_name ||
                   (r.telegram_username ? `@${r.telegram_username}` : r.telegram_id)
                 const metaParts = [
+                  '№' + r.id,
+                  history && kinds.find(kind => kind.key === r.request_type)?.title,
                   r.telegram_username ? `@${r.telegram_username}` : null,
                   `TG ${r.telegram_id}`,
                   formatDateTime(r.created_at),
@@ -368,9 +415,22 @@ export default function AccessRequestsDialog({
                   >
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium">{title}</p>
-                      <p className="truncate text-xs text-muted-foreground">{metaParts.join(' · ')}</p>
+                      <p className="break-words text-xs text-muted-foreground">{metaParts.join(' · ')}</p>
+                      {history && (
+                        <div className="mt-2 space-y-1 break-words text-sm">
+                          <p className="flex flex-wrap items-center gap-2">
+                            <span className={cn('rounded-md bg-muted px-2 py-1 text-xs font-medium',
+                              r.status === 'approved' && 'text-emerald-700 dark:text-emerald-400',
+                              r.status === 'rejected' && 'text-destructive',
+                            )}>{outcomes[r.status] ?? r.status}</span>
+                            {r.reviewed_by_id && <span>{r.reviewed_by_username || 'Администратор №' + r.reviewed_by_id}</span>}
+                            {r.reviewed_at && <span className="text-xs text-muted-foreground">{formatDateTime(r.reviewed_at)}</span>}
+                          </p>
+                          {r.status === 'rejected' && <p className="whitespace-pre-wrap">{r.reject_reason || 'Причина не указана'}</p>}
+                        </div>
+                      )}
                     </div>
-                    <div className="flex flex-wrap gap-1">
+                    {!history && r.status === 'pending' && <div className="flex flex-wrap gap-1">
                       {r.receipt_file_id && (
                         <Button
                           type="button"
@@ -407,7 +467,7 @@ export default function AccessRequestsDialog({
                       >
                         Отклонить
                       </Button>
-                    </div>
+                    </div>}
                   </div>
                   )
                   })}

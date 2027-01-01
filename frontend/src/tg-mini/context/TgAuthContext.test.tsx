@@ -82,15 +82,15 @@ describe('Mini App entry', () => {
   })
 })
 
-it('sends only fixed navigation intents to the configured Telegram bot', async () => {
-  const opened = vi.spyOn(window, 'open').mockReturnValue(null)
-  api.getTgMiniPublicConfig.mockResolvedValueOnce({ bot_configured: true, bot_username: 'my_demo_bot' })
+it.each([true, false, undefined])('limits guest navigation when intake is %s', async (accepting) => {
+  const opened = vi.spyOn(window, 'open').mockClear().mockReturnValue(null)
+  api.getTgMiniPublicConfig.mockResolvedValueOnce({ bot_configured: true, bot_username: 'my_demo_bot', accept_access_requests: accepting })
   const retry = vi.fn()
   const page = render(<GuestEntry issue="unlinked" retry={retry} />)
-  await waitFor(() => expect(page.container.querySelectorAll('section button')).toHaveLength(3))
+  await waitFor(() => expect(page.container.querySelectorAll('section button')).toHaveLength(accepting ? 3 : 2))
   page.container.querySelectorAll('section button').forEach(button => fireEvent.click(button))
   expect(opened.mock.calls.map(([url]) => url).sort()).toEqual([
-    'https://t.me/my_demo_bot?start=guest_access',
+    ...(accepting ? ['https://t.me/my_demo_bot?start=guest_access'] : []),
     'https://t.me/my_demo_bot?start=guest_link',
     'https://t.me/my_demo_bot?start=guest_status',
   ])

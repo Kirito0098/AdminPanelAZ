@@ -2065,6 +2065,7 @@ class PresetResponse(PresetBase):
 
 
 class AccessRequestResponse(BaseModel):
+    reviewed_by_username: str | None = None
     id: int
     request_type: str
     user_id: int | None = None

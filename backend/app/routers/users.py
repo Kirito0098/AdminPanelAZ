@@ -844,8 +844,10 @@ def list_access_requests(
     _require_provisioning()
     # Просроченные pending не должны выглядеть активными — сначала помечаем expired.
     refresh_expired_request_cards(expire_stale_pending_requests(db))
-    query = db.query(UserAccessRequest)
-    if status:
+    query = db.query(UserAccessRequest, User.username).outerjoin(User, User.id == UserAccessRequest.reviewed_by_id)
+    if status == "history":
+        query = query.filter(UserAccessRequest.status != "pending")
+    elif status:
         query = query.filter(UserAccessRequest.status == status)
     if type:
         query = query.filter(UserAccessRequest.request_type == type)
@@ -864,10 +866,13 @@ def list_access_requests(
     )
     # Старые заявки создавались без имени/@ника — дозаполняем из Telegram
     # в фоновой задаче: GET не ждёт сеть и не держит сессию запроса.
-    missing = [row.id for row in rows if not row.telegram_name and not row.telegram_username]
+    missing = [row.id for row, _ in rows if not row.telegram_name and not row.telegram_username]
     if missing:
         schedule_request_profile_backfill(missing)
-    return [AccessRequestResponse.model_validate(row) for row in rows]
+    return [
+        AccessRequestResponse.model_validate(row).model_copy(update={"reviewed_by_username": reviewer})
+        for row, reviewer in rows
+    ]
 
 
 @router.get("/requests/count")
@@ -880,7 +885,9 @@ def count_access_requests(
     """Сколько заявок с таким статусом — для бейджа и подписи кнопки."""
     refresh_expired_request_cards(expire_stale_pending_requests(db))
     query = db.query(func.count(UserAccessRequest.id))
-    if status:
+    if status == "history":
+        query = query.filter(UserAccessRequest.status != "pending")
+    elif status:
         query = query.filter(UserAccessRequest.status == status)
     return {"count": int(query.scalar() or 0)}
 

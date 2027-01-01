@@ -180,3 +180,19 @@ describe('AccessRequestsDialog: одобрение add_config', () => {
     expect(usersApi.approveRequest).toHaveBeenCalledWith(7, { count: expectedCount })
   })
 })
+
+it('keeps completed requests read-only and filters them separately from the pending count', async () => {
+  const row = { ...request(42), status: 'rejected', reviewed_by_id: 3, reviewed_by_username: 'qa_admin', reject_reason: 'qa_reason' }
+  usersApi.listRequests.mockResolvedValueOnce([request(1)]).mockResolvedValue([row])
+  render(<AccessRequestsDialog {...baseProps} open />)
+  await screen.findByText('User 1')
+  fireEvent.click(screen.getByRole('button', { pressed: false }))
+  await screen.findByText('qa_admin')
+  expect(screen.getByText('qa_reason')).toBeTruthy()
+  expect(document.querySelector('#access-request-42 button')).toBeNull()
+  expect(usersApi.listRequests).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'history' }))
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'rejected' } })
+  await screen.findByText('qa_admin')
+  expect(usersApi.listRequests).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'rejected' }))
+  expect(usersApi.getRequestsCount).toHaveBeenLastCalledWith('pending')
+})

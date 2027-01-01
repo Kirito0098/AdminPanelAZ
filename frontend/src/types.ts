@@ -963,6 +963,7 @@ export interface TgMiniAuthResponse {
 }
 
 export interface TgMiniPublicConfig {
+  accept_access_requests?: boolean
   bot_username: string | null
   bot_configured: boolean
 }
@@ -2957,6 +2958,7 @@ export interface AccessRequestResponse {
   requested_count: number
   user_note: string | null
   status: string
+  reviewed_by_username?: string | null
   reviewed_by_id: number | null
   reviewed_at: string | null
   reject_reason: string | null

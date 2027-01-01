@@ -128,3 +128,9 @@ def test_portal_not_ready_is_explained(client, db, monkeypatch):
     response = client.get("/api/tg-mini/me/portal-link")
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "portal_not_ready"
+    user.role = UserRole.admin
+    admin_detail = client.get("/api/tg-mini/me/portal-link").json()["detail"]
+    assert admin_detail["code"] == detail["code"]
+    assert admin_detail["message"] != detail["message"]
