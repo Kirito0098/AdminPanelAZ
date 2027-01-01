@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.models import NodeStatus, SyncStatus, UserRole, VpnType
+from app.services.kresd_dns_choice import ResolverChoice
 
 DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -374,7 +375,12 @@ class UserHistoryEntry(BaseModel):
     created_at: datetime
 
 
+class UserDeletePreviewRequest(BaseModel):
+    user_ids: list[int] = Field(min_length=1, max_length=200)
+
+
 class BulkUsersRequest(BaseModel):
+    delete_revision: str | None = Field(default=None, max_length=64)
     action: Literal["extend", "suspend", "resume", "set_traffic_limit", "delete"]
     user_ids: list[int] = Field(default_factory=list, max_length=200)
     days: int | None = Field(default=None, ge=1, le=3650)
@@ -711,7 +717,15 @@ class PasswordChangeResponse(BaseModel):
     access_token: str
 
 
-class VpnConfigCreate(BaseModel):
+class ConfigEquipment(BaseModel):
+    device: Literal["", "router", "desktop", "laptop", "phone", "tablet", "server", "tv", "nas", "other"] | None = None
+    os: Literal[
+        "", "Windows", "Linux", "macOS", "Android", "iOS", "iPadOS", "OpenWrt",
+        "RouterOS", "KeeneticOS", "FreeBSD", "Android TV", "Другая",
+    ] | None = None
+
+
+class VpnConfigCreate(ConfigEquipment):
     client_name: str = Field(min_length=1, max_length=32, pattern=r"^[a-zA-Z0-9_-]+$")
     vpn_type: VpnType
     cert_expire_days: int | None = Field(default=3650, ge=1, le=3650)
@@ -720,7 +734,7 @@ class VpnConfigCreate(BaseModel):
     owner_id: int | None = None
 
 
-class VpnConfigUpdate(BaseModel):
+class VpnConfigUpdate(ConfigEquipment):
     description: str | None = None
     cert_expire_days: int | None = Field(default=None, ge=1, le=3650)
     owner_id: int | None = None
@@ -736,6 +750,8 @@ class VpnConfigHaInfo(BaseModel):
 
 
 class VpnConfigResponse(BaseModel):
+    device: str | None = None
+    os: str | None = None
     id: int
     client_name: str
     vpn_type: VpnType
@@ -1118,7 +1134,12 @@ class AppSettingsUpdate(BaseModel):
     allow_ips: str | None = None
 
 
-class BackupEntry(BaseModel):
+class BackupLabel(BaseModel):
+    comment: str = Field(default="", max_length=120)
+    pinned: bool = False
+
+
+class BackupEntry(BackupLabel):
     file_name: str
     size_bytes: int
     created_at: str
@@ -1141,7 +1162,7 @@ class PreRestoreSnapshotEntry(BaseModel):
     components: list[str] = []
 
 
-class BackupCreateRequest(BaseModel):
+class BackupCreateRequest(BackupLabel):
     include_configs: bool = False
     include_antizapret_backup: bool = False
     include_awg2_backup: bool = False
@@ -1311,6 +1332,9 @@ class DnsServersStateOut(BaseModel):
     supported: bool
     antizapret: str
     vpn: str
+    custom_supported: bool = False
+    custom: dict[str, list[str]] = Field(default_factory=dict)
+    ipv6_disabled: bool = False
     applied_antizapret: str | None = None
     applied_vpn_dns: str | None = None
     antizapret_options: list[DnsServersOption] = []
@@ -1321,9 +1345,8 @@ class DnsServersStateOut(BaseModel):
     ha_task_id: str | None = None
 
 
-class DnsServersUpdate(BaseModel):
-    antizapret: int = Field(ge=1, le=7)
-    vpn: int = Field(ge=1, le=2)
+class DnsServersUpdate(ResolverChoice):
+    pass
 
 
 class OpenVpnProtocolState(BaseModel):
@@ -1407,6 +1430,10 @@ class GeoIpStatusResponse(BaseModel):
     asn_mmdb_path: str | None = None
     city_mmdb_exists: bool = False
     asn_mmdb_exists: bool = False
+    city_bytes: int | None = None
+    city_mtime: int | None = None
+    asn_bytes: int | None = None
+    asn_mtime: int | None = None
 
 
 class RetentionSettingsResponse(BaseModel):
@@ -1430,6 +1457,10 @@ class RetentionSettingsUpdate(BaseModel):
 
 
 class CidrDbScheduleResponse(BaseModel):
+    source: Literal["server", "github"] = "server"
+    retry: bool = False
+    notify: bool = False
+    retry_at: datetime | None = None
     enabled: bool = True
     hour: int = 2
     minute: int = 30
@@ -1441,6 +1472,9 @@ class CidrDbScheduleResponse(BaseModel):
 
 
 class CidrDbScheduleUpdate(BaseModel):
+    source: Literal["server", "github"] | None = None
+    retry: bool | None = None
+    notify: bool | None = None
     enabled: bool | None = None
     hour: int | None = Field(default=None, ge=0, le=23)
     minute: int | None = Field(default=None, ge=0, le=59)
@@ -2086,6 +2120,19 @@ class AccessRequestResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class StorageCleanupRequest(BaseModel):
+    selection: dict[str, int] = Field(min_length=1, max_length=5)
+    at: datetime
+
+
+class ThreadStatusUpdate(BaseModel):
+    status: int = Field(ge=0, le=3)
+
+
+class ThreadNoteCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=4096, pattern=r"\S")
+
+
 class UserMessageOut(BaseModel):
     """Строка ленты чата абонент ↔ администратор."""
 
@@ -2098,6 +2145,9 @@ class UserMessageOut(BaseModel):
     created_at: datetime
     read_by_admin_at: datetime | None = None
     read_by_user_at: datetime | None = None
+    reply_text: str | None = None
+    attachment_name: str | None = None
+    attachment_mime: str | None = None
     attachment_url: str | None = None
 
 
@@ -2109,11 +2159,13 @@ class MessageThreadOut(BaseModel):
     last_text: str
     last_at: datetime
     last_direction: str
+    status: int = 0
     last_message_id: int
     unread_count: int
 
 
 class SendMessageRequest(BaseModel):
+    reply_to_id: int | None = Field(default=None, ge=1)
     text: str = Field(min_length=1, max_length=4096)
 
 
@@ -2488,6 +2540,7 @@ class AntizapretSettingsResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     settings: dict[str, str]
+    restart_keys: list[str] = Field(default_factory=list)
     param_schema: list[AntizapretSettingFieldSchema] = Field(alias="schema")
     node_id: int | None = None
     node_name: str | None = None

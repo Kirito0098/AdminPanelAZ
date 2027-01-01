@@ -1,124 +1,31 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import type { LucideIcon } from 'lucide-react'
-import { Check, ExternalLink, Globe, Lock, Rocket, Shield, Sparkles, Wifi } from 'lucide-react'
-import SharedDomainPublishSection from '@/components/settings/SharedDomainPublishSection'
-import SettingsAlert from '@/components/settings/SettingsAlert'
-import {
-  SettingsCard as Card,
-  SettingsCardContent as CardContent,
-  SettingsCardDescription as CardDescription,
-  SettingsCardHeader as CardHeader,
-  SettingsCardTitle as CardTitle,
-} from '@/components/settings/SettingsCard'
-import { Badge } from '@/components/ui/badge'
+import { useState } from 'react'
+import { AlertTriangle, ArrowRight, CheckCircle2, ChevronDown, Cloud, Lock, Monitor, RefreshCw, Server, Workflow } from 'lucide-react'
+import { ApiError, runSiteDiagnostics } from '@/api/client'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { cn } from '@/lib/utils'
-import {
-  formatAzVpnHostConflictMessage,
-  getLetsEncryptPathsForDomain,
-  hasLetsEncryptHint,
-  panelDomainConflictsAzHosts,
-  parsePublishModeWarning,
-  publishAddressHint,
-  publishModeWarningTitle,
-  publishModeWarningVariant,
-  publishUvicornWarningsTitle,
-  shouldShowAddressHint,
-} from '@/components/settings/publishWizardUi'
-import type {
-  VpnNetworkDomainSslStatus,
-  VpnNetworkPortStatus,
-  VpnNetworkPublishMode,
-  VpnNetworkSettings,
-} from '@/types'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { Switch } from '@/components/ui/switch'
+import { useFeatureModules } from '@/context/FeatureModulesContext'
+import { isValidAccessPath, normalizeAccessPathInput } from '@/lib/panelBase'
+import { formatAzVpnHostConflictMessage, panelDomainConflictsAzHosts } from './publishWizardUi'
+import type { SiteDiagnosticsReport, VpnNetworkDomainSslStatus, VpnNetworkPortStatus, VpnNetworkPublishMode, VpnNetworkSettings } from '@/types'
 
-const MODE_ICONS: Record<string, LucideIcon> = {
-  http_direct: Wifi,
-  nginx_le: Shield,
-  nginx_selfsigned: Lock,
-  nginx_custom: Lock,
-  uvicorn_le: Shield,
-  uvicorn_custom: Shield,
-  uvicorn_selfsigned: Lock,
-}
-
-const PUBLISH_STACKS = [
-  {
-    id: 'nginx' as const,
-    title: 'Через Nginx',
-    hint: 'Рекомендуется для интернета',
-    keys: ['nginx_le', 'nginx_custom', 'nginx_selfsigned'],
-  },
-  {
-    id: 'uvicorn' as const,
-    title: 'Напрямую на uvicorn',
-    hint: 'Без reverse proxy',
-    keys: ['uvicorn_le', 'uvicorn_custom', 'uvicorn_selfsigned', 'http_direct'],
-  },
+const modes = [['nginx','Nginx'], ['uvicorn','Uvicorn · HTTPS'], ['http','Прямой HTTP']]
+const certificates = [['le','Letʼs Encrypt'], ['custom','Свой сертификат'], ['selfsigned','Самоподписанный']]
+const presets = [
+  ['Свой домен','Без пути · Nginx и Letʼs Encrypt'],
+  ['Существующий сайт','Отдельный путь на сайте'],
+  ['Динамический IP','DuckDNS или No-IP'],
+  ['Через Cloudflare','Настроить проксирование'],
+  ['Ручная настройка','Выбрать способ и порты'],
 ]
-
-type PublishStackId = (typeof PUBLISH_STACKS)[number]['id']
-
-function publishModeIcon(key: string): LucideIcon {
-  return MODE_ICONS[key] ?? Globe
-}
-
-function publishModeMethodLabel(mode: VpnNetworkPublishMode): string | null {
-  if (mode.method) return mode.method
-  if (mode.key.startsWith('nginx_')) return 'Nginx'
-  if (mode.key.startsWith('uvicorn_') || mode.key === 'http_direct') return 'Uvicorn'
-  return null
-}
-
-function stackForMode(modeKey: string): PublishStackId {
-  return modeKey.startsWith('nginx_') ? 'nginx' : 'uvicorn'
-}
-
-function PortStatusHint({ status }: { status: VpnNetworkPortStatus | null | undefined }) {
-  if (!status) return null
-  return (
-    <p
-      className={cn(
-        'text-xs leading-relaxed',
-        status.status === 'free' && 'text-muted-foreground',
-        status.status === 'panel' && 'text-emerald-600 dark:text-emerald-400',
-        status.status === 'nginx' && 'text-primary',
-        status.status === 'other' && 'text-amber-600 dark:text-amber-400',
-        status.status === 'unknown' && 'text-muted-foreground',
-      )}
-    >
-      {status.message}
-    </p>
-  )
-}
-
-function FormSection({
-  title,
-  description,
-  children,
-  className,
-}: {
-  title: string
-  description?: string
-  children: ReactNode
-  className?: string
-}) {
-  return (
-    <section className={cn('space-y-3', className)}>
-      <div>
-        <h4 className="text-sm font-semibold">{title}</h4>
-        {description ? (
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{description}</p>
-        ) : null}
-      </div>
-      {children}
-    </section>
-  )
-}
+const hostOk = (host: string) => host.length <= 253 && host.includes('.') &&
+  host.split('.').every(part => /^(?!-)[a-z0-9-]{1,63}(?<!-)$/i.test(part))
 
 type PublishAccessWizardProps = {
+  navigate: (tab: string) => void
+  reset: () => void
+  dirty: boolean
+  cf: boolean
   settings: VpnNetworkSettings
   publishModes: VpnNetworkPublishMode[]
   selectedMode: string
@@ -151,15 +58,11 @@ type PublishAccessWizardProps = {
   uvicornWarnings: string[]
   publishing: boolean
   onPublish: () => void
-  showUvicornHttpsPort: boolean
   showLetsEncryptEmail: boolean
   showSslPaths: boolean
-  showNginxPorts: boolean
   showAccessPathField: boolean
   showStatusOpenVpnIntegrate: boolean
   showGenericSubpathIntegrate: boolean
-  showOptionalDomain: boolean
-  selfsignedDomainHint: boolean
   onPickSslSuggestion: (cert: string, key: string) => void
   clientPortalEnabled?: boolean
   configurePortal?: boolean
@@ -170,7 +73,7 @@ type PublishAccessWizardProps = {
 }
 
 export default function PublishAccessWizard({
-  settings,
+  settings, navigate, reset, dirty, cf,
   publishModes,
   selectedMode,
   onSelectMode,
@@ -202,15 +105,11 @@ export default function PublishAccessWizard({
   uvicornWarnings,
   publishing,
   onPublish,
-  showUvicornHttpsPort,
   showLetsEncryptEmail,
   showSslPaths,
-  showNginxPorts,
   showAccessPathField,
   showStatusOpenVpnIntegrate,
   showGenericSubpathIntegrate,
-  showOptionalDomain,
-  selfsignedDomainHint,
   onPickSslSuggestion,
   clientPortalEnabled = false,
   configurePortal = false,
@@ -219,530 +118,170 @@ export default function PublishAccessWizard({
   onPortalDomainChange,
   suggestedPortalDomain = '',
 }: PublishAccessWizardProps) {
-  const [activeStack, setActiveStack] = useState<PublishStackId>(() => stackForMode(selectedMode))
-  const domainLetsEncrypt = domainSslStatus?.has_letsencrypt ?? null
-  const addressHint = publishAddressHint(selectedMode, httpsPublicPort)
-  const showAddressHint = shouldShowAddressHint(selectedMode) && addressHint.lines.length > 0
-  const modeWarningLines = parsePublishModeWarning(selectedModeInfo?.warning)
-  const showServerUvicornHints =
-    uvicornWarnings.length > 0 && (selectedMode === 'uvicorn_le' || selectedMode === 'uvicorn_custom')
-  const foundLetsEncryptPaths = getLetsEncryptPathsForDomain(settings, domain, domainSslStatus)
-  const reservedAzHosts = [
-    ...new Set([...(settings.az_vpn_hosts || []), ...(domainSslStatus?.az_vpn_hosts || [])]),
+  const { isEnabled } = useFeatureModules()
+  const [modal, show] = useState<'setup'|'check'|null>(null)
+  const [report, setReport] = useState<SiteDiagnosticsReport>()
+  const [error, setError] = useState('')
+  const [checking, setChecking] = useState(false)
+  const [advanced, expand] = useState(false)
+  const [stack, cert] = selectedMode.split('_')
+  const nginx = stack === 'nginx'
+  const tls = stack !== 'http'
+  const hasShared = showStatusOpenVpnIntegrate || showGenericSubpathIntegrate
+  const host = domain.trim()
+  const reserved = [...(settings.az_vpn_hosts || []), ...(domainSslStatus?.az_vpn_hosts || [])]
+  const ports = nginx ? [backendPort, httpsPublicPort, httpAcmePort] : [backendPort]
+  const badPorts = ports.some(value => !/^\d+$/.test(value) || +value < 1 || +value > 65535)
+    || new Set(ports.map(Number)).size !== ports.length
+  const problem = !selectedModeInfo ? 'Выберите доступный способ публикации.'
+    : tls && (selectedModeInfo.requires_domain || host) && (!hostOk(host) || (cert === 'le' && /^[.0-9]+$/.test(host)))
+      ? 'Введите домен без протокола, пути и порта.'
+    : tls && (domainSslStatus?.az_vpn_host_conflict || panelDomainConflictsAzHosts(host, reserved))
+      ? formatAzVpnHostConflictMessage(host, reserved, domainSslStatus?.az_vpn_conflict_message)
+    : nginx && pathEnabled && (!isValidAccessPath(accessPath) || !normalizeAccessPathInput(accessPath))
+      ? 'Введите путь, например /admin, или выберите «Только домен».'
+    : nginx && domainSslStatus?.shared_domain_status_openvpn && !pathEnabled ? 'Для StatusOpenVPN нужен отдельный путь.'
+    : badPorts ? 'Порты должны различаться и быть в диапазоне от 1 до 65535.'
+    : showSslPaths && (!sslKey.trim() || !sslCert.trim()) ? 'Укажите сертификат и приватный ключ.'
+    : showLetsEncryptEmail && email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? 'Проверьте почту.'
+    : clientPortalEnabled && configurePortal && (!hostOk(portalDomain.trim()) || portalDomain.trim().toLowerCase() === host.toLowerCase())
+      ? 'Для портала укажите отдельный домен.' : ''
+  const portChecks = [
+    ['backend', nginx ? 'Приложение' : tls ? 'HTTPS' : 'HTTP', backendPort],
+    ...(nginx ? [['nginx_https','HTTPS',httpsPublicPort], ['nginx_http','HTTP',httpAcmePort]] : []),
   ]
-  const azVpnHostConflict =
-    Boolean(domainSslStatus?.az_vpn_host_conflict) || panelDomainConflictsAzHosts(domain, reservedAzHosts)
-  const azVpnConflictMessage = formatAzVpnHostConflictMessage(
-    domain,
-    reservedAzHosts,
-    domainSslStatus?.az_vpn_conflict_message,
-  )
-
-  useEffect(() => {
-    setActiveStack(stackForMode(selectedMode))
-  }, [selectedMode])
-
-  const stackModes = PUBLISH_STACKS.find((stack) => stack.id === activeStack)?.keys ?? []
-  const visibleModes = stackModes
-    .map((key) => publishModes.find((mode) => mode.key === key))
-    .filter((mode): mode is VpnNetworkPublishMode => Boolean(mode))
-
-  const handleStackChange = (stackId: PublishStackId) => {
-    setActiveStack(stackId)
-    const stack = PUBLISH_STACKS.find((item) => item.id === stackId)
-    if (!stack) return
-    if (stack.keys.includes(selectedMode)) return
-    const first = stack.keys.map((key) => publishModes.find((mode) => mode.key === key)).find(Boolean)
-    if (first) onSelectMode(first.key)
+  const path = [
+    { label:'Браузер', Icon:Monitor, warn:!tls },
+    ...(nginx && cf ? [{ label:'Cloudflare', Icon:Cloud, warn:false }] : []),
+    {label:nginx ? 'Nginx' : 'Uvicorn', Icon:Server, warn:nginx && settings.nginx_installed === false},
+    {label:'Панель', Icon:Workflow, warn:!!problem},
+  ]
+  const modeExists = (key:string) => publishModes.some(m => m.key === key)
+  function preset(index:number) {
+    show(null)
+    if (index === 2 || index === 3) return navigate(index === 2 ? 'ddns' : 'cloudflare')
+    if (index === 4) return expand(true)
+    onSelectMode('nginx_le')
+    onPathEnabledChange(index === 1)
+    onIntegrateChange(index === 1)
   }
-
-  return (
-    <Card className="overflow-hidden">
-      <CardHeader className="space-y-4 pb-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 items-start gap-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <Rocket size={16} aria-hidden />
-            </span>
-            <div className="min-w-0 space-y-1">
-              <CardTitle>Настроить доступ к панели</CardTitle>
-              <CardDescription>
-                Шаг 1 — способ публикации, шаг 2 — домен и параметры, затем применение
-              </CardDescription>
-            </div>
-          </div>
-          {selectedModeInfo ? (
-            <Badge variant="outline" className="gap-1.5 font-normal">
-              <Check size={12} className="text-primary" />
-              {selectedModeInfo.title}
-            </Badge>
-          ) : null}
+  async function check() {
+    show('check')
+    setChecking(true)
+    setReport(undefined)
+    setError('')
+    try { setReport(await runSiteDiagnostics()) }
+    catch (err) { setError(err instanceof ApiError ? err.message : 'Не удалось проверить сайт') }
+    finally { setChecking(false) }
+  }
+  return <>
+    <section className="pd-flow">
+      <div><h2><Workflow/>{dirty ? 'Будущий маршрут' : 'Маршрут подключения'}</h2>
+        <button onClick={() => show('setup')}>Выбрать сценарий <ArrowRight size={15}/></button>
+      </div>
+      <div className="pd-route">{path.map(({label,Icon,warn}) => <div key={label} data-warning={warn}>
+        <Icon size={17}/>{label}{warn ? <AlertTriangle size={14}/> : <CheckCircle2 size={14}/>}
+      </div>)}</div>
+    </section>
+    <div className="pd-grid"><div className="pd-main"><section>
+      <h2><Server/>Способ публикации</h2>
+      <div className="pd-seg">{modes.map(([id,label]) => {
+        const key = id === 'http' ? 'http_direct' : id+'_'+(tls ? cert : 'le')
+        const next = modeExists(key) ? key : publishModes.find(m => m.key.startsWith(id+'_'))?.key
+        return <button key={id} disabled={!next} aria-pressed={id === stack} onClick={() => next && onSelectMode(next)}>{label}</button>
+      })}</div>
+      <div className="pd-address">
+        {showAccessPathField && <div role="group" aria-label="Адрес панели" className="pd-seg">
+          <button aria-pressed={!pathEnabled} onClick={() => onPathEnabledChange(false)}>Только домен</button>
+          <button aria-pressed={pathEnabled} onClick={() => onPathEnabledChange(true)}>Домен с путём</button>
+        </div>}
+        <div className={nginx && !pathEnabled ? '' : 'pd-fields'}>
+          {tls ? <label className="pd-field">Домен панели<input value={domain} placeholder="panel.example.com" onChange={e => onDomainChange(e.target.value)}/></label>
+            : <label className="pd-field">IP сервера<input readOnly value={settings.server_primary_ip || 'Не определён'}/></label>}
+          {nginx ? pathEnabled && <label className="pd-field">Путь к панели<input value={accessPath} onBlur={onAccessPathBlur} onChange={e => onAccessPathChange(e.target.value)} placeholder="/admin"/></label>
+            : <label className="pd-field">Порт {tls ? 'HTTPS':'HTTP'}<input inputMode="numeric" value={backendPort} onChange={e => onBackendPortChange(e.target.value)}/></label>}
         </div>
-        {previewAccessUrl ? (
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2">
-            <span className="text-xs text-muted-foreground">После применения:</span>
-            <code className="break-all font-mono text-xs text-primary">{previewAccessUrl}</code>
-          </div>
-        ) : null}
-      </CardHeader>
-
-      <CardContent className="space-y-0 pb-0">
-        <div className="space-y-6 pb-4">
-          <FormSection
-            title="1. Способ публикации"
-            description="Выберите сервер и способ выпуска сертификата."
-          >
-            <div className="flex flex-col gap-2 sm:flex-row">
-              {PUBLISH_STACKS.map((stack) => {
-                const active = activeStack === stack.id
-                return (
-                  <button
-                    key={stack.id}
-                    type="button"
-                    onClick={() => handleStackChange(stack.id)}
-                    className={cn(
-                      'flex flex-1 flex-col items-start rounded-xl border px-4 py-3 text-left transition-all',
-                      active
-                        ? 'border-primary/40 bg-primary/5 ring-1 ring-primary/20'
-                        : 'bg-card/50 hover:border-muted-foreground/30 hover:bg-muted/20',
-                    )}
-                  >
-                    <span className="text-sm font-medium">{stack.title}</span>
-                    <span className="mt-0.5 text-xs text-muted-foreground">{stack.hint}</span>
-                    {stack.id === 'nginx' ? (
-                      <Badge variant="success" className="mt-2 gap-1 text-[10px]">
-                        <Sparkles size={10} />
-                        Рекомендуется
-                      </Badge>
-                    ) : null}
-                  </button>
-                )
-              })}
-            </div>
-
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {visibleModes.map((mode) => {
-                const Icon = publishModeIcon(mode.key)
-                const methodLabel = publishModeMethodLabel(mode)
-                const selected = selectedMode === mode.key
-                const recommended = mode.key === 'nginx_le'
-                return (
-                  <button
-                    key={mode.key}
-                    type="button"
-                    onClick={() => onSelectMode(mode.key)}
-                    className={cn(
-                      'relative flex flex-col gap-2.5 rounded-xl border p-3.5 text-left transition-all',
-                      selected
-                        ? 'border-primary/40 bg-primary/5 ring-1 ring-primary/20'
-                        : 'bg-card/40 hover:border-muted-foreground/30 hover:bg-muted/20',
-                    )}
-                  >
-                    {selected ? (
-                      <span className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                        <Check size={12} strokeWidth={3} />
-                      </span>
-                    ) : null}
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        className={cn(
-                          'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-                          selected ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground',
-                        )}
-                      >
-                        <Icon size={16} />
-                      </div>
-                      <div className="min-w-0 pr-6">
-                        <p className="text-sm font-medium leading-tight">{mode.title}</p>
-                        {methodLabel ? (
-                          <p className="text-[10px] font-semibold uppercase tracking-wide text-primary/80">
-                            {methodLabel}
-                          </p>
-                        ) : null}
-                      </div>
-                    </div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">{mode.description}</p>
-                    {recommended ? (
-                      <Badge variant="success" className="w-fit text-[10px]">
-                        По умолчанию
-                      </Badge>
-                    ) : null}
-                  </button>
-                )
-              })}
-            </div>
-          </FormSection>
-
-          {(showAddressHint || modeWarningLines.length > 0 || showServerUvicornHints) && (
-            <FormSection title="Примечания к выбранному режиму">
-              <div className="space-y-3">
-                {showAddressHint ? (
-                  <SettingsAlert variant="info" title={addressHint.title}>
-                    <p className="text-sm leading-relaxed">{addressHint.lines[0]}</p>
-                  </SettingsAlert>
-                ) : null}
-                {modeWarningLines.length > 0 ? (
-                  <SettingsAlert
-                    variant={publishModeWarningVariant(selectedMode)}
-                    title={publishModeWarningTitle(selectedMode)}
-                  >
-                    <ul className="list-disc space-y-1 pl-4 text-sm leading-relaxed">
-                      {modeWarningLines.map((line) => (
-                        <li key={line}>{line}</li>
-                      ))}
-                    </ul>
-                  </SettingsAlert>
-                ) : null}
-                {showServerUvicornHints ? (
-                  <SettingsAlert
-                    variant="info"
-                    title={publishUvicornWarningsTitle(selectedMode, uvicornWarnings)}
-                  >
-                    <ul className="list-disc space-y-1 pl-4">
-                      {uvicornWarnings.map((line) => (
-                        <li key={line}>{line}</li>
-                      ))}
-                    </ul>
-                  </SettingsAlert>
-                ) : null}
-              </div>
-            </FormSection>
-          )}
-
-          <FormSection
-            title="2. Параметры"
-            description="Домен, порты и при необходимости подпуть на общем домене."
-            className="rounded-lg border border-border/70 bg-muted/15 p-4"
-          >
-            <div className="grid gap-4 sm:grid-cols-2">
-              {(selectedModeInfo?.requires_domain || showOptionalDomain) && (
-                <div className="space-y-2 sm:col-span-2">
-                  <Label htmlFor="vpn-domain">
-                    {selectedModeInfo?.requires_domain
-                      ? 'Адрес сайта (домен)'
-                      : selfsignedDomainHint
-                        ? 'Адрес сайта (домен или IP)'
-                        : 'Домен (необязательно)'}
-                  </Label>
-                  <Input
-                    id="vpn-domain"
-                    value={domain}
-                    onChange={(e) => onDomainChange(e.target.value)}
-                    placeholder={selfsignedDomainHint ? '192.168.1.10' : 'panel.example.com'}
-                    className={cn(
-                      'font-mono',
-                      azVpnHostConflict && 'border-destructive focus-visible:ring-destructive',
-                    )}
-                    aria-invalid={azVpnHostConflict || undefined}
-                  />
-                  {reservedAzHosts.length > 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      Занято AntiZapret (нельзя для панели):{' '}
-                      <code className="font-mono">{reservedAzHosts.join(', ')}</code>
-                    </p>
-                  ) : null}
-                  {!selectedModeInfo?.requires_domain ? (
-                    <p className="text-xs text-muted-foreground">
-                      {selfsignedDomainHint
-                        ? 'Попадёт в CN самоподписанного сертификата. Без домена — IP сервера.'
-                        : 'Для подсказок URL и CORS; если уже в .env — можно оставить пустым'}
-                    </p>
-                  ) : null}
-                  {azVpnHostConflict ? (
-                    <SettingsAlert variant="danger" title="Домен занят AntiZapret">
-                      <p className="text-sm leading-relaxed">{azVpnConflictMessage}</p>
-                      <p className="mt-2 text-sm leading-relaxed">
-                        Свой DNS: заведите отдельный hostname для панели; на VPN-домен можно повесить
-                        несколько A-записей (так и рекомендуется при двух серверах). DuckDNS:{' '}
-                        <a
-                          href="https://www.duckdns.org/"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline underline-offset-2"
-                        >
-                          duckdns.org
-                        </a>{' '}
-                        — создайте второе имя (например mypanel), не используйте VPN-имя для панели.
-                      </p>
-                    </SettingsAlert>
-                  ) : settings.az_vpn_conflict_hint ? (
-                    <SettingsAlert variant="info" title="Отдельный домен для панели">
-                      <p className="text-sm leading-relaxed">{settings.az_vpn_conflict_hint}</p>
-                      <ul className="mt-2 list-disc space-y-1 pl-4 text-sm leading-relaxed">
-                        <li>
-                          На один домен можно (и рекомендуется) указать несколько A-записей на разные IP —
-                          удобно для VPN при двух узлах.
-                        </li>
-                        <li>
-                          DuckDNS:{' '}
-                          <a
-                            href="https://www.duckdns.org/"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="underline underline-offset-2"
-                          >
-                            www.duckdns.org
-                          </a>{' '}
-                          — сделайте два имени (VPN и панель), до 5 бесплатно.
-                        </li>
-                      </ul>
-                    </SettingsAlert>
-                  ) : (
-                    <SettingsAlert variant="info" title="DNS: несколько A-записей и DuckDNS">
-                      <ul className="list-disc space-y-1 pl-4 text-sm leading-relaxed">
-                        <li>
-                          У своего домена на один hostname можно указать несколько A-записей (разные IP
-                          серверов) — так и рекомендуется для VPN при HA.
-                        </li>
-                        <li>
-                          Панель и AntiZapret — разные имена. DuckDNS:{' '}
-                          <a
-                            href="https://www.duckdns.org/"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="underline underline-offset-2"
-                          >
-                            www.duckdns.org
-                          </a>{' '}
-                          — создайте отдельно имя для панели.
-                        </li>
-                      </ul>
-                    </SettingsAlert>
-                  )}
-                </div>
-              )}
-
-              <div className="space-y-2">
-                <Label htmlFor="vpn-backend-port">
-                  {showUvicornHttpsPort ? 'Порт HTTPS (uvicorn)' : 'Порт приложения'}
-                </Label>
-                <Input
-                  id="vpn-backend-port"
-                  type="number"
-                  min={1}
-                  max={65535}
-                  value={backendPort}
-                  onChange={(e) => onBackendPortChange(e.target.value)}
-                />
-                <p className="text-xs text-muted-foreground">
-                  {showUvicornHttpsPort
-                    ? 'Uvicorn слушает этот порт с TLS'
-                    : 'Обычно 8000 — внутренний порт панели'}
-                </p>
-                <PortStatusHint status={portStatuses.backend} />
-              </div>
-
-              {showLetsEncryptEmail && (
-                <div className="space-y-2">
-                  <Label htmlFor="vpn-email">Email для сертификата</Label>
-                  <Input
-                    id="vpn-email"
-                    type="email"
-                    value={email}
-                    onChange={(e) => onEmailChange(e.target.value)}
-                    placeholder="admin@example.com"
-                  />
-                  <p className="text-xs text-muted-foreground">Для Let&apos;s Encrypt</p>
-                </div>
-              )}
-
-              {showNginxPorts && (
-                <>
-                  <div className="space-y-2">
-                    <Label htmlFor="vpn-https-port">Публичный порт HTTPS (Nginx)</Label>
-                    <Input
-                      id="vpn-https-port"
-                      type="number"
-                      min={1}
-                      max={65535}
-                      value={httpsPublicPort}
-                      onChange={(e) => onHttpsPublicPortChange(e.target.value)}
-                    />
-                    <PortStatusHint status={portStatuses.nginx_https} />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="vpn-http-port">Порт HTTP (ACME / редирект)</Label>
-                    <Input
-                      id="vpn-http-port"
-                      type="number"
-                      min={1}
-                      max={65535}
-                      value={httpAcmePort}
-                      onChange={(e) => onHttpAcmePortChange(e.target.value)}
-                    />
-                    <PortStatusHint status={portStatuses.nginx_http} />
-                  </div>
-                </>
-              )}
-            </div>
-
-            {showAccessPathField ? (
-              <div className="mt-4 border-t border-border/60 pt-4">
-                <SharedDomainPublishSection
-                  domain={domain}
-                  pathEnabled={pathEnabled}
-                  onPathEnabledChange={onPathEnabledChange}
-                  accessPath={accessPath}
-                  httpsPublicPort={httpsPublicPort}
-                  previewAccessUrl={previewAccessUrl}
-                  settings={settings}
-                  nginxSubpathIntegrate={nginxSubpathIntegrate}
-                  onAccessPathChange={onAccessPathChange}
-                  onAccessPathBlur={onAccessPathBlur}
-                  onIntegrateChange={onIntegrateChange}
-                  showStatusOpenVpnIntegrate={showStatusOpenVpnIntegrate}
-                  showGenericSubpathIntegrate={showGenericSubpathIntegrate}
-                />
-              </div>
-            ) : null}
-
-            {showSslPaths ? (
-              <div className="mt-4 space-y-4 border-t border-border/60 pt-4">
-                <div>
-                  <p className="text-sm font-medium">Пути к сертификатам</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    Абсолютные пути на сервере или выбор из найденных.
-                  </p>
-                </div>
-                {(settings.ssl_cert_suggestions?.length ?? 0) > 0 && (
-                  <div className="flex flex-wrap gap-2">
-                    {settings.ssl_cert_suggestions!.map((item) => (
-                      <Button
-                        key={`${item.source}-${item.cert}`}
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-auto max-w-full whitespace-normal text-left text-xs"
-                        onClick={() => onPickSslSuggestion(item.cert, item.key)}
-                      >
-                        {item.label}
-                      </Button>
-                    ))}
-                  </div>
-                )}
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="space-y-2">
-                    <Label htmlFor="vpn-ssl-cert">Сертификат (.pem / .crt)</Label>
-                    <Input
-                      id="vpn-ssl-cert"
-                      value={sslCert}
-                      onChange={(e) => onSslCertChange(e.target.value)}
-                      placeholder="/etc/letsencrypt/live/your-domain/fullchain.pem"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="vpn-ssl-key">Приватный ключ (.key)</Label>
-                    <Input
-                      id="vpn-ssl-key"
-                      value={sslKey}
-                      onChange={(e) => onSslKeyChange(e.target.value)}
-                      placeholder="/etc/letsencrypt/live/your-domain/privkey.pem"
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                </div>
-              </div>
-            ) : null}
-          </FormSection>
-
-          <div className="space-y-3">
-            {selectedMode === 'nginx_le' && hasLetsEncryptHint(settings, domain, domainLetsEncrypt) ? (
-              <SettingsAlert variant="info" title="Сертификат найден">
-                <p className="text-sm leading-relaxed">
-                  Let&apos;s Encrypt для домена уже есть — будет переиспользован.
-                </p>
-                {foundLetsEncryptPaths ? (
-                  <p className="mt-1.5 break-all font-mono text-xs text-muted-foreground">
-                    {foundLetsEncryptPaths.cert}
-                  </p>
-                ) : null}
-              </SettingsAlert>
-            ) : null}
-            {showNginxPorts && settings.nginx_installed === false ? (
-              <SettingsAlert variant="info" title="Nginx не установлен">
-                Nginx будет установлен автоматически. Убедитесь, что порты 80/443 открыты.
-              </SettingsAlert>
-            ) : null}
-            {selectedMode === 'http_direct' && previewAccessUrl ? (
-              <SettingsAlert variant="warning" title="Только HTTP">
-                Домен из настроек не используется — панель откроется по IP-адресу сервера.
-              </SettingsAlert>
-            ) : null}
-            {clientPortalEnabled ? (
-              <div className="space-y-3 rounded-lg border border-border/70 bg-muted/15 p-3">
-                <label className="flex cursor-pointer items-start gap-2.5 text-sm">
-                  <input
-                    type="checkbox"
-                    className="mt-1"
-                    checked={configurePortal}
-                    onChange={(e) => onConfigurePortalChange?.(e.target.checked)}
-                  />
-                  <span>
-                    <span className="font-medium">Также настроить клиентский портал</span>
-                    <span className="mt-0.5 block text-xs text-muted-foreground">
-                      Второй хост под текущий режим публикации (nginx vhost / SAN-сертификат). DNS A-запись
-                      создайте сами.
-                    </span>
-                  </span>
-                </label>
-                {configurePortal ? (
-                  <div className="space-y-2 pl-6">
-                    <Label htmlFor="vpn-portal-domain">Хост портала</Label>
-                    <Input
-                      id="vpn-portal-domain"
-                      value={portalDomain}
-                      onChange={(e) => onPortalDomainChange?.(e.target.value)}
-                      placeholder={suggestedPortalDomain || 'portal.example.com'}
-                      autoComplete="off"
-                    />
-                    {suggestedPortalDomain ? (
-                      <p className="text-xs text-muted-foreground">
-                        Рекомендуется:{' '}
-                        <button
-                          type="button"
-                          className="text-primary underline-offset-2 hover:underline"
-                          onClick={() => onPortalDomainChange?.(suggestedPortalDomain)}
-                        >
-                          {suggestedPortalDomain}
-                        </button>
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="sticky bottom-0 -mx-4 flex shrink-0 flex-col gap-3 border-t bg-card/95 px-4 py-4 pb-safe backdrop-blur-sm sm:-mx-5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-          <div className="min-w-0 space-y-0.5">
-            <p className="text-xs font-medium text-muted-foreground">Адрес после публикации</p>
-            {previewAccessUrl ? (
-              <a
-                href={previewAccessUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-1 break-all font-mono text-xs text-primary hover:underline"
-              >
-                {previewAccessUrl}
-                <ExternalLink size={12} className="shrink-0" />
-              </a>
-            ) : (
-              <p className="text-xs text-muted-foreground">Проверьте домен и параметры доступа</p>
-            )}
-          </div>
-          <Button
-            onClick={onPublish}
-            disabled={publishing || azVpnHostConflict || (pathEnabled && !previewAccessUrl)}
-            className="shrink-0 gap-1.5"
-            size="lg"
-          >
-            <Rocket size={18} className={publishing ? 'animate-pulse' : ''} />
-            {publishing ? 'Применение…' : 'Применить настройки'}
-          </Button>
-        </div>
-      </CardContent>
-    </Card>
-  )
+        {!problem && previewAccessUrl && <small aria-live="polite">Панель откроется по адресу <b>{previewAccessUrl}</b></small>}
+        {nginx && <>
+          {(domainSslStatus?.shared_domain_status_openvpn || domainSslStatus?.shared_domain_foreign_vhost) &&
+            <div className="pd-info"><b>{domainSslStatus.shared_domain_status_openvpn ? 'Обнаружен StatusOpenVPN' : 'Домен уже используется'}</b>
+              <small>Главная страница занята сайтом. Для панели укажите отдельный путь.</small>
+              {!pathEnabled && <button onClick={() => {onPathEnabledChange(true); onIntegrateChange(true)}}>Использовать существующий сайт</button>}
+            </div>}
+          {hasShared && <div className="pd-toggle"><div><b>{showStatusOpenVpnIntegrate ? 'Интеграция со StatusOpenVPN' : 'Встроить в конфигурацию Nginx'}</b>
+            <small>{nginxSubpathIntegrate ? 'Панель добавится к существующему сайту.' : 'Файл конфигурации потребуется подключить вручную.'}</small></div>
+            <Switch aria-label="Встроить в конфигурацию Nginx" checked={nginxSubpathIntegrate} onCheckedChange={onIntegrateChange}/></div>}
+          {settings.nginx_installed === false && <p className="pd-info">Nginx не установлен. Проверьте план перед публикацией.</p>}
+        </>}
+      </div>
+      {tls && <>
+        <h2><Lock/>Сертификат</h2>
+        <div className="pd-seg" data-choice="ssl">{certificates.map(([id,label]) =>
+          <button key={id} aria-pressed={cert===id} disabled={!modeExists(stack+'_'+id)} onClick={() => onSelectMode(stack+'_'+id)}>{label}</button>)}</div>
+        {showLetsEncryptEmail && <>
+          {domainSslStatus?.has_letsencrypt && <p className="pd-info">Найден сертификат Letʼs Encrypt для {host}.</p>}
+          <label className="pd-field">Почта для уведомлений · необязательно<input type="email" value={email} onChange={e => onEmailChange(e.target.value)}/></label>
+        </>}
+        {showSslPaths && <>
+          {!!settings.ssl_cert_suggestions?.length && <label className="pd-field">Найденные сертификаты
+            <select value={settings.ssl_cert_suggestions.find(s => s.cert===sslCert && s.key===sslKey)?.cert || ''} onChange={e => {
+              const option = settings.ssl_cert_suggestions?.find(s => s.cert === e.target.value)
+              if (option) onPickSslSuggestion(option.cert,option.key)
+            }}><option value="" disabled>Выберите сертификат</option>{settings.ssl_cert_suggestions.map(s => <option key={s.cert} value={s.cert}>{s.label}</option>)}</select>
+          </label>}
+          <label className="pd-field">Сертификат<input value={sslCert} onChange={e => onSslCertChange(e.target.value)}/></label>
+          <label className="pd-field">Приватный ключ<input value={sslKey} onChange={e => onSslKeyChange(e.target.value)}/></label>
+        </>}
+      </>}
+      {selectedModeInfo?.warning && <p className="pd-warn">{selectedModeInfo.warning}</p>}
+      {!nginx && uvicornWarnings.map(w => <p className="pd-warn" key={w}>{w}</p>)}
+      {nginx && <details open={advanced || badPorts} onToggle={e => expand(e.currentTarget.open)}>
+        <summary>Дополнительные настройки · порты</summary>
+        <div className="pd-fields ports">{portChecks.map(([id,title,value],idx) =>
+          <label className="pd-field" key={id}>{title}<input inputMode="numeric" value={value}
+            onChange={e => [onBackendPortChange,onHttpsPublicPortChange,onHttpAcmePortChange][idx](e.target.value)}/></label>)}</div>
+      </details>}
+      {clientPortalEnabled && <>
+        <div className="pd-toggle"><div><b>Настроить клиентский портал</b><small>Отдельный сайт для выдачи профилей. Если выключено, оставим портал без изменений.</small></div>
+          <Switch aria-label="Настроить клиентский портал" checked={configurePortal} onCheckedChange={onConfigurePortalChange}/></div>
+        {configurePortal && <>
+          <label className="pd-field">Домен портала<input value={portalDomain} onChange={e => onPortalDomainChange?.(e.target.value)}/></label>
+          {suggestedPortalDomain && suggestedPortalDomain !== portalDomain && <button className="pd-suggest" onClick={() => onPortalDomainChange?.(suggestedPortalDomain)}>Подставить {suggestedPortalDomain}</button>}
+          <small>{settings.portal_dns_hint || 'Создайте отдельную запись DNS для портала.'}</small>
+          {showSslPaths && <small>Проверьте, что сертификат покрывает оба домена.</small>}
+          {!nginx && <p className="pd-warn">Готовность портала подтверждается только для Nginx.</p>}
+        </>}
+      </>}
+    </section></div>
+    <aside className="pd-side">
+      <section><small>Предпросмотр адреса</small><strong>{problem || previewAccessUrl || 'Адрес не определён'}</strong>
+        <div className="pd-checks">{portChecks.map(([key,title,value]) => {
+          const info = portStatuses[key]?.port === +value ? portStatuses[key] : null
+          return <details key={key}><summary data-warning={info?.status==='other'} data-pending={!info || info.status==='unknown'}>
+            <i/>{title} · {value}<b>{info ? ({free:'Свободен',nginx:'Nginx',panel:'Панель',other:'Занят',unknown:'Неизвестно'})[info.status] : 'Нет данных'}</b><ChevronDown size={14}/></summary>
+            <p>{info?.message || 'Порт не проверен'}</p></details>
+        })}</div>
+        {isEnabled('diagnostics_tests') && <Button variant="outline" disabled={checking} onClick={() => void check()}><RefreshCw size={15}/>Проверить сайт</Button>}
+      </section>
+      <section><h2><Cloud/>Подключённые сервисы</h2>
+        <button className="pd-link" onClick={() => navigate('ddns')}>Динамический DNS<ArrowRight/></button>
+        <button className="pd-link" onClick={() => navigate('cloudflare')}>Cloudflare · {cf ? 'Включён':'Настройки'}<ArrowRight/></button>
+      </section>
+      <section><details><summary>Ручная настройка</summary><p>Запустите мастер из каталога установки панели.</p><code>sudo ./{settings.nginx_setup_hint}</code></details></section>
+    </aside></div>
+    <footer><div aria-live="polite">{problem || (dirty ? 'Есть несохранённые изменения' : 'Проверьте настройки перед публикацией')}</div>
+      {dirty && <Button variant="outline" disabled={publishing} onClick={reset}>Отменить</Button>}
+      <Button disabled={publishing || !!problem} onClick={onPublish}>Проверить изменения</Button>
+    </footer>
+    <Dialog open={!!modal} onOpenChange={v => !v && show(null)}><DialogContent className="pd-dialog">
+      <DialogTitle>{modal==='setup' ? 'Сценарий настройки' : 'Проверка сайта'}</DialogTitle>
+      <DialogDescription>{modal==='setup' ? 'Сценарий меняет только черновик.' : 'Проверка действующей конфигурации без применения черновика.'}</DialogDescription>
+      {modal==='setup' ? <div className="pd-presets">{presets.map(([label,hint],i) =>
+        <button disabled={i<2 && !modeExists('nginx_le')} key={label} onClick={() => preset(i)}><div><b>{label}</b><p>{hint}</p></div><ArrowRight size={16}/></button>)}</div>
+      : checking ? <p role="status">Идёт проверка…</p> : error ? <p role="alert">{error}</p> :
+        <div className="pd-checks">{report?.results.map((row,i) => <details key={i}><summary data-warning={row.status!=='ok'}>
+          <i/>{row.title}<b>{{ok:'В норме',warn:'Внимание',fail:'Ошибка'}[row.status]}</b><ChevronDown size={14}/></summary>
+          <p>{row.detail}</p><p>{row.hint_ru}</p></details>)}</div>}
+    </DialogContent></Dialog>
+  </>
 }

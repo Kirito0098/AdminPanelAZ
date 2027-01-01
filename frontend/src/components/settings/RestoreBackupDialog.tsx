@@ -86,6 +86,7 @@ export default function RestoreBackupDialog({ entry, knownPassword, onClose, onR
 
   return (
     <AppDialog
+      className="bk-dialog"
       open
       onOpenChange={(open) => {
         if (!open) onClose()

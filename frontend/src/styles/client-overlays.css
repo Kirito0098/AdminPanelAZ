@@ -1,0 +1,86 @@
+
+/* Client page portals are mounted outside the page by Radix. */
+[data-clients] .rx-targets{background:hsl(var(--background)/.55);border-radius:12px;padding:2px 13px;scrollbar-width:thin}
+[data-clients] .rx-targets li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;font-size:13px;overflow-wrap:anywhere}
+[data-clients] .rx-targets li+li{border-top:1px solid var(--rx-edge)}
+[data-clients] .rx-targets small{font-size:11px;color:var(--rx-dim);flex:none}
+.rx-days{display:none}
+[data-clients] .rx-days{display:flex;gap:6px;flex-wrap:wrap}
+[data-clients] .rx-days button{flex:1;min-width:44px;border-radius:8px;font-size:12px;min-height:32px;font-weight:500;line-height:1.2;background:var(--rx-hover);color:var(--rx-dim);padding:4px}
+[data-clients] .rx-days button:is(:hover,[aria-pressed=true]){color:var(--rx-accent);background:var(--rx-tint);box-shadow:inset 0 0 0 1px hsl(var(--primary)/.27)}
+[data-clients] .rx-key .grid:has(#unlock-grant-days){grid-template-columns:1fr}
+[data-clients] .rx-key .grid>button{border-radius:10px;min-height:42px}
+[data-clients] .rx-key form>div:has(>div>div>p.font-mono){background:var(--rx-tint);border-color:hsl(var(--primary)/.24)}
+[data-clients] .rx-key p.font-mono{color:var(--rx-accent);letter-spacing:.04em}
+[data-clients] :is([role=menu],[role=listbox],.rx-calendar,.rx-settings){
+ background:var(--rx-surface);border:1px solid var(--rx-edge);border-radius:15px;box-shadow:var(--rx-shadow);padding:6px;scrollbar-width:thin
+}
+[data-clients] [role=menu]{width:min(270px,calc(100vw - 24px));max-height:var(--radix-dropdown-menu-content-available-height);overflow-y:auto}
+[data-clients] :is([role=menuitem],[role=option],[role=menuitemradio]){
+ gap:11px;border-radius:9px;font-size:13px;min-height:40px;font-weight:470;cursor:pointer;line-height:1.35
+}
+[data-clients] [role=menuitem]{padding:9px 11px}
+[data-clients] [role=menuitem] svg{width:16px;height:16px;flex:none;stroke-width:1.8;opacity:.85}
+[data-clients] :is([role=menuitem],[role=option],[role=menuitemradio])[data-highlighted]{background:var(--rx-tint);color:var(--rx-accent)}
+[data-clients] [role=menuitem].text-destructive{color:#e46c6c}
+[data-clients] [role=menuitem].text-destructive[data-highlighted]{background:#e46c6c16}
+[data-clients] [role=menu] [role=separator]{margin:5px 7px;background:var(--rx-edge)}
+[data-clients] .rx-calendar{width:min(326px,calc(100vw - 20px));padding:12px}
+[data-clients] .rx-calendar>div:nth-child(2){width:100%;padding:10px 0 6px}
+[data-clients] .rx-calendar .grid-cols-7 button{border-radius:10px;height:36px;font-size:13px}
+[data-clients] .rx-calendar .grid-cols-7 button[aria-pressed=true]{background:var(--rx-accent);color:#191615;font-weight:650}
+[data-clients] .rx-calendar>div:last-child button:last-child{color:var(--rx-accent)}
+[data-clients] .rx-settings{width:min(386px,calc(100vw - 20px));padding:17px;max-height:min(78dvh,var(--radix-popover-content-available-height));overscroll-behavior:contain}
+.rx-heading{display:flex;align-items:center;gap:9px;font-size:15px;font-weight:600;letter-spacing:-.025em;margin-bottom:16px}
+.rx-heading svg,.rx-heading button{color:var(--rx-accent)}
+.rx-heading button{margin-left:auto;font-size:12px;font-weight:500}
+.rx-settings>p{font-weight:500;font-size:12px;line-height:1.5}
+.rx-settings>p:last-child{font-size:11px;font-weight:400}
+.rx-settings>.h-px{margin:14px 0}
+.rx-settings>div:has(>button.flex-1){background:hsl(var(--background)/.7)}
+.rx-settings>div>button.flex-1{height:32px;border-radius:8px}
+.rx-visibility{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px}
+.rx-visibility label{line-height:1.3;min-height:35px;font-size:12px}
+.rx-visibility [role=checkbox]{width:17px;height:17px;border-radius:5px;flex:none}
+.rx-visibility [role=checkbox][data-state=unchecked]{border-color:hsl(var(--foreground)/.23)}
+.rx-settings button[title],.rx-settings button[title] span{border-radius:50%}
+[data-clients] [aria-label="Действия с выбранными клиентами"]{
+ bottom:16px;gap:6px;padding:9px 10px 9px 14px;box-shadow:var(--rx-shadow);background:hsl(var(--popover)/.97);backdrop-filter:blur(16px);border:1px solid var(--rx-edge);border-radius:16px
+}
+[data-clients] [aria-label="Действия с выбранными клиентами"] [role=status] b{color:var(--rx-accent);font-weight:650}
+[data-clients] [data-bulk]{gap:7px;border-radius:9px;min-height:38px}
+[data-clients] [data-bulk=delete]{color:#e47272}
+[data-clients] #client-filters{background:var(--rx-hover);border:1px solid var(--rx-edge);border-radius:14px}
+@media(max-width:640px){
+ [data-clients] :is([role=menuitem],[role=option],[role=menuitemradio],[data-bulk]){min-height:44px}
+ [data-clients] .rx-days button{min-height:39px}
+ [data-clients] [aria-label="Действия с выбранными клиентами"]{display:grid;grid-template-columns:1fr auto auto;gap:2px 6px;padding:6px 9px 6px 13px}
+ [data-clients] [aria-label="Действия с выбранными клиентами"]>span{font-size:12px;margin:0}
+ [data-clients] [aria-label="Действия с выбранными клиентами"]>button:nth-child(2){grid-row:2;grid-column:1/-1;min-height:36px;height:auto}
+ .rx-visibility label{min-height:42px}
+}
+@media(prefers-reduced-motion:no-preference){
+ [data-clients] :is(.rx-days button,[role=menuitem],.rx-visibility label,[data-bulk]){transition:background .16s,color .16s,scale .16s}
+ [data-clients] :is(.rx-days button,[data-bulk]):active{scale:.97}
+ [data-clients] :is([data-relay-toast],#client-filters,.rx-targets){animation:relayIn .23s ease-out}
+}
+
+
+[data-clients] .relay-prompt select[aria-label="Единица лимита"]{flex:0 0 82px}
+[data-clients] .rx-key .grid-cols-2>button{padding-inline:6px;white-space:normal;font-size:13px}
+[data-clients] .rx-key .rx-picker>summary{cursor:pointer;font-size:13px;color:var(--rx-accent);padding:7px 0}
+[data-clients] .rx-key .rx-picker>input{margin:4px 0 8px}
+[data-clients] .rx-key .rx-picker li button{min-height:42px}
+[data-clients] .rx-key .rx-picker li button span:last-child{max-width:60%}
+[data-clients] .rx-key .rx-picker[open] summary{margin-bottom:4px}
+[data-clients] .rx-key .flex-col-reverse{position:sticky;bottom:-1px;background:var(--rx-surface);z-index:1}
+[data-clients] .rx-settings .rx-heading{position:sticky;top:-17px;padding:13px 0;z-index:1;background:var(--rx-surface);border-bottom:1px solid var(--rx-edge);margin:-12px 0 12px}
+[data-clients] .rx-settings .rx-heading button:hover{text-decoration:underline}
+@media(max-width:360px){[data-clients] .rx-key .grid-cols-2>button{font-size:12px;padding-inline:3px}}
+@media(prefers-reduced-motion:reduce){[data-clients] :is(.rx-confirm,.rx-key,.relay-prompt,.rx-settings,.rx-calendar,[role=menu],[role=listbox],[data-relay-toast],[aria-label="Действия с выбранными клиентами"]){animation:none!important;transition:none!important}}
+
+
+[data-clients] [role=menu]:has([role=menuitem]>.truncate){width:min(310px,calc(100vw - 24px))}
+[data-clients] [role=menuitem]:has(>.truncate){display:grid;grid-template-columns:20px minmax(0,1fr);gap:3px 10px}
+[data-clients] [role=menuitem]:has(>.truncate)>svg{grid-row:span 2;color:var(--rx-accent)}
+[data-clients] [role=menuitem]>.truncate{white-space:normal;margin:0;overflow-wrap:anywhere}

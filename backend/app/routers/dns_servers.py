@@ -48,7 +48,7 @@ def apply_dns_servers(
     node = get_active_node(db)
     try:
         result: dict[str, Any] = get_active_adapter(db).apply_dns_servers(
-            antizapret=payload.antizapret, vpn=payload.vpn
+            **payload.model_dump(exclude_none=True)
         )
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
@@ -74,5 +74,5 @@ def _replicate_to_replicas(db: Session, node_id: int, payload: DnsServersUpdate)
         db,
         node_id,
         "dns_servers",
-        {"antizapret": payload.antizapret, "vpn": payload.vpn},
+        payload.model_dump(exclude_none=True),
     )

@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, field_validator
@@ -118,6 +119,9 @@ class Settings(BaseSettings):
     openvpn_log_tail_lines: int = 200
     openvpn_event_max_response_bytes: int = 524288
     cidr_db_refresh_enabled: bool = True
+    cidr_db_refresh_source: Literal["server", "github"] = "server"
+    cidr_db_refresh_retry: bool = False
+    cidr_db_refresh_notify: bool = False
     cidr_db_refresh_hour: int = 2
     cidr_db_refresh_minute: int = 30
     cidr_db_refresh_interval_days: int = 1

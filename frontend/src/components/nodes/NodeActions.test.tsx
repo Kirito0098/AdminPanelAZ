@@ -74,8 +74,8 @@ describe('NodeActions: локальный узел', () => {
 
   it('показывает «Обновить» и «Перезапуск» для удалённого узла', () => {
     renderActions(false, remoteNode)
-    expect(screen.getByRole('button', { name: 'Обновить' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Перезапуск' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Обновить агент' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Перезапустить агент' })).toBeTruthy()
   })
 })
 

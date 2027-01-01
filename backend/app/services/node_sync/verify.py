@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
@@ -76,6 +77,12 @@ def _health_probe_detail(exc: Exception) -> str:
 def _safe_refresh_node_online(db: Session, node: Node | None) -> tuple[bool, str | None]:
     """Health check that never raises: a busy or slow node is a reason, not a failed verify."""
     try:
+        # Startup polling can briefly own the node gate. Retry contention only, never a failed probe.
+        for delay in (0.15, 0.35, 0.7):
+            try:
+                return _refresh_node_online(db, node), None
+            except NodeHttpBusy:
+                time.sleep(delay)
         return _refresh_node_online(db, node), None
     except Exception as exc:  # noqa: BLE001 - one node's probe must not fail the whole verify
         logger.warning("Verify: health check failed for node %s: %s", getattr(node, "name", node), exc)

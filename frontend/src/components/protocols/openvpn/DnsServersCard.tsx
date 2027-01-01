@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Globe, RefreshCw, Save, Server, ShieldCheck } from 'lucide-react'
+import { Plus, Trash2, Globe, RefreshCw, Save, Server, ShieldCheck } from 'lucide-react'
 import { ApiError, applyDnsServers, getDnsServers } from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
@@ -12,7 +12,7 @@ import { DOCS } from '@/lib/docsUrls'
 import { createLatestRequest } from '@/lib/latestRequest'
 import type { DnsServersState } from '@/types'
 
-export type DnsChoice = Pick<DnsServersState, 'antizapret' | 'vpn'>
+export type DnsChoice = Pick<DnsServersState, 'antizapret' | 'vpn' | 'custom'>
 
 type DnsServersCardProps = {
   activeNodeId: number
@@ -27,6 +27,7 @@ type DnsServersCardProps = {
 
 // Правило setup.sh и effective_vpn_dns в kresd_dns_choice.py.
 function vpnResolver(choice: DnsChoice) {
+  if (choice.vpn === 'custom') return 'custom'
   return choice.vpn === '1' && choice.antizapret !== '1' ? choice.antizapret : '2'
 }
 
@@ -34,6 +35,43 @@ const targets = [
   { key: 'antizapret', name: 'AntiZapret', resolver: 'kresd@1', icon: Globe },
   { key: 'vpn', name: 'Полный VPN', resolver: 'kresd@2', icon: ShieldCheck },
 ] as const
+
+type Scope = 'vpn' | 'antizapret'
+
+function dnsAddressErrors(values: string[], ipv6Disabled?: boolean) {
+  const seen = new Set<string>()
+  return values.map((raw) => {
+    const ip = raw.trim()
+    if (!ip) return 'Введите IP-адрес'
+    let normalized: string | undefined
+    if (ip.includes(':') && /^[a-f\d:.]+$/i.test(ip)) {
+      if (ipv6Disabled) return 'На узле отключён IPv6 для исходящих запросов DNS. Укажите IPv4'
+      try {
+        normalized = new URL('http://[' + ip + ']/').hostname
+      } catch {
+        normalized = undefined
+      }
+    } else if (
+      ip.split('.').length === 4 &&
+      ip.split('.').every((x) => /^(0|[1-9]\d{0,2})$/.test(x) && Number(x) <= 255)
+    )
+      normalized = ip
+    if (
+      !normalized ||
+      ['0.0.0.0', '255.255.255.255', '[::]'].includes(normalized) ||
+      /^\[ff/i.test(normalized) ||
+      /^2(?:2[4-9]|3\d)\./.test(ip)
+    )
+      return 'Укажите IPv4 или IPv6 без порта и протокола'
+    if (seen.has(normalized)) return 'Этот адрес уже указан'
+    seen.add(normalized)
+    return ''
+  })
+}
+
+function listFor(choice: DnsChoice, key: Scope) {
+  return choice.custom?.[key]?.length ? choice.custom[key] : ['']
+}
 
 export default function DnsServersCard({
   activeNodeId,
@@ -65,7 +103,8 @@ export default function DnsServersCard({
       const data = await getDnsServers()
       if (current()) setState(data)
     } catch (err) {
-      if (current()) setLoadError(err instanceof ApiError ? err.message : 'Не удалось прочитать выбор DNS-серверов')
+      if (current())
+        setLoadError(err instanceof ApiError ? err.message : 'Не удалось прочитать выбор DNS-серверов')
     } finally {
       if (current()) setLoading(false)
     }
@@ -79,6 +118,10 @@ export default function DnsServersCard({
   const choice = draft ?? state
   const label = (value: string) =>
     state?.antizapret_options.find((option) => option.value === value)?.label ?? `Набор ${value}`
+  function display(cfg: DnsChoice, key: Scope, value = key === 'vpn' ? vpnResolver(cfg) : cfg.antizapret) {
+    if (value !== 'custom') return label(value)
+    return listFor(cfg, key === 'vpn' && cfg.vpn === '1' ? 'antizapret' : key).join(', ')
+  }
   const currentAz = state?.applied_antizapret ?? state?.antizapret
   const currentVpn = state?.applied_vpn_dns ?? (state ? vpnResolver(state) : undefined)
   const mismatch = !!state && (currentAz !== state.antizapret || currentVpn !== vpnResolver(state))
@@ -87,6 +130,10 @@ export default function DnsServersCard({
     !!choice &&
     targets.every(({ key }) => {
       const value = choice[key]
+      if (value === 'custom')
+        return (
+          state.custom_supported && !dnsAddressErrors(listFor(choice, key), state.ipv6_disabled).some(Boolean)
+        )
       return (
         /^[1-7]$/.test(value) &&
         (key !== 'vpn' || Number(value) <= 2) &&
@@ -96,12 +143,22 @@ export default function DnsServersCard({
   const locked = disabled || aaaaSaving || loading || saving || !state?.supported
   const canApply = !locked && valid && (!!draft || mismatch)
   function change(next?: DnsChoice) {
-    const value = next && (next.antizapret !== state?.antizapret || next.vpn !== state?.vpn) ? next : undefined
+    const value =
+      next &&
+      state &&
+      targets.some(
+        ({ key }) =>
+          next[key] !== state[key] ||
+          (next[key] === 'custom' &&
+            JSON.stringify(next.custom?.[key]) !== JSON.stringify(state.custom?.[key])),
+      )
+        ? next
+        : undefined
     setDraft(value)
     onDraftChange?.(value)
   }
   function askApply() {
-    if (!canApply || !choice || !currentAz || !currentVpn) return
+    if (!canApply || !state || !choice || !currentAz || !currentVpn) return
     const vpnLabel = state?.vpn_options.find((option) => option.value === choice.vpn)?.label
     confirm({
       title: `Применить DNS на узле «${nodeName}»?`,
@@ -109,13 +166,17 @@ export default function DnsServersCard({
         <div className="dn-review">
           <strong>AntiZapret</strong>
           <p>
-            {label(currentAz)} → {label(choice.antizapret)}
+            {display(state, 'antizapret', currentAz)} → {display(choice, 'antizapret')}
           </p>
           <strong>Полный VPN</strong>
           <p>
-            {label(currentVpn)} → {label(vpnResolver(choice))}
+            {display(state, 'vpn', currentVpn)} → {display(choice, 'vpn')}
           </p>
-          <p>{vpnLabel}</p>
+          <p>
+            {choice.vpn === 'custom'
+              ? 'Запросы DNS полного VPN будут направлены на резолвер узла.'
+              : vpnLabel}
+          </p>
         </div>
       ),
       alert: {
@@ -129,7 +190,18 @@ export default function DnsServersCard({
         const current = requests.begin()
         setSaving(true)
         try {
-          const updated = await applyDnsServers(Number(choice.antizapret), Number(choice.vpn))
+          const custom = Object.fromEntries(
+            targets
+              .filter(({ key }) => choice[key] === 'custom')
+              .map(({ key }) => [key, listFor(choice, key).map((ip) => ip.trim())]),
+          )
+          const updated = Object.keys(custom).length
+            ? await applyDnsServers(
+                choice.antizapret === 'custom' ? 'custom' : Number(choice.antizapret),
+                choice.vpn === 'custom' ? 'custom' : Number(choice.vpn),
+                custom,
+              )
+            : await applyDnsServers(Number(choice.antizapret), Number(choice.vpn))
           if (current()) {
             setState(updated)
             change()
@@ -194,9 +266,21 @@ export default function DnsServersCard({
           {warning}
         </SettingsAlert>
       ))}
-      {state?.supported && !valid && (
-        <SettingsAlert variant="warning">Набор недоступен на этом узле. Выберите другой вариант.</SettingsAlert>
+      {choice && (choice.antizapret === 'custom' || choice.vpn === 'custom') && (
+        <aside className="dn-reinstall">
+          <strong>Свои DNS при переустановке</strong>
+          <small>
+            Установщик AntiZapret-VPN может заменить адреса. После переустановки проверьте настройки.
+          </small>
+        </aside>
       )}
+      {state?.supported &&
+        !valid &&
+        ((choice?.antizapret !== 'custom' && choice?.vpn !== 'custom') || !state.custom_supported) && (
+          <SettingsAlert variant="warning">
+            Набор недоступен на этом узле. Выберите другой вариант.
+          </SettingsAlert>
+        )}
       <div className="dn-grid">
         {!state?.supported || !choice ? (
           <section className="dn-issue">
@@ -211,7 +295,9 @@ export default function DnsServersCard({
               </>
             ) : (
               <p role="status">
-                {loading ? 'Загрузка наборов DNS…' : 'На установленной версии AntiZapret выбор DNS недоступен.'}
+                {loading
+                  ? 'Загрузка наборов DNS…'
+                  : 'На установленной версии AntiZapret выбор DNS недоступен.'}
               </p>
             )}
           </section>
@@ -235,7 +321,14 @@ export default function DnsServersCard({
                       value={option.value}
                       checked={choice[key] === option.value}
                       disabled={locked}
-                      onChange={() => change({ antizapret: choice.antizapret, vpn: choice.vpn, [key]: option.value })}
+                      onChange={() =>
+                        change({
+                          antizapret: choice.antizapret,
+                          vpn: choice.vpn,
+                          custom: choice.custom,
+                          [key]: option.value,
+                        })
+                      }
                     />
                     <span>
                       <strong>
@@ -249,15 +342,27 @@ export default function DnsServersCard({
                           {option.value === '1'
                             ? choice.antizapret === '1'
                               ? 'Для первого набора сохраняются международные DNS.'
-                              : `Итоговый набор — ${label(choice.antizapret)}`
+                              : `Итоговый набор — ${display(choice, 'antizapret')}`
                             : 'Клиенты могут указывать собственный DNS.'}
                         </small>
                       )}
                     </span>
                   </label>
                 ))}
+                {state.custom_supported && (
+                  <CustomEditor
+                    scope={key}
+                    name={name}
+                    choice={choice}
+                    saved={state}
+                    disabled={locked}
+                    change={change}
+                  />
+                )}
               </fieldset>
-              {key === 'vpn' && currentVpn && <footer>Сейчас используется {label(currentVpn)}</footer>}
+              {key === 'vpn' && currentVpn && (
+                <footer>Сейчас используется {display(state, 'vpn', currentVpn)}</footer>
+              )}
             </section>
           ))
         )}
@@ -266,7 +371,12 @@ export default function DnsServersCard({
       {draft && (
         <div className="dn-pending" role="status">
           <span>
-            После применения · AntiZapret — {label(draft.antizapret)} · Полный VPN — {label(vpnResolver(draft))}
+            {valid
+              ? 'После применения · AntiZapret — ' +
+                display(draft, 'antizapret') +
+                ' · Полный VPN — ' +
+                display(draft, 'vpn')
+              : 'Проверьте выбранные DNS-серверы'}
           </span>
           <Button disabled={!canApply} onClick={askApply}>
             Применить DNS
@@ -275,5 +385,91 @@ export default function DnsServersCard({
       )}
       <ConfirmDialogHost dialogProps={dialogProps} />
     </>
+  )
+}
+
+function CustomEditor({
+  scope,
+  name,
+  choice,
+  saved,
+  disabled,
+  change,
+}: {
+  scope: Scope
+  name: string
+  choice: DnsChoice
+  saved: DnsServersState
+  disabled: boolean
+  change: (choice: DnsChoice) => void
+}) {
+  const selected = choice[scope] === 'custom'
+  const list = listFor(choice, scope)
+  const errors = dnsAddressErrors(list, saved.ipv6_disabled)
+  const update = (values: string[]) => change({ ...choice, custom: { ...choice.custom, [scope]: values } })
+  return (
+    <div className="dn-custom">
+      <label className="dn-option">
+        <input
+          type="radio"
+          name={scope}
+          value="custom"
+          checked={selected}
+          disabled={disabled}
+          onChange={() => change({ ...choice, [scope]: 'custom' })}
+        />
+        <span>
+          <strong>Свои DNS-серверы{saved[scope] === 'custom' && <em>Действует</em>}</strong>
+          <small>
+            {!selected && choice.custom?.[scope]?.length
+              ? list.join(', ')
+              : saved.ipv6_disabled
+                ? 'Указать IPv4 на узле'
+                : 'Указать IP-адреса на узле'}
+          </small>
+        </span>
+      </label>
+      {selected && (
+        <div className="dn-fields">
+          {list.map((ip, i) => (
+            <div key={i}>
+              <div className="dn-address">
+                <input
+                  aria-label={name + ' · DNS ' + (i + 1)}
+                  disabled={disabled}
+                  value={ip}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder={saved.ipv6_disabled ? 'IPv4' : 'IPv4 или IPv6'}
+                  aria-invalid={Boolean(ip && errors[i])}
+                  maxLength={45}
+                  onChange={(e) => update(list.map((v, j) => (i === j ? e.target.value : v)))}
+                />
+                {list.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    aria-label={'Удалить DNS ' + (i + 1) + ' · ' + name}
+                    onClick={() => update(list.filter((_, j) => j !== i))}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                )}
+              </div>
+              {errors[i] && <small className={ip ? 'dn-error' : ''}>{errors[i]}</small>}
+            </div>
+          ))}
+          <button
+            className="dn-add"
+            type="button"
+            disabled={disabled || errors.some(Boolean) || list.length >= 16}
+            onClick={() => update([...list, ''])}
+          >
+            <Plus size={14} />
+            Добавить сервер
+          </button>
+        </div>
+      )}
+    </div>
   )
 }

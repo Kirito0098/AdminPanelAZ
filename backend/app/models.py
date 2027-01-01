@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -246,6 +247,8 @@ class VpnConfig(Base):
     cert_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    device: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    os: Mapped[str | None] = mapped_column(String(32), nullable=True)
     sync_group_id: Mapped[int | None] = mapped_column(ForeignKey("node_sync_groups.id"), nullable=True, index=True)
     ha_primary_config_id: Mapped[int | None] = mapped_column(ForeignKey("vpn_configs.id"), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -1170,6 +1173,23 @@ class UserAccessRequest(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
 
 
+class MessageThreadState(Base):
+    __tablename__ = "message_thread_state"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class MessageThreadNote(Base):
+    __tablename__ = "message_thread_notes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    author: Mapped[str] = mapped_column(String(128))
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+
+
 class UserMessage(Base):
     """Сообщение чата абонент ↔ администратор.
 
@@ -1178,6 +1198,7 @@ class UserMessage(Base):
     """
 
     __tablename__ = "user_messages"
+    reply_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     __table_args__ = (
         Index("ix_user_messages_user_created", "user_id", "created_at"),
         Index(
@@ -1215,6 +1236,21 @@ class UserMessage(Base):
     read_by_admin_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Абонент прочитал ответ администратора в Mini App.
     read_by_user_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    attachment: Mapped["UserMessageAttachment | None"] = relationship(
+        cascade="all, delete-orphan", passive_deletes=True, uselist=False
+    )
+
+
+class UserMessageAttachment(Base):
+    """Файл ответа. Лента загружает метаданные, содержимое только при скачивании."""
+
+    __tablename__ = "user_message_attachments"
+
+    message_id: Mapped[int] = mapped_column(ForeignKey("user_messages.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    mime: Mapped[str] = mapped_column(String(80))
+    content: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
 
 
 class UserMessageCard(Base):

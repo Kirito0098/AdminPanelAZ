@@ -38,6 +38,7 @@ vi.mock('@/api/client', () => ({
   getNodeRemoteHosts: h.getNodeRemoteHosts,
   updateAntizapretSettings: h.updateAntizapretSettings,
   applyRouting: h.applyRouting,
+  getAntiZapretUpdates: vi.fn().mockResolvedValue(null),
 }))
 
 vi.mock('@/context/NodeContext', async () => {
@@ -177,6 +178,7 @@ describe('AntizapretConfigTab: смена активного узла', () => {
 
     fireEvent.change(screen.getByLabelText('Метка'), { target: { value: 'edited-on-b' } })
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    fireEvent.click(document.querySelector('[data-action="confirm-az"]')!)
 
     await waitFor(() =>
       expect(h.updateAntizapretSettings).toHaveBeenCalledWith({ node_marker: 'edited-on-b' }),
@@ -282,6 +284,7 @@ describe('AntizapretConfigTab: несохранённые настройки', (
     const marker = (await screen.findByLabelText('Метка')) as HTMLInputElement
     fireEvent.change(marker, { target: { value: 'edited' } })
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    fireEvent.click(document.querySelector('[data-action="confirm-az"]')!)
 
     await waitFor(() => expect(h.updateAntizapretSettings).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(h.warning).toHaveBeenCalled())
@@ -294,6 +297,7 @@ describe('AntizapretConfigTab: несохранённые настройки', (
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    fireEvent.click(document.querySelector('[data-action="confirm-az"]')!)
     await waitFor(() => expect(h.updateAntizapretSettings).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(screen.getByText('ждёт применения')).toBeTruthy())
     expect(h.error).not.toHaveBeenCalled()

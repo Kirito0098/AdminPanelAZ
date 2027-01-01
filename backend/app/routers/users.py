@@ -4,7 +4,7 @@ import secrets
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, Response
@@ -39,6 +39,7 @@ from app.schemas import (
     BulkNotifyRequest,
     BulkUsersFailure,
     BulkUsersRequest,
+    UserDeletePreviewRequest,
     BulkUsersResult,
     ConfigAccessOpRequest,
     DeleteUserResponse,
@@ -150,6 +151,7 @@ from app.services.user_provisioning import (
     purge_user_before_delete,
     recompute_provision_state,
     user_has_plan,
+    user_delete_preview,
     validate_plan_nodes,
 )
 from app.routers.configs import _require_profile_path_allowed
@@ -2540,6 +2542,15 @@ def _apply_bulk_action(db, user, payload, current_user, request) -> str | None:
     return warning
 
 
+@router.post("/bulk/delete-preview")
+def preview_delete_users(
+    body: UserDeletePreviewRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    return user_delete_preview(db, body.user_ids)
+
+
 @router.post("/bulk", response_model=BulkUsersResult)
 def bulk_users(
     payload: BulkUsersRequest,
@@ -2555,6 +2566,8 @@ def bulk_users(
         )
     if payload.action == "delete":
         _require_bulk_delete_confirmation(payload)
+        if payload.delete_revision is not None:
+            user_delete_preview(db, payload.user_ids, payload.delete_revision)
     failed: list[BulkUsersFailure] = []
     warnings: list[str] = []
     notify_ids: list[int] = []
@@ -2628,10 +2641,13 @@ def delete_user(
     ),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
+    delete_revision: Annotated[str | None, Query(max_length=64)] = None,
 ):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
+    if delete_revision is not None:
+        user_delete_preview(db, [user_id], delete_revision)
     _name, pending, removed_configs = _delete_user_core(
         db, user, current_user, request, delete_configs=delete_configs
     )

@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.services.request_receipt_preview as rrp
-from app.auth import require_admin
+from app.auth import get_current_user
 from app.database import Base, get_db
 from app.models import User, UserMessage, UserRole
 from app.routers.messages import router as messages_router
@@ -66,7 +66,7 @@ def client(db):
         yield db
 
     app.dependency_overrides[get_db] = _get_db
-    app.dependency_overrides[require_admin] = lambda: admin
+    app.dependency_overrides[get_current_user] = lambda: admin
     return TestClient(app)
 
 

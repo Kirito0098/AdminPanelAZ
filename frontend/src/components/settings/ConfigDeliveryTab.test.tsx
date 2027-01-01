@@ -46,7 +46,8 @@ describe('ConfigDeliveryTab: ошибка загрузки настроек вы
 
     render(
       <MemoryRouter>
-        <ConfigDeliveryTab />
+        <ConfigDeliveryTab part="public" />
+        <ConfigDeliveryTab part="apps" />
       </MemoryRouter>,
     )
 
@@ -65,13 +66,14 @@ describe('ConfigDeliveryTab: ошибка загрузки настроек вы
 
     render(
       <MemoryRouter>
-        <ConfigDeliveryTab />
+        <ConfigDeliveryTab part="public" />
       </MemoryRouter>,
     )
 
     fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }))
 
-    expect(await screen.findByText('Ссылка для клиента без входа в панель')).toBeTruthy()
+    expect(await screen.findByTestId('route-results')).toBeTruthy()
+    expect(api.updateSecuritySettings).not.toHaveBeenCalled()
     expect(api.getSecuritySettings).toHaveBeenCalledTimes(2)
   })
 })

@@ -1,3 +1,4 @@
+import TelegramPreview from './TelegramPreview'
 import NotifyDesk from './NotifyDesk'
 import BotAccess from './BotAccess'
 import { useState } from 'react'
@@ -143,7 +144,7 @@ function NotifyEventRow({
         variant="ghost"
         size="icon"
         className="size-7 shrink-0 text-muted-foreground/70 hover:text-foreground"
-        title={`Отправить пример · ${event.label}`}
+        title={`Посмотреть пример · ${event.label}`}
         disabled={testDisabled}
         onClick={onTest}
       >
@@ -200,10 +201,13 @@ function UserRemindersBlock({ tg }: { tg: TelegramSettingsHook }) {
   if (!form) return null
   return (
     <div className="space-y-3 border-t p-4">
-      <h3><BellRing />Напоминания абонентам</h3>
+      <h3>
+        <BellRing />
+        Напоминания абонентам
+      </h3>
       <p className="text-xs text-muted-foreground">
-        Бот пишет абонентам с привязанным Telegram. Выключить всем — модуль «Напоминания
-        self-service» в разделах панели, одному — в карточке абонента, вкладка «Права».
+        Бот пишет абонентам с привязанным Telegram. Выключить всем — модуль «Напоминания self-service» в
+        разделах панели, одному — в карточке абонента, вкладка «Права».
       </p>
       <div className="grid gap-3">
         {REMINDER_FIELDS.map(({ key, label }) => (
@@ -229,8 +233,13 @@ function UserRemindersBlock({ tg }: { tg: TelegramSettingsHook }) {
   )
 }
 
-function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
-  const { confirm, dialogProps } = useConfirmDialog()
+function NotifyGroupsAccordion({
+  tg,
+  preview,
+}: {
+  tg: TelegramSettingsHook
+  preview: (event: AdminNotifyEventItem) => void
+}) {
   const [term, searchEvent] = useState('')
   const query = term.trim().toLowerCase()
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
@@ -240,17 +249,13 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
 
   const isTestDisabled =
     tg.testingNotifyEvent !== null ||
-    tg.testingNocReport !== null ||
     tg.testingNotify ||
-    !tg.adminNotify?.bot_token_set ||
-    !tg.hasNotifyRecipients ||
     tg.dirty.notify ||
     tg.savingNotify ||
     !!tg.linkedUsersError
 
   return (
     <div className="tg-groups">
-      <ConfirmDialogHost dialogProps={dialogProps} />
       <input
         className="tg-find"
         type="search"
@@ -329,19 +334,7 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
                       sending={tg.testingNotifyEvent === key}
                       testDisabled={isTestDisabled}
                       onToggle={() => tg.setEventToggles((prev) => ({ ...prev, [key]: !enabled }))}
-                      onTest={() =>
-                        confirm({
-                          title: 'Отправить пример события?',
-                          description:
-                            'Сообщение в Telegram получат выбранные администраторы: ' +
-                            tg.linkedAdmins
-                              .filter((a) => tg.recipientsAll || tg.notifyRecipientIds.includes(a.id))
-                              .map((a) => a.username)
-                              .join(', '),
-                          confirmLabel: 'Отправить',
-                          onConfirm: () => tg.handleTestNotifyEvent(key),
-                        })
-                      }
+                      onTest={() => preview(event)}
                     />
                   )
                 })}
@@ -361,6 +354,7 @@ function NotifyGroupsAccordion({ tg }: { tg: TelegramSettingsHook }) {
 
 export default function TelegramSettingsPanel({ tg, activeTab }: TelegramSettingsPanelProps) {
   const { confirm, dialogProps } = useConfirmDialog()
+  const [example, preview] = useState<AdminNotifyEventItem | null>(null)
   const { success, error } = useNotifications()
   if (tg.loading) {
     return <Spinner label="Загрузка настроек..." className="py-12" />
@@ -674,8 +668,23 @@ export default function TelegramSettingsPanel({ tg, activeTab }: TelegramSetting
       ) : (
         activeTab === 'notify' && (
           <NotifyDesk tg={tg}>
+            {example && (
+              <TelegramPreview
+                view={{
+                  mode: 'preview',
+                  event: example.key,
+                  title: example.label,
+                  to: tg.linkedAdmins
+                    .filter((a) => tg.recipientsAll || tg.notifyRecipientIds.includes(a.id))
+                    .map((a) => a.username)
+                    .join(', '),
+                  bot: tg.settings?.bot_username,
+                }}
+                close={() => preview(null)}
+              />
+            )}
             {(tg.adminNotify?.groups?.length ?? 0) > 0 ? (
-              <NotifyGroupsAccordion tg={tg} />
+              <NotifyGroupsAccordion tg={tg} preview={preview} />
             ) : (
               <>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -689,28 +698,13 @@ export default function TelegramSettingsPanel({ tg, activeTab }: TelegramSetting
                         sending={tg.testingNotifyEvent === event.key}
                         testDisabled={
                           tg.testingNotifyEvent !== null ||
-                          tg.testingNocReport !== null ||
                           tg.testingNotify ||
-                          !tg.adminNotify?.bot_token_set ||
-                          !tg.hasNotifyRecipients ||
                           tg.dirty.notify ||
                           tg.savingNotify ||
                           !!tg.linkedUsersError
                         }
                         onToggle={() => tg.setEventToggles((prev) => ({ ...prev, [event.key]: !enabled }))}
-                        onTest={() =>
-                          confirm({
-                            title: 'Отправить пример события?',
-                            description:
-                              'Сообщение в Telegram получат выбранные администраторы: ' +
-                              tg.linkedAdmins
-                                .filter((a) => tg.recipientsAll || tg.notifyRecipientIds.includes(a.id))
-                                .map((a) => a.username)
-                                .join(', '),
-                            confirmLabel: 'Отправить',
-                            onConfirm: () => tg.handleTestNotifyEvent(event.key),
-                          })
-                        }
+                        onTest={() => preview(event)}
                       />
                     )
                   })}

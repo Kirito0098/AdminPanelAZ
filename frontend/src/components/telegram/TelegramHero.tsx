@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import TelegramPreview from './TelegramPreview'
 import { RefreshCw, BookOpen } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -39,6 +41,7 @@ function overallStatus(tg: TelegramSettingsHook) {
 export default function TelegramHero({ tg }: TelegramHeroProps) {
   const { confirm, dialogProps } = useConfirmDialog()
   const status = overallStatus(tg)
+  const [diagnose, setDiagnose] = useState(false)
 
   const refresh = () => {
     if (!tg.hasUnsavedChanges) {
@@ -67,6 +70,15 @@ export default function TelegramHero({ tg }: TelegramHeroProps) {
         </p>
       </div>
       <div className="tg-tools">
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!tg.settings || tg.loading}
+          onClick={() => setDiagnose(true)}
+        >
+          Диагностика
+        </Button>
+        {diagnose && <TelegramPreview view={{ mode: 'diagnostics' }} close={() => setDiagnose(false)} />}
         <a href={DOCS.telegram} target="_blank" rel="noreferrer">
           <BookOpen size={15} />
           Инструкция

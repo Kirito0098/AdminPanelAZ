@@ -1,5 +1,5 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { BellOff, BellRing, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
+import { BellRing, Pencil, Plus, Trash2 } from 'lucide-react'
 import {
   ApiError,
   createAlertRule,
@@ -11,27 +11,13 @@ import {
 } from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
-import {
-  SettingsCard as Card,
-  SettingsCardContent as CardContent,
-  SettingsCardDescription as CardDescription,
-  SettingsCardHeader as CardHeader,
-  SettingsCardTitle as CardTitle,
-} from '@/components/settings/SettingsCard'
-import Spinner from '@/components/ui/Spinner'
-import { InlineProgressBar } from '@/components/ui/ProgressBar'
-import { Badge } from '@/components/ui/badge'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useNotifications } from '@/context/NotificationContext'
 import { formatDateTime } from '@/lib/datetime'
-import { LABEL_COOLDOWN_MIN } from '@/lib/uiLabels'
-import { cn } from '@/lib/utils'
 import type { AlertMetricInfo, AlertRule, Node } from '@/types'
 
 const MAX_THRESHOLD = 1_000_000_000
@@ -46,50 +32,14 @@ const OPERATORS = [
 
 const COOLDOWN_PRESETS = [15, 30, 60, 120] as const
 
-const controlBtnClass = (active: boolean) =>
-  cn(
-    'inline-flex h-10 min-w-10 items-center justify-center rounded-lg border px-3 text-sm font-medium transition-all',
-    active
-      ? 'border-primary/40 bg-primary/5 text-primary ring-1 ring-primary/20'
-      : 'hover:border-muted-foreground/30 [@media(hover:hover)]:hover:bg-muted/50',
-  )
-
-function FormField({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) {
-  return (
-    <div className="space-y-2">
-      <Label htmlFor={htmlFor} className="text-sm">
-        {label}
-      </Label>
-      {children}
-    </div>
-  )
-}
-function ListRow({ children, action }: { children: ReactNode; action?: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-3 rounded-lg border bg-card/50 p-3 transition-colors [@media(hover:hover)]:hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between">
-      <div className="min-w-0 flex-1">{children}</div>
-      {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}
-    </div>
-  )
-}
-
-function PanelEmpty({
-  icon: Icon,
-  title,
-  description,
-}: {
-  icon: typeof BellRing
-  title: string
-  description: string
-}) {
-  return (
-    <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-muted-foreground/20 bg-muted/10 px-4 py-10 text-center">
-      <Icon className="mb-2 h-8 w-8 text-muted-foreground/70" />
-      <p className="text-sm font-medium">{title}</p>
-      <p className="mt-1 max-w-md text-xs text-muted-foreground">{description}</p>
-    </div>
-  )
-}
+const templates = [
+  ['node_offline_seconds','Узел недоступен','gte','180'],
+  ['traffic_collector_lag_seconds','Остановлен сбор трафика','gt','300'],
+  ['nodes_offline','Недоступные узлы','gte','1'],
+  ['ovpn_online_total','Много подключений OpenVPN','gt','50'],
+  ['wg_online_total','Много подключений WireGuard','gt','50'],
+  ['awg2_online_total','Много подключений AWG 2.0','gt','50'],
+]
 
 export default function AlertRulesCard({ readonly = false }: { readonly?: boolean }) {
   const { success, error: notifyError } = useNotifications()
@@ -100,7 +50,7 @@ export default function AlertRulesCard({ readonly = false }: { readonly?: boolea
   const [rules, setRules] = useState<AlertRule[]>([])
   const [metrics, setMetrics] = useState<AlertMetricInfo[]>([])
   const [nodes, setNodes] = useState<Node[]>([])
-  const editor = useRef<HTMLDetailsElement>(null)
+  const [open, show] = useState(false)
   const [editing, setEditing] = useState<AlertRule | null>(null)
   const [name, setName] = useState('')
   const [metric, setMetric] = useState('ovpn_online_total')
@@ -126,13 +76,14 @@ export default function AlertRulesCard({ readonly = false }: { readonly?: boolea
     setThreshold(String(rule?.threshold ?? 50))
     setNodeId(String(rule?.node_id ?? ''))
     setCooldownMinutes(rule?.cooldown_minutes ?? 30)
-    if (editor.current) {
-      editor.current.open = Boolean(rule)
-      if (rule) {
-        editor.current.scrollIntoView?.({ block: 'start' })
-        editor.current.querySelector('input')?.focus()
-      }
+    show(Boolean(rule))
+  }
+  function create(template?:string[]) {
+    startEdit(null)
+    if (template) {
+      setMetric(template[0]); setName(template[1]); setOperator(template[2]); setThreshold(template[3])
     }
+    show(true)
   }
   const selectedMetric = useMemo(() => metrics.find((item) => item.id === metric), [metrics, metric])
 
@@ -191,6 +142,10 @@ export default function AlertRulesCard({ readonly = false }: { readonly?: boolea
     }
     if (selectedMetric?.requires_node && !nodeId) {
       notifyError('Выберите узел для этой метрики')
+      return
+    }
+    if (!Number.isInteger(cooldownMinutes) || cooldownMinutes < 1 || cooldownMinutes > 1440) {
+      notifyError('Укажите паузу от 1 до 1440 минут')
       return
     }
     const thresholdValue = threshold.trim() === '' ? Number.NaN : Number(threshold)
@@ -259,304 +214,66 @@ export default function AlertRulesCard({ readonly = false }: { readonly?: boolea
     })
   }
 
-  if (loading) {
-    return <Spinner label="Загрузка правил уведомлений..." className="py-12" />
-  }
-
-  if (loadError) {
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Правила уведомлений</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <SettingsAlert variant="danger" title="Не удалось загрузить правила уведомлений">
-            <div className="space-y-3">
-              <p>{loadError}</p>
-              <Button type="button" variant="outline" size="sm" onClick={() => void loadData()}>
-                <RefreshCw size={14} aria-hidden />
-                Повторить
-              </Button>
-            </div>
-          </SettingsAlert>
-        </CardContent>
-      </Card>
-    )
-  }
-
-  return (
-    <div className="space-y-4">
-      <ConfirmDialogHost dialogProps={dialogProps} />
-
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 items-start gap-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <BellRing size={16} aria-hidden />
-            </span>
-            <div className="min-w-0">
-              <CardTitle>Правила уведомлений</CardTitle>
-              <CardDescription className="mt-1">
-                Свои условия поверх порогов CPU и RAM — число клиентов, недоступность узла и т.д. Доставка в
-                Telegram зависит от настроек подписки.
-              </CardDescription>
-            </div>
+  if (loading) return <p role="status">Загрузка правил…</p>
+  if (loadError) return <SettingsAlert variant="danger" title="Не удалось загрузить правила уведомлений">
+    <p>{loadError}</p><Button variant="outline" onClick={() => void loadData()}>Повторить</Button>
+  </SettingsAlert>
+  const available = templates.filter(([id]) => metrics.some(m => m.id===id))
+  return <div className="rnotify">
+    <ConfirmDialogHost dialogProps={dialogProps}/>
+    <section>
+      <div className="ah-line"><h2><BellRing/>Дополнительные правила · {enabledCount} из {rules.length}</h2>
+        {!!available.length && <select aria-label="Шаблоны правил" className="ah-templates" disabled={readonly || saving} value=""
+          onChange={e => create(available[+e.target.value])}>
+          <option value="" disabled>Из шаблона</option>
+          {available.map(([id,label,op,value],i) => <option key={id} value={i}>{label} {operatorLabel(op)} {value}</option>)}
+        </select>}
+        <Button disabled={readonly || saving || !metrics.length} onClick={() => create()}><Plus size={15}/>Новое правило</Button>
+      </div>
+      {!rules.length && <small>Пока нет своих правил</small>}
+      {rules.map(rule => <div key={rule.id} className="rnotify-rule" data-enabled={rule.enabled}>
+        <div><b>{rule.name}</b>
+          <small>{nodeLabel(rule.node_id) || 'Панель и сеть'} · {metricLabel(rule.metric)} {operatorLabel(rule.operator)} {rule.threshold}</small>
+          {rule.last_triggered_at && <small>Сработало {formatDateTime(rule.last_triggered_at)}
+            {rule.enabled && rule.active_since ? ' · Условие активно' : rule.resolved_at ? ' · Восстановлено '+formatDateTime(rule.resolved_at) : ''}</small>}
+        </div>
+        <small>Пауза {rule.cooldown_minutes} мин</small>
+        <Switch aria-label={rule.name} checked={rule.enabled} disabled={readonly || saving} onCheckedChange={v => void handleToggle(rule,v)}/>
+        <button aria-label={'Изменить · '+rule.name} disabled={readonly || saving} onClick={() => startEdit(rule)}><Pencil size={16}/></button>
+        <button aria-label={'Удалить · '+rule.name} disabled={readonly || saving} onClick={() => handleDelete(rule)}><Trash2 size={16}/></button>
+      </div>)}
+    </section>
+    <Dialog open={open} onOpenChange={v => !v && !saving && startEdit(null)}>
+      <DialogContent className="rnotify-dialog" hideClose={saving}>
+        <DialogHeader><DialogTitle>{editing ? 'Изменить правило' : 'Новое правило'}</DialogTitle>
+          <DialogDescription>При выполнении условия панель проверит подписки и доступные каналы.</DialogDescription>
+        </DialogHeader>
+        <form className="grid gap-3" noValidate onSubmit={handleSave}>
+          <label>Название<input value={name} onChange={e => setName(e.target.value)} maxLength={128}/></label>
+          <label>Показатель<select value={metric} onChange={e => handleMetricChange(e.target.value)}>
+            {metrics.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select></label>
+          {selectedMetric?.requires_node && <label>Узел<select value={nodeId} onChange={e => setNodeId(e.target.value)}>
+            <option value="">Выберите узел</option>{nodes.filter(n => n.id!=null).map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
+          </select></label>}
+          <div className="rnotify-options" role="group" aria-label="Условие">
+            {OPERATORS.map(option => <button key={option.id} type="button" aria-label={option.name} aria-pressed={operator===option.id}
+              onClick={() => setOperator(option.id)}>{option.label}</button>)}
           </div>
-          <Badge variant={enabledCount > 0 ? 'default' : 'secondary'} className="shrink-0 tabular-nums">
-            {enabledCount} / {rules.length} вкл.
-          </Badge>
-        </CardHeader>
-        <CardContent className="space-y-5">
-          <InlineProgressBar active={saving} label="Сохранение правила…" />
-
-          <details className="group scroll-mt-24" ref={editor}>
-            <summary className="text-sm cursor-pointer font-medium text-primary mb-3">
-              {editing ? 'Редактирование · ' + editing.name : 'Добавить правило'}
-            </summary>
-            <fieldset disabled={readonly || saving}>
-              <form onSubmit={handleSave} className="space-y-4 rounded-lg border bg-muted/15 p-4">
-                {!editing && !name && (
-                  <div className="flex flex-wrap gap-2">
-                    {[
-                      ['node_offline_seconds', 'Узел недоступен', 'gte', '180'],
-                      ['traffic_collector_lag_seconds', 'Остановлен сбор трафика', 'gt', '300'],
-                      ['nodes_offline', 'Есть отключённые узлы', 'gte', '1'],
-                    ]
-                      .filter(([key]) => metrics.some((m) => m.id === key))
-                      .map(([key, title, op, value]) => (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          key={key}
-                          onClick={() => {
-                            handleMetricChange(key)
-                            setName(title)
-                            setOperator(op)
-                            setThreshold(value)
-                          }}
-                        >
-                          {title}
-                        </Button>
-                      ))}
-                  </div>
-                )}
-
-                <FormField label="Название" htmlFor="alert-name">
-                  <Input
-                    id="alert-name"
-                    className="h-10"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Например: много клиентов OpenVPN"
-                  />
-                </FormField>
-
-                <div
-                  className={cn(
-                    'grid gap-4',
-                    selectedMetric?.requires_node ? 'md:grid-cols-2' : 'grid-cols-1',
-                  )}
-                >
-                  <FormField label="Что отслеживать">
-                    <Select value={metric} onValueChange={handleMetricChange}>
-                      <SelectTrigger className="h-10" aria-label="Что отслеживать">
-                        <SelectValue placeholder="Выберите метрику" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {metrics.map((item) => (
-                          <SelectItem key={item.id} value={item.id}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </FormField>
-
-                  {selectedMetric?.requires_node && (
-                    <FormField label="Узел">
-                      <Select value={nodeId || undefined} onValueChange={setNodeId}>
-                        <SelectTrigger className="h-10" aria-label="Узел">
-                          <SelectValue placeholder="Выберите узел" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {nodes.map((node) => (
-                            <SelectItem key={node.id} value={String(node.id)}>
-                              {node.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </FormField>
-                  )}
-                </div>
-
-                <FormField label="Условие срабатывания">
-                  <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-background/60 p-3">
-                    <fieldset
-                      className="m-0 flex min-w-0 flex-wrap gap-2 border-0 p-0"
-                      aria-label="Оператор сравнения"
-                    >
-                      {OPERATORS.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => setOperator(item.id)}
-                          className={controlBtnClass(operator === item.id)}
-                          aria-pressed={operator === item.id}
-                          aria-label={item.name}
-                        >
-                          {item.label}
-                        </button>
-                      ))}
-                    </fieldset>
-                    <div className="flex items-center gap-2 border-border sm:border-l sm:pl-3">
-                      <Label htmlFor="alert-threshold" className="shrink-0 text-sm">
-                        Порог
-                      </Label>
-                      <Input
-                        id="alert-threshold"
-                        type="number"
-                        className="h-10 w-24"
-                        value={threshold}
-                        onChange={(e) => setThreshold(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {metricLabel(metric)} {operatorLabel(operator)} {threshold}
-                  </p>
-                </FormField>
-
-                <FormField label={LABEL_COOLDOWN_MIN} htmlFor="alert-cooldown">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {COOLDOWN_PRESETS.map((value) => (
-                      <button
-                        key={value}
-                        type="button"
-                        onClick={() => setCooldownMinutes(value)}
-                        className={controlBtnClass(cooldownMinutes === value)}
-                        aria-pressed={cooldownMinutes === value}
-                      >
-                        {value} мин
-                      </button>
-                    ))}
-                    <div className="flex h-10 items-center gap-2 rounded-lg border bg-background px-3">
-                      <Input
-                        id="alert-cooldown"
-                        type="number"
-                        min={1}
-                        max={1440}
-                        className="h-8 w-14 border-0 bg-transparent p-0 shadow-none focus-visible:ring-0"
-                        value={cooldownMinutes}
-                        onChange={(e) => setCooldownMinutes(Number(e.target.value))}
-                      />
-                      <span className="text-xs text-muted-foreground">мин</span>
-                    </div>
-                  </div>
-                </FormField>
-
-                <p className="text-sm text-muted-foreground" aria-live="polite">
-                  {metricLabel(metric)} {operatorLabel(operator)} {threshold}
-                  {nodeId ? ' · ' + nodeLabel(Number(nodeId)) : ''} · Повтор через {cooldownMinutes} мин
-                </p>
-
-                <div className="flex flex-wrap justify-end gap-2">
-                  <Button type="button" variant="outline" onClick={() => startEdit(null)}>
-                    Отмена
-                  </Button>
-                  <Button
-                    type="submit"
-                    disabled={saving || readonly || !selectedMetric || (!!editing && !changed)}
-                    className="gap-1.5"
-                  >
-                    {editing ? <Pencil size={16} /> : <Plus size={16} />}
-                    {saving ? 'Сохранение…' : editing ? 'Сохранить правило' : 'Добавить правило'}
-                  </Button>
-                </div>
-              </form>
-            </fieldset>
-          </details>
-
-          {rules.length === 0 ? (
-            <PanelEmpty
-              icon={BellOff}
-              title="Пока нет своих правил"
-              description="Работают только пороги CPU и RAM выше. Добавьте правило, если нужны оповещения по клиентам или доступности узлов."
-            />
-          ) : (
-            <ul className="space-y-2">
-              {rules.map((rule) => (
-                <li key={rule.id}>
-                  <ListRow
-                    action={
-                      <>
-                        <div className="flex items-center gap-2 rounded-lg border bg-card/80 px-3 py-1.5">
-                          <Switch
-                            id={`rule-${rule.id}`}
-                            disabled={readonly || saving}
-                            checked={rule.enabled}
-                            onCheckedChange={(checked) => void handleToggle(rule, checked)}
-                          />
-                          <Label htmlFor={`rule-${rule.id}`} className="cursor-pointer text-xs">
-                            {rule.enabled ? 'Вкл.' : 'Выкл.'}
-                          </Label>
-                        </div>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={readonly || saving || !!editing || changed}
-                          aria-label={'Изменить ' + rule.name}
-                          onClick={() => startEdit(rule)}
-                        >
-                          <Pencil size={14} />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="border-destructive/30 text-destructive hover:bg-destructive/10"
-                          disabled={readonly || saving || editing?.id === rule.id}
-                          aria-label="Удалить правило"
-                          onClick={() => handleDelete(rule)}
-                        >
-                          <Trash2 size={14} />
-                        </Button>
-                      </>
-                    }
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium">{rule.name}</span>
-                      <Badge variant={rule.enabled ? 'default' : 'outline'} className="text-[10px]">
-                        {rule.enabled ? 'Включено' : 'Пауза'}
-                      </Badge>
-                      {rule.enabled && rule.active_since && (
-                        <Badge variant="destructive" className="text-[10px]">
-                          Сработало, ещё не прошло
-                        </Badge>
-                      )}
-                    </div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      {metricLabel(rule.metric)} {operatorLabel(rule.operator)} {rule.threshold}
-                      {rule.node_id ? ` · ${nodeLabel(rule.node_id)}` : ''}
-                      {rule.cooldown_minutes ? ` · пауза ${rule.cooldown_minutes} мин` : ''}
-                    </p>
-                    {rule.last_triggered_at && (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Последнее срабатывание: {formatDateTime(rule.last_triggered_at)}
-                        {!rule.active_since &&
-                          rule.resolved_at &&
-                          ` · прошло ${formatDateTime(rule.resolved_at)}`}
-                      </p>
-                    )}
-                  </ListRow>
-                </li>
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  )
+          <div className="rnotify-pair">
+            <label>Порог<input type="number" step="any" min={0} max={MAX_THRESHOLD} value={threshold} onChange={e => setThreshold(e.target.value)}/></label>
+            <label>Пауза повтора, мин<input type="number" min={1} max={1440} value={cooldownMinutes || ''} onChange={e => setCooldownMinutes(+e.target.value)}/></label>
+          </div>
+          <div className="rnotify-options" role="group" aria-label="Пауза между повторами">
+            {COOLDOWN_PRESETS.map(n => <button key={n} type="button" aria-pressed={cooldownMinutes===n} onClick={() => setCooldownMinutes(n)}>{n} мин</button>)}
+          </div>
+          <small>{metricLabel(metric)} {operatorLabel(operator)} {threshold || '—'} · повтор через {cooldownMinutes || '—'} мин</small>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={saving} onClick={() => startEdit(null)}>Отменить</Button>
+            <Button type="submit" disabled={readonly || saving || !selectedMetric || (!!editing && !changed)}>{editing?'Сохранить':'Добавить правило'}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  </div>
 }

@@ -269,3 +269,81 @@ def run_retention_purge(db: Session) -> dict[str, int]:
 
     counts["total"] = sum(counts.values())
     return counts
+
+
+# These are the user-selectable categories, not the unrelated token/notification purge.
+_STORAGE = {
+    "traffic": ("traffic_sample_retention_days", (UserTrafficSample,)),
+    "sessions": ("traffic_session_retention_days", (TrafficSessionState,)),
+    "actions": ("action_log_retention_days", (UserActionLog,)),
+    "nodes": ("resource_metrics_retention_days", (NodeResourceSample, ConnectionCountSample)),
+    "panel": ("panel_resource_metrics_retention_days", (PanelResourceSample,)),
+}
+
+
+def _storage_filter(model, cutoff):
+    if model is TrafficSessionState:
+        return (model.is_active.is_(False), model.last_seen_at < cutoff)
+    return (model.created_at < cutoff,)
+
+
+def storage_report(db: Session) -> dict:
+    import shutil
+    from pathlib import Path
+
+    cfg = get_settings()
+    now = _utcnow()
+    groups = []
+    for key, (field, models) in _STORAGE.items():
+        days = getattr(cfg, field)
+        total = eligible = 0
+        series = {}
+        for model in models:
+            stamp = model.last_seen_at if model is TrafficSessionState else model.created_at
+            total += db.query(func.count(model.id)).scalar()
+            eligible += db.query(func.count(model.id)).filter(*_storage_filter(model, now - timedelta(days=days))).scalar()
+            day = func.date(stamp)
+            for date, count in db.query(day, func.count()).filter(
+                stamp >= now.date() - timedelta(days=89)
+            ).group_by(day):
+                series[date] = series.get(date, 0) + count
+        groups.append(dict(key=key, total=total, eligible=eligible, days=days, series=series))
+    history = db.query(UserActionLog).filter(
+        UserActionLog.action.in_(("storage_cleanup", "storage_policy", "storage_auto"))
+    ).order_by(UserActionLog.id.desc()).limit(100).all()
+    path = Path(db.get_bind().url.database or ":memory:")
+    disk = shutil.disk_usage(path.parent)
+    return {
+        "at": now, "groups": groups, "disk_total": disk.total, "disk_free": disk.free,
+        "database": path.stat().st_size if path.is_file() else None,
+        "history": [dict(id=r.id, at=r.created_at, actor=r.username, action=r.action, details=r.details) for r in history],
+    }
+
+
+def cleanup_storage(db: Session, selection: dict[str, int], at: datetime, actor: User) -> int:
+    from fastapi import HTTPException
+
+    now = _utcnow()
+    if at.tzinfo is not None or not now - timedelta(minutes=15) <= at <= now:
+        raise HTTPException(409, "Обновите расчёт перед очисткой")
+    if not selection or not selection.keys() <= _STORAGE.keys():
+        raise HTTPException(422, "Выберите категории для очистки")
+    cfg = get_settings()
+    removed = 0
+    try:
+        for key, expected in selection.items():
+            field, models = _STORAGE[key]
+            cutoff = at - timedelta(days=max(1, getattr(cfg, field)))
+            count = sum(db.query(model).filter(*_storage_filter(model, cutoff)).delete(
+                synchronize_session=False
+            ) for model in models)
+            if count != expected:
+                raise HTTPException(409, "Данные изменились. Обновите расчёт перед очисткой")
+            removed += count
+        db.add(UserActionLog(action="storage_cleanup", username=actor.username, user_id=actor.id,
+                             details=f"Удалено записей · {removed}"))
+        db.commit()
+        return removed
+    finally:
+        if db.in_transaction():
+            db.rollback()

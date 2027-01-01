@@ -1,26 +1,17 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Router } from 'lucide-react'
+import { Route, ArrowRight, ShieldCheck, Users } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { ApiError, getSecuritySettings, updateSecuritySettings } from '@/api/client'
 import RouteResultsPanel from '@/components/settings/RouteResultsPanel'
 import PortalAppLinksCard from '@/components/settings/PortalAppLinksCard'
 import SettingsAlert from '@/components/settings/SettingsAlert'
-import {
-  SettingsCard as Card,
-  SettingsCardContent as CardContent,
-  SettingsCardDescription as CardDescription,
-  SettingsCardHeader as CardHeader,
-  SettingsCardTitle as CardTitle,
-} from '@/components/settings/SettingsCard'
 import Spinner from '@/components/ui/Spinner'
-import { InlineProgressBar } from '@/components/ui/ProgressBar'
 import { Button } from '@/components/ui/button'
-import ToggleRow from '@/components/settings/ToggleRow'
 import { useNotifications } from '@/context/NotificationContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import type { SecuritySettings } from '@/types'
 
-export default function ConfigDeliveryTab({ part }: { part?: 'apps' | 'public' | 'routes' }) {
+export default function ConfigDeliveryTab({ part }: { part: 'apps' | 'public' | 'routes' }) {
   const { success, error: notifyError } = useNotifications()
   const { isEnabled } = useFeatureModules()
   const openvpnEnabled = isEnabled('openvpn')
@@ -60,67 +51,67 @@ export default function ConfigDeliveryTab({ part }: { part?: 'apps' | 'public' |
     }
   }
 
-  if (part === 'apps' || !openvpnEnabled) return <PortalAppLinksCard />
+  if (part === 'apps' || !openvpnEnabled)
+    return (
+      <div className="st vd">
+        <PortalAppLinksCard />
+      </div>
+    )
+  if (loading) return <Spinner label="Загрузка настроек выдачи профилей…" />
+  if (loadError || !settings)
+    return (
+      <SettingsAlert variant="danger" title="Не удалось загрузить настройки выдачи">
+        {loadError}
+        <Button variant="outline" onClick={() => void load()}>
+          Повторить
+        </Button>
+      </SettingsAlert>
+    )
+  const access = settings.public_download_enabled
   return (
-    <div className="space-y-4">
-      {loading ? (
-        <Spinner label="Загрузка настроек выдачи профилей..." className="py-12" />
-      ) : loadError ? (
-        <div className="space-y-3">
-          <SettingsAlert variant="danger" title="Не удалось загрузить настройки выдачи">
-            {loadError}
-          </SettingsAlert>
-          <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
-            Повторить
-          </Button>
+    <div className="st vd">
+      <section className="vd-access">
+        <div>
+          <h2>
+            <ShieldCheck />
+            {access ? 'Доступ по ссылке открыт' : 'Требуется вход в панель'}
+          </h2>
+          <small>
+            {access
+              ? 'Любой со ссылкой может скачать файлы маршрутов.'
+              : 'Только пользователи панели могут скачивать файлы.'}{' '}
+            Разрешение общее для всех узлов.
+          </small>
         </div>
-      ) : (
-        openvpnEnabled &&
-        settings && (
-          <>
-            <InlineProgressBar active={saving} label="Сохранение настроек..." />
-
-            {part === 'routes' ? (
-              <>
-                <Link className="text-sm text-primary" to="/settings/config_delivery?part=public">
-                  Публичный доступ · {settings.public_download_enabled ? 'включён' : 'выключен'}
-                </Link>
-                <RouteResultsPanel showPublicLinks={settings.public_download_enabled} />
-              </>
-            ) : (
-              <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="flex items-center gap-2.5">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                      <Router size={16} aria-hidden />
-                    </span>
-                    Доступ к маршрутам без входа
-                  </CardTitle>
-                  <CardDescription>Настройка действует на всю панель и применяется сразу.</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <ToggleRow
-                    id="public-download"
-                    label="Ссылка для клиента без входа в панель"
-                    description="Если выключено — файлы можно скачать только здесь, будучи авторизованным"
-                    disabled={saving}
-                    checked={settings.public_download_enabled}
-                    onCheckedChange={(checked) => void savePublicDownload(checked)}
-                  />
-                  {settings.public_download_enabled && (
-                    <SettingsAlert variant="warning" title="Публичный доступ">
-                      Любой со ссылкой сможет скачать маршруты. Не публикуйте ссылку в открытых чатах.
-                    </SettingsAlert>
-                  )}
-                  {!part && <RouteResultsPanel showPublicLinks={settings.public_download_enabled} />}
-                </CardContent>
-              </Card>
-            )}
-          </>
-        )
-      )}
-
-      {!part && <PortalAppLinksCard />}
+        {part === 'public' ? (
+          <Button disabled={saving} onClick={() => void savePublicDownload(!access)}>
+            {saving ? 'Сохранение…' : access ? 'Закрыть доступ по ссылке' : 'Открыть доступ по ссылке'}
+          </Button>
+        ) : (
+          <Button variant="outline" asChild>
+            <Link to="/settings/config_delivery?part=public">
+              Настроить доступ <ArrowRight />
+            </Link>
+          </Button>
+        )}
+      </section>
+      <div className="vd-files">
+        <RouteResultsPanel showPublicLinks={access} />
+      </div>
+      <div className="st-line">
+        {isEnabled('routing') && (
+          <Link to="/routing">
+            <Route />
+            Маршрутизация
+          </Link>
+        )}
+        {isEnabled('client_portal') && (
+          <Link to="/users?tab=portal">
+            <Users />
+            Портал и коды
+          </Link>
+        )}
+      </div>
     </div>
   )
 }

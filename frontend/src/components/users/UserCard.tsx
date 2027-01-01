@@ -38,7 +38,7 @@ interface UserCardProps {
     data: Partial<UserUpdatePayload>,
     message?: string,
   ) => boolean | void | Promise<boolean | void>
-  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
+  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean; revision?: string }) => void
   onRefresh: () => void
   /** Есть несохранённые изменения плана: закрытие карточки должно предупредить. */
   onDirtyChange?: (dirty: boolean) => void

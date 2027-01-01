@@ -358,19 +358,6 @@
   font-weight: 600;
 }
 
-.mail-quote {
-  float: right;
-  margin: -4px -6px 0 6px;
-  padding: 6px;
-  border-radius: 8px;
-  color: var(--dim);
-}
-
-.mail-quote:hover,.mail-quote:focus-visible {
-  color: var(--mail-accent);
-  background: var(--tint);
-}
-
 .mail-chat:not(.mail-frame .mail-chat) {
   min-height: 320px;
   max-height: 65dvh;
@@ -380,27 +367,76 @@
   overflow-anchor: none;
 }
 
-.mail-chat .mail-template {
-  height: 32px;
-  font-size: 12px;
-  padding: 0 8px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--dim);
-}
-
-.mail-chat .mail-template:hover {
-  color: var(--mail-accent);
-}
-
+/* Support workflows */
+.case-filter{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+.case-filter select{max-width:48%;min-width:0;font-size:12px;background:var(--paper);color:var(--dim);padding:6px 0}
+.case-filter select:has(option:checked:not([value=""])){color:var(--mail-accent)}
+.case-filter option{color:hsl(var(--foreground))}
+.mail-row .case-stage{grid-area:3/2/4/4;font-size:11px;display:flex;align-items:center;gap:6px;color:var(--dim)}
+.mail-row .mail-face{grid-row:1/4}
+.case-stage:before,.case-presence:before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--status,var(--dim))}
+.mail [data-stage="0"]{--status:var(--mail-accent)}
+.mail [data-stage="1"]{--status:#649cec}
+.mail [data-stage="2"]{--status:#dca546}
+.mail [data-stage="3"],.mail [data-live=true]{--status:#39ae85}
+.mail-head{position:relative;min-height:74px;padding-right:150px}
+.mail-head a{margin-bottom:20px;max-width:100%;overflow:hidden}
+.case-head{display:contents}
+.case-presence{position:absolute;bottom:15px;left:69px;right:144px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;color:var(--dim)}
+.case-presence:before{margin-right:5px}
+.case-head select,.case-modal select{border:1px solid var(--line);border-radius:10px;padding:8px;font-size:13px;background:var(--paper);color:inherit}
+.case-head select{position:absolute;right:16px;box-shadow:inset 3px 0 var(--status)}
+.mail-bubble{position:relative;min-width:55px}
+.case-reply{position:absolute;right:-33px;top:50%;transform:translateY(-50%);padding:7px;color:var(--dim)}
+.sent .case-reply{right:auto;left:-33px}
+.case-reply:hover,.case-bar button:hover,.case-file,.mail-bubble a{color:var(--mail-accent)}
+.mail-bubble blockquote,.case-pending{padding:6px 9px;margin-bottom:6px;border-left:2px solid var(--mail-accent);border-radius:5px;background:hsl(var(--background)/.6);font-size:12px;color:var(--dim)}
+.mail-bubble blockquote,.case-pending span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.case-pending,.case-file,.case-bar,.case-bar button,.case-title{display:flex;align-items:center;gap:7px}
+.case-pending span{flex:1}
+.case-bar{margin:-6px 0 6px;gap:5px}
+.case-bar button{color:var(--dim);padding:7px;border-radius:8px;font-size:12px}
+.case-bar button:hover{background:var(--tint)}
+.case-bar b{color:var(--mail-accent)}
+.case-bar button:last-child,.case-pending button{margin-left:auto}
+.case-image img{max-height:160px;border-radius:10px}
+.mail-preview img{max-height:75dvh;max-width:80vw;margin-bottom:10px}
+.case-modal{margin:auto;padding:0;width:min(410px,94vw);max-height:84dvh;background:var(--paper);color:hsl(var(--foreground));border-radius:18px;border:1px solid var(--line);box-shadow:0 20px 70px #0005;font-size:14px}
+.case-modal::backdrop{background:#0008;backdrop-filter:blur(3px)}
+.case-modal>div{padding:18px;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.case-title{font-size:16px;justify-content:space-between;overflow-wrap:anywhere}
+.case-title button{padding:8px}
+.case-choice,.case-modal article,.case-modal textarea{display:block;text-align:left;border:1px solid var(--line);background:hsl(var(--background)/.5);border-radius:11px;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.case-choice:hover,.case-modal textarea:focus{border-color:var(--mail-accent)}
+.case-choice strong,.case-modal article small,.case-modal article strong{display:block;margin-bottom:4px}
+.case-choice svg{display:inline}
+.case-modal p,.case-modal small,.case-tools>p{font-size:13px;color:var(--dim)}
+.case-save{background:var(--mail-accent);color:hsl(var(--primary-foreground));padding:10px;border-radius:10px;font-weight:600}
+.case-save:disabled{opacity:.5}
+@media(max-width:1100px){.case-presence span{display:none}}
 @media(max-width:767px){
-  .mail-chat .mail-template {
-    height: 40px;
-  }
-
-  .mail-quote {
-    padding: 10px;
-  }
-
+ .mail-head{padding:8px 124px 8px 6px;gap:6px;min-height:70px}
+ .mail-head .mail-face{display:none}
+ .case-head select{right:8px;font-size:12px;padding:8px 5px}
+ .case-presence{left:56px;right:119px;font-size:11px;bottom:13px}
+ .case-bar{gap:0;justify-content:space-between}
+ .case-bar button:last-child{margin-left:0}
+ .case-bar button:last-child span{display:none}
+ .case-bar button{padding:9px 6px}
+ .mail-chat .mail-bubble{max-width:calc(100% - 34px)}
+ .case-modal textarea{font-size:16px}
 }
+@media(max-height:650px){.mail-compose textarea{max-height:68px}.mail-tip{margin:0}}
+
+.mail-tools .case-filter h1{font-size:21px}
+.mail-head:has(.case-presence)>span,.mail-head:has(.case-presence)>a{margin-bottom:20px}
+.mail-head:not(:has(.case-presence)) a{margin-bottom:0}
+.case-bar{flex-wrap:wrap}
+.case-modal button:disabled,.case-bar button:disabled{opacity:.55}
+.case-tools .case-pending span{min-width:0}
+.mail-chat .mail-bubble{min-width:0;max-width:min(calc(100% - 34px),540px)}
+.case-modal>div{max-height:84dvh;overflow:auto;overscroll-behavior:contain}
+.case-modal textarea{min-height:84px;resize:vertical}
+.case-title button{flex:none}
+.case-bar button:focus-visible,.case-reply:focus-visible{outline:2px solid var(--mail-accent)}
+@media(max-width:480px){.case-bar button span{display:none}.case-bar button{min-width:40px;min-height:40px;justify-content:center}}

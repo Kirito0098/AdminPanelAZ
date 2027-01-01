@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './RelayOperations.css'
+import './backups.css'
 import { useNode } from '@/context/NodeContext'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -21,11 +22,13 @@ import {
   Shield,
   Trash2,
   Upload,
-  X,
+  Pin,
+  Pencil,
 } from 'lucide-react'
 import {
   ApiError,
   createBackup,
+  labelBackup,
   deleteBackup,
   deletePreRestoreSnapshot,
   downloadBackup,
@@ -222,12 +225,15 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
   const { isEnabled } = useFeatureModules()
   const awg2Enabled = isEnabled('awg2')
   const [backups, setBackups] = useState<BackupEntry[]>([])
+  const [editArchive, setEditArchive] = useState<BackupEntry | null>(null)
+  const [comment, setComment] = useState('')
+  const [pinned, setPinned] = useState(false)
   const [archiveQuery, setArchiveQuery] = useState('')
   const matches = useMemo(() => {
     const term = archiveQuery.trim().toLowerCase()
     return term
       ? backups.filter((b) =>
-          [b.file_name, b.node_name, b.summary, ...b.components.map((k) => COMPONENT_LABELS[k] ?? k)]
+          [b.file_name, b.comment, b.node_name, b.summary, ...b.components.map((k) => COMPONENT_LABELS[k] ?? k)]
             .join(' ')
             .toLowerCase()
             .includes(term),
@@ -403,6 +409,40 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
     return true
   }
 
+  const archiveLabel = (
+    <div className="space-y-3">
+      <Label htmlFor="archive-comment">Комментарий</Label>
+      <Input
+        id="archive-comment"
+        maxLength={120}
+        value={comment}
+        disabled={backupBusy}
+        onChange={(event) => setComment(event.target.value)}
+        placeholder="Например, перед обновлением"
+      />
+      <label className="bk-choice">
+        Закрепить архив панели
+        <input type="checkbox" checked={pinned} disabled={backupBusy} onChange={(e) => setPinned(e.target.checked)} />
+      </label>
+      {pinned && <small>Хранится сверх лимита. Для удаления сначала открепите архив.</small>}
+    </div>
+  )
+  const saveLabel = async () => {
+    if (!editArchive || backupBusyRef.current) return
+    backupBusyRef.current = true
+    setBackupBusy(true)
+    try {
+      await labelBackup(editArchive.file_name, comment.trim(), pinned)
+      setEditArchive(null)
+      await refreshLists()
+    } catch (err) {
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить описание архива')
+    } finally {
+      backupBusyRef.current = false
+      setBackupBusy(false)
+    }
+  }
+
   const handleSendTelegram = async () => {
     if (
       blocked ||
@@ -414,7 +454,14 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
     setBackupBusy(true)
     try {
       const entry = await withInline(async () => {
-        const created = await createBackup(includeConfigs, includeAntizapretBackup, true, includeAwg2Backup)
+        const created = await createBackup(
+          includeConfigs,
+          includeAntizapretBackup,
+          true,
+          includeAwg2Backup,
+          ...(pinned || comment.trim() ? [{ comment: comment.trim(), pinned }] : []),
+        )
+        setCreateOpen(false)
         await refreshLists()
         return created
       }, 'Создание и отправка в Telegram...')
@@ -443,7 +490,14 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
     setBackupBusy(true)
     try {
       const entry = await withInline(async () => {
-        const created = await createBackup(includeConfigs, includeAntizapretBackup, false, includeAwg2Backup)
+        const created = await createBackup(
+          includeConfigs,
+          includeAntizapretBackup,
+          false,
+          includeAwg2Backup,
+          ...(pinned || comment.trim() ? [{ comment: comment.trim(), pinned }] : []),
+        )
+        setCreateOpen(false)
         await refreshLists()
         return created
       }, 'Создание копии...')
@@ -664,7 +718,11 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
             type="button"
             size="sm"
             className="h-9 gap-1.5"
-            onClick={() => setCreateOpen((v) => !v)}
+            onClick={() => {
+              setPinned(false)
+              setComment('')
+              setCreateOpen(true)
+            }}
             aria-expanded={createOpen}
             disabled={blocked || backupBusy}
           >
@@ -730,192 +788,206 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
           )}
         </>
       )}
-      {createOpen && !blocked && (
-        <Card className="border-primary/25 ring-1 ring-primary/10">
-          <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 space-y-0">
-            <div className="flex min-w-0 items-start gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                <Archive size={16} aria-hidden />
-              </span>
-              <div className="min-w-0">
-                <CardTitle>Создать резервную копию</CardTitle>
-                <CardDescription className="mt-1">
-                  Кнопка «Создать копию» всегда делает архив AdminPanel; опции ниже добавляют списки AntiZapret, слой
-                  AWG 2.0 и отдельный архив VPN
-                </CardDescription>
-              </div>
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 shrink-0"
-              onClick={() => setCreateOpen(false)}
-              aria-label="Скрыть форму"
-            >
-              <X size={16} />
-            </Button>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              <BackupScopeBlock
-                icon={LayoutDashboard}
-                title="AdminPanel"
-                subtitle="Один файл adminpanelaz_*.tar.gz на сервере панели — отображается в списке «Архивы» ниже"
-              >
-                <div className="space-y-3">
-                  <p className="text-xs font-medium text-foreground">Всегда входит в копию:</p>
-                  <IncludedItemsList items={ADMIN_PANEL_ALWAYS_INCLUDED} />
-                  <p className="text-xs text-muted-foreground">
-                    Nginx/TLS портала в архив не входят. После восстановления откройте{' '}
-                    <Link
-                      to="/users?tab=portal"
-                      className="font-medium text-foreground underline-offset-2 hover:underline"
-                    >
-                      Абоненты → Портал и коды
-                    </Link>{' '}
-                    → «Настроить под текущую публикацию».
+      <AppDialog
+        open={editArchive !== null}
+        onOpenChange={(v) => {
+          if (!v && !backupBusy) setEditArchive(null)
+        }}
+        className="bk-dialog"
+        title="Описание архива"
+        description={editArchive?.file_name}
+        icon={Pencil}
+        footer={
+          <Button disabled={backupBusy} onClick={() => void saveLabel()}>
+            Сохранить
+          </Button>
+        }
+      >
+        {editArchive && archiveLabel}
+      </AppDialog>
+      <AppDialog
+        open={createOpen && !blocked}
+        onOpenChange={(v) => {
+          if (!backupBusy) setCreateOpen(v)
+        }}
+        className="bk-dialog"
+        title="Создать резервную копию"
+        size="xl"
+        icon={Archive}
+        description="Копия панели и архив VPN хранятся отдельно. Проверьте состав перед созданием."
+      >
+        <div className="space-y-4">
+          {!nodeMode && archiveLabel}
+          {!pinned && settings && !nodeMode && backups.filter((b) => !b.pinned).length >= settings.retention_count && (
+            <SettingsAlert variant="warning" title="После создания сработает лимит хранения">
+              {backups
+                .filter((b) => !b.pinned)
+                .slice(settings.retention_count - 1)
+                .map((b) => (
+                  <p key={b.file_name} className="break-all">
+                    {b.file_name}
                   </p>
+                ))}
+            </SettingsAlert>
+          )}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <BackupScopeBlock
+              icon={LayoutDashboard}
+              title="AdminPanel"
+              subtitle="Один файл adminpanelaz_*.tar.gz на сервере панели — отображается в списке «Архивы» ниже"
+            >
+              <div className="space-y-3">
+                <p className="text-xs font-medium text-foreground">Всегда входит в копию:</p>
+                <IncludedItemsList items={ADMIN_PANEL_ALWAYS_INCLUDED} />
+                <p className="text-xs text-muted-foreground">
+                  Nginx/TLS портала в архив не входят. После восстановления откройте{' '}
+                  <Link
+                    to="/users?tab=portal"
+                    className="font-medium text-foreground underline-offset-2 hover:underline"
+                  >
+                    Абоненты → Портал и коды
+                  </Link>{' '}
+                  → «Настроить под текущую публикацию».
+                </p>
+                <OptionCard
+                  icon={ListTree}
+                  label="Добавить списки маршрутизации AntiZapret"
+                  description="include/exclude-hosts и IP-списки с VPN-сервера — в тот же архив AdminPanel, не отдельный файл"
+                  disabled={replica}
+                  checked={includeConfigs}
+                  onChange={setIncludeConfigs}
+                />
+                {awg2Enabled && (
                   <OptionCard
-                    icon={ListTree}
-                    label="Добавить списки маршрутизации AntiZapret"
-                    description="include/exclude-hosts и IP-списки с VPN-сервера — в тот же архив AdminPanel, не отдельный файл"
-                    disabled={replica}
-                    checked={includeConfigs}
-                    onChange={setIncludeConfigs}
+                    icon={Shield}
+                    label="Добавить слой AWG 2.0"
+                    description="Узкий overlay AWG 2.0 в тот же архив AdminPanel, если слой установлен на VPN-узле"
+                    disabled={replica || activeNode?.awg2_installed === false}
+                    checked={includeAwg2Backup}
+                    onChange={setIncludeAwg2Backup}
                   />
-                  {awg2Enabled && (
-                    <OptionCard
-                      icon={Shield}
-                      label="Добавить слой AWG 2.0"
-                      description="Узкий overlay AWG 2.0 в тот же архив AdminPanel, если слой установлен на VPN-узле"
-                      disabled={replica || activeNode?.awg2_installed === false}
-                      checked={includeAwg2Backup}
-                      onChange={setIncludeAwg2Backup}
-                    />
+                )}
+              </div>
+            </BackupScopeBlock>
+
+            <BackupScopeBlock
+              icon={Server}
+              title="AntiZapret (VPN-сервер)"
+              subtitle={
+                includeAntizapretBackup
+                  ? 'Отдельный файл на VPN-узле; при отправке в Telegram — второе вложение'
+                  : 'Отдельный файл на VPN-узле; сейчас не создаётся и в Telegram не уходит'
+              }
+            >
+              <OptionCard
+                icon={Server}
+                disabled={nodeMode || replica}
+                label="Создать полный архив VPN"
+                description="Отдельный файл backup-*.tar.gz на VPN-узле (не в списке «Архивы» панели). Восстановление — на VPN-сервере, не через «Восстановить» panel-архива."
+                checked={includeAntizapretBackup}
+                onChange={setIncludeAntizapretBackup}
+              />
+            </BackupScopeBlock>
+          </div>
+
+          {settingsDraft && isEnabled('telegram') && (
+            <div className="space-y-3 rounded-lg border border-dashed bg-muted/10 p-4">
+              <div>
+                <p className="text-xs font-medium text-foreground">Telegram</p>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  В чат уходят <strong className="text-foreground">отдельные файлы</strong> — не один общий архив.
+                  Состав зависит от галочек выше.
+                </p>
+              </div>
+              <ul className="space-y-1 rounded-lg border bg-card/60 px-3 py-2">
+                {telegramDeliveryPlan.map((line) => (
+                  <li key={line} className="flex gap-2 text-xs text-muted-foreground">
+                    <Send size={12} className="mt-0.5 shrink-0 text-primary" />
+                    <span>{line}</span>
+                  </li>
+                ))}
+              </ul>
+              <OptionCard
+                icon={Send}
+                label="Дублировать в Telegram при «Создать копию»"
+                description="Те же файлы, что и при ручной отправке. Нужно сохранить кнопкой «Сохранить настройки»"
+                checked={settingsDraft.telegram_on_backup}
+                onChange={(checked) => patchDraft({ telegram_on_backup: checked })}
+              />
+              <div className="space-y-2 rounded-lg border bg-card/50 p-4">
+                <div className="flex items-start gap-2">
+                  <Shield size={16} className="mt-0.5 shrink-0 text-primary" />
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-sm font-medium">Пароль бэкапа для Telegram</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      Нужен, чтобы отправлять архивы в группу или канал. Пароль хранится только в панели и не уходит в
+                      Telegram. Без пароля бэкапы уходят только в личные чаты.
+                      {settings?.backup_password_set ? ' Сейчас пароль задан.' : ' Сейчас пароль не задан.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="backup-password">Новый пароль</Label>
+                  <Input
+                    id="backup-password"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder={settings?.backup_password_set ? '••••••••' : 'Задать пароль'}
+                    value={backupPasswordDraft}
+                    disabled={clearBackupPassword}
+                    onChange={(e) => {
+                      setBackupPasswordDraft(e.target.value)
+                      if (e.target.value) setClearBackupPassword(false)
+                    }}
+                  />
+                  {settings?.backup_password_set && (
+                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={clearBackupPassword}
+                        onChange={(e) => {
+                          setClearBackupPassword(e.target.checked)
+                          if (e.target.checked) setBackupPasswordDraft('')
+                        }}
+                      />
+                      Сбросить пароль
+                    </label>
                   )}
                 </div>
-              </BackupScopeBlock>
-
-              <BackupScopeBlock
-                icon={Server}
-                title="AntiZapret (VPN-сервер)"
-                subtitle={
-                  includeAntizapretBackup
-                    ? 'Отдельный файл на VPN-узле; при отправке в Telegram — второе вложение'
-                    : 'Отдельный файл на VPN-узле; сейчас не создаётся и в Telegram не уходит'
-                }
-              >
-                <OptionCard
-                  icon={Server}
-                  disabled={nodeMode || replica}
-                  label="Создать полный архив VPN"
-                  description="Отдельный файл backup-*.tar.gz на VPN-узле (не в списке «Архивы» панели). Восстановление — на VPN-сервере, не через «Восстановить» panel-архива."
-                  checked={includeAntizapretBackup}
-                  onChange={setIncludeAntizapretBackup}
-                />
-              </BackupScopeBlock>
-            </div>
-
-            {settingsDraft && isEnabled('telegram') && (
-              <div className="space-y-3 rounded-lg border border-dashed bg-muted/10 p-4">
-                <div>
-                  <p className="text-xs font-medium text-foreground">Telegram</p>
-                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    В чат уходят <strong className="text-foreground">отдельные файлы</strong> — не один общий архив.
-                    Состав зависит от галочек выше.
-                  </p>
-                </div>
-                <ul className="space-y-1 rounded-lg border bg-card/60 px-3 py-2">
-                  {telegramDeliveryPlan.map((line) => (
-                    <li key={line} className="flex gap-2 text-xs text-muted-foreground">
-                      <Send size={12} className="mt-0.5 shrink-0 text-primary" />
-                      <span>{line}</span>
-                    </li>
-                  ))}
-                </ul>
-                <OptionCard
-                  icon={Send}
-                  label="Дублировать в Telegram при «Создать копию»"
-                  description="Те же файлы, что и при ручной отправке. Нужно сохранить кнопкой «Сохранить настройки»"
-                  checked={settingsDraft.telegram_on_backup}
-                  onChange={(checked) => patchDraft({ telegram_on_backup: checked })}
-                />
-                <div className="space-y-2 rounded-lg border bg-card/50 p-4">
-                  <div className="flex items-start gap-2">
-                    <Shield size={16} className="mt-0.5 shrink-0 text-primary" />
-                    <div className="min-w-0 space-y-1">
-                      <p className="text-sm font-medium">Пароль бэкапа для Telegram</p>
-                      <p className="text-xs leading-relaxed text-muted-foreground">
-                        Нужен, чтобы отправлять архивы в группу или канал. Пароль хранится только в панели и не уходит в
-                        Telegram. Без пароля бэкапы уходят только в личные чаты.
-                        {settings?.backup_password_set ? ' Сейчас пароль задан.' : ' Сейчас пароль не задан.'}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="backup-password">Новый пароль</Label>
-                    <Input
-                      id="backup-password"
-                      type="password"
-                      autoComplete="new-password"
-                      placeholder={settings?.backup_password_set ? '••••••••' : 'Задать пароль'}
-                      value={backupPasswordDraft}
-                      disabled={clearBackupPassword}
-                      onChange={(e) => {
-                        setBackupPasswordDraft(e.target.value)
-                        if (e.target.value) setClearBackupPassword(false)
-                      }}
-                    />
-                    {settings?.backup_password_set && (
-                      <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                        <input
-                          type="checkbox"
-                          checked={clearBackupPassword}
-                          onChange={(e) => {
-                            setClearBackupPassword(e.target.checked)
-                            if (e.target.checked) setBackupPasswordDraft('')
-                          }}
-                        />
-                        Сбросить пароль
-                      </label>
-                    )}
-                  </div>
-                </div>
               </div>
-            )}
-
-            <div className="flex flex-col gap-2 border-t pt-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
-              <Button
-                variant={isSettingsDirty ? 'default' : 'outline'}
-                className="gap-1.5 sm:mr-auto"
-                disabled={!isSettingsDirty || savingSettings}
-                onClick={() => void saveSettingsDraft()}
-              >
-                <Save size={16} />
-                {savingSettings ? 'Сохранение...' : 'Сохранить настройки'}
-              </Button>
-              {isEnabled('telegram') && (
-                <Button
-                  variant="outline"
-                  className="gap-1.5"
-                  onClick={() => void handleSendTelegram()}
-                  disabled={backupBusy}
-                >
-                  <Send size={16} />
-                  {includeAntizapretBackup
-                    ? `Отправить в Telegram (${telegramDeliveryPlan.length} ${pluralRu(telegramDeliveryPlan.length, ['файл', 'файла', 'файлов'])})`
-                    : 'Отправить в Telegram (1 файл)'}
-                </Button>
-              )}
-              <Button onClick={() => void handleCreate()} className="gap-1.5" disabled={backupBusy}>
-                <Archive size={16} />
-                Создать копию
-              </Button>
             </div>
-          </CardContent>
-        </Card>
-      )}
+          )}
+
+          <div className="flex flex-col gap-2 border-t pt-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
+            <Button
+              variant={isSettingsDirty ? 'default' : 'outline'}
+              className="gap-1.5 sm:mr-auto"
+              disabled={!isSettingsDirty || savingSettings}
+              onClick={() => void saveSettingsDraft()}
+            >
+              <Save size={16} />
+              {savingSettings ? 'Сохранение...' : 'Сохранить настройки'}
+            </Button>
+            {isEnabled('telegram') && (
+              <Button
+                variant="outline"
+                className="gap-1.5"
+                onClick={() => void handleSendTelegram()}
+                disabled={backupBusy}
+              >
+                <Send size={16} />
+                {includeAntizapretBackup
+                  ? `Отправить в Telegram (${telegramDeliveryPlan.length} ${pluralRu(telegramDeliveryPlan.length, ['файл', 'файла', 'файлов'])})`
+                  : 'Отправить в Telegram (1 файл)'}
+              </Button>
+            )}
+            <Button onClick={() => void handleCreate()} className="gap-1.5" disabled={backupBusy}>
+              <Archive size={16} />
+              Создать копию
+            </Button>
+          </div>
+        </div>
+      </AppDialog>
 
       {!nodeMode && (
         <>
@@ -1027,7 +1099,11 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
                         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-2">
-                              <p className="min-w-0 break-all font-mono text-sm font-medium">{b.file_name}</p>
+                              {b.pinned && <Pin size={16} aria-label="Закреплено" className="text-primary" />}
+                              <div className="min-w-0 break-all">
+                                {b.comment && <b>{b.comment}</b>}
+                                <p className="font-mono text-sm">{b.file_name}</p>
+                              </div>
                               {b.encrypted && (
                                 <Badge variant="secondary" className="text-[10px]">
                                   Под паролем
@@ -1052,6 +1128,18 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
                             </div>
                           </div>
                           <div className="flex flex-wrap gap-2 lg:shrink-0">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              aria-label={'Описание архива ' + b.file_name}
+                              onClick={() => {
+                                setPinned(!!b.pinned)
+                                setComment(b.comment ?? '')
+                                setEditArchive(b)
+                              }}
+                            >
+                              <Pencil size={15} />
+                            </Button>
                             <Button
                               variant="outline"
                               size="sm"
@@ -1082,6 +1170,7 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
                               variant="outline"
                               size="sm"
                               className="gap-1.5 border-destructive/30 text-destructive hover:bg-destructive/10"
+                              disabled={!!b.pinned}
                               onClick={() => handleDelete(b.file_name)}
                             >
                               <Trash2 size={14} />

@@ -3,6 +3,8 @@ import { Copy, KeyRound, Loader2, X } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { getConfigs } from '@/api/configs'
 import { createUnlockCode, type UnlockCodeProtocol } from '@/api/unlockCodes'
+import { Days } from '@/components/shared/RelayOverlays'
+import DatePickerField from '@/components/ui/DatePickerField'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -298,17 +300,17 @@ export default function UnlockCodeCreateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92dvh] max-w-lg overflow-y-auto">
+      <DialogContent className="rx-key max-h-[92dvh] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <KeyRound size={18} />
-            Создание ключа продления
+            Ключ продления
           </DialogTitle>
           <DialogDescription>
             {boundUser
               ? `Ключ выдан абоненту ${boundUser.username}: при активации продлевается его срок и все профили на всех узлах.`
               : profileBound
-                ? 'Ключ привязан к профилю клиента: при активации продлевается общий срок по всем протоколам профиля.'
+                ? 'Ключ продлит доступ по всем протоколам выбранного профиля.'
                 : 'Без списка клиентов ключ может активировать любой клиент с пересечением по выбранным протоколам.'}
           </DialogDescription>
         </DialogHeader>
@@ -374,16 +376,16 @@ export default function UnlockCodeCreateDialog({
                 onChange={(event) => setGrantDays(event.target.value)}
                 autoFocus
               />
+              <Days value={grantDays} set={setGrantDays} renew />
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="unlock-code-expires">Срок жизни кода</Label>
-              <Input
+              <Label htmlFor="unlock-code-expires">Код действует до</Label>
+              <DatePickerField
                 id="unlock-code-expires"
-                type="date"
-                min={new Date().toLocaleDateString('en-CA')}
+                fromDate={new Date()}
                 value={codeExpiresAt}
-                onChange={(event) => setCodeExpiresAt(event.target.value)}
+                onChange={setCodeExpiresAt}
               />
             </div>
           </div>
@@ -402,23 +404,25 @@ export default function UnlockCodeCreateDialog({
               <div className="grid grid-cols-2 gap-2">
               <Button
                 type="button"
+                aria-pressed={mode === 'single'}
                 variant={mode === 'single' ? 'default' : 'outline'}
                 onClick={() => {
                   setMode('single')
                   setMaxRedemptions('1')
                 }}
               >
-                Single
+                Одноразовый
               </Button>
               <Button
                 type="button"
+                aria-pressed={mode === 'multi'}
                 variant={mode === 'multi' ? 'default' : 'outline'}
                 onClick={() => {
                   setMode('multi')
                   if (maxRedemptions === '1') setMaxRedemptions('10')
                 }}
               >
-                Multi
+                Многоразовый
               </Button>
             </div>
           </div>
@@ -441,7 +445,7 @@ export default function UnlockCodeCreateDialog({
           {!boundUser && (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <Label htmlFor="unlock-client-search">Клиенты (опционально)</Label>
+                <Label htmlFor="unlock-client-search">Клиенты</Label>
               <span className="text-xs text-muted-foreground">{clientsHint}</span>
             </div>
             {selectedClients.length > 0 && (
@@ -461,54 +465,51 @@ export default function UnlockCodeCreateDialog({
                 ))}
               </div>
             )}
-            {profileBound && (
-              <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
-                Ключ привязан к профилю: при активации продлевается общий срок по всем протоколам клиента на
-                узле портала.
+            <details className="rx-picker">
+              <summary>Выбрать клиентов</summary>
+              <Input
+                id="unlock-client-search"
+                value={clientSearch}
+                onChange={(event) => setClientSearch(event.target.value)}
+                placeholder="Поиск клиента…"
+                autoComplete="off"
+              />
+              <div className="max-h-36 overflow-y-auto rounded-lg border bg-muted/10">
+                {clientsLoading ? (
+                  <div className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground">
+                    <Loader2 size={14} className="animate-spin" />
+                    Загрузка клиентов…
+                  </div>
+                ) : filteredClientOptions.length === 0 ? (
+                  <div className="px-3 py-3 text-xs text-muted-foreground">
+                    {clientsError
+                      ? 'Не удалось загрузить список клиентов'
+                      : clientOptions.length === 0
+                      ? 'Нет клиентов для выбора'
+                      : 'Ничего не найдено'}
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-border/60">
+                    {filteredClientOptions.slice(0, 40).map((client) => (
+                      <li key={client.name}>
+                        <button
+                          type="button"
+                          className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-muted/50"
+                          onClick={() => addClient(client.name)}
+                        >
+                          <span className="min-w-0 truncate font-medium">{client.name}</span>
+                          <span className="flex shrink-0 flex-wrap justify-end gap-1">
+                            {client.protocols.map((protocol) => (
+                              <ProtocolBadge key={protocol} protocol={protocol} />
+                            ))}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
-            )}
-            <Input
-              id="unlock-client-search"
-              value={clientSearch}
-              onChange={(event) => setClientSearch(event.target.value)}
-              placeholder="Поиск клиента…"
-              autoComplete="off"
-            />
-            <div className="max-h-36 overflow-y-auto rounded-lg border bg-muted/10">
-              {clientsLoading ? (
-                <div className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground">
-                  <Loader2 size={14} className="animate-spin" />
-                  Загрузка клиентов…
-                </div>
-              ) : filteredClientOptions.length === 0 ? (
-                <div className="px-3 py-3 text-xs text-muted-foreground">
-                  {clientsError
-                    ? 'Не удалось загрузить список клиентов'
-                    : clientOptions.length === 0
-                    ? 'Нет клиентов для выбора'
-                    : 'Ничего не найдено'}
-                </div>
-              ) : (
-                <ul className="divide-y divide-border/60">
-                  {filteredClientOptions.slice(0, 40).map((client) => (
-                    <li key={client.name}>
-                      <button
-                        type="button"
-                        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-muted/50"
-                        onClick={() => addClient(client.name)}
-                      >
-                        <span className="min-w-0 truncate font-medium">{client.name}</span>
-                        <span className="flex shrink-0 flex-wrap justify-end gap-1">
-                          {client.protocols.map((protocol) => (
-                            <ProtocolBadge key={protocol} protocol={protocol} />
-                          ))}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            </details>
           </div>
           )}
 

@@ -294,3 +294,24 @@ describe('ChatThread поле ответа', () => {
     expect(field.maxLength).toBe(4096 - 'Сообщение от администратора:'.length - 1)
   })
 })
+
+it('повторяет ответ с исходным вложением и цитатой, затем очищает их для новой отправки', async () => {
+  messagesApi.sendUserMessage.mockReset()
+    .mockRejectedValueOnce(new Error())
+    .mockResolvedValue({ message: message(8, false), delivered: true, warning: null })
+  const { container } = render(<ChatThread userId={2} />)
+  await flush()
+  const file = new File(['report'], 'report.txt', { type: 'text/plain' })
+  fireEvent.click(container.querySelector('.case-reply')!)
+  fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } })
+  const field = screen.getByRole('textbox')
+  for (const n of [1, 2]) {
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await flush()
+    expect(messagesApi.sendUserMessage).toHaveBeenNthCalledWith(n, 2, '', { file, reply_to_id: 1 })
+  }
+  fireEvent.change(field, { target: { value: 'next' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  await flush()
+  expect(messagesApi.sendUserMessage).toHaveBeenNthCalledWith(3, 2, 'next')
+})

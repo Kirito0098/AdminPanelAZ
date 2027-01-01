@@ -162,3 +162,15 @@ def test_blank_client_is_rejected(monkeypatch, client):
     monkeypatch.setattr(sessions, "lookup_ips_geo", lambda ips, **kw: {})
     assert sessions.fetch_client_sessions(db, [1], client) == {"error": "client is required"}
     db.close()
+
+
+def test_session_breakdown_filters_profile_protocol():
+    with _session() as db:
+        _add_session(db, session_key="a", real_address="192.0.2.1:1")
+        _add_session(db, session_key="b", real_address="192.0.2.2:2")
+        db.flush()
+        db.query(TrafficSessionState).filter_by(session_key="b").one().profile = "vpn-wg"
+        db.commit()
+        result = sessions.fetch_client_sessions(db, 1, "client", protocol="wireguard")
+        assert result["total_sessions"] == 1
+        assert result["by_source"][0]["client_ip"] == "192.0.2.2"

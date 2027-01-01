@@ -1,3 +1,4 @@
+import DeleteImpact from '@/components/users/DeleteImpact'
 import '@/components/users/subscribers.css'
 import DirectoryHead from '@/components/users/DirectoryHead'
 import { buildApproveRequestPayload } from '@/lib/approveRequestPayload'
@@ -23,6 +24,7 @@ import {
   approveRequest,
   createProvisionedUser,
   createUserFromExisting,
+  previewUserDelete,
   deleteProvisionedUser,
   downloadBulkNodesReport,
   extendUserAccess,
@@ -430,9 +432,9 @@ export default function UsersPage() {
   const pageId = Number.isSafeInteger(routeId) && routeId > 0 ? routeId : null
   const detailId = pageId ?? dialogId
 
-  const performDeleteUser = async (user: DeletableUser, deleteConfigs: boolean) => {
+  const performDeleteUser = async (user: DeletableUser, deleteConfigs: boolean, revision?: string) => {
     try {
-      const result = await deleteProvisionedUser(user.id, deleteConfigs)
+      const result = await deleteProvisionedUser(user.id, deleteConfigs, revision)
       success(
         result.task_id
           ? `Удаление «${user.username}» запущено`
@@ -448,10 +450,17 @@ export default function UsersPage() {
     }
   }
 
-  const handleDeleteUser = (user: DeletableUser, opts?: { skipConfirm?: boolean; deleteConfigs?: boolean }) => {
+  const handleDeleteUser = async (user: DeletableUser, opts?: { skipConfirm?: boolean; deleteConfigs?: boolean; revision?:string }) => {
     const deleteConfigs = opts?.deleteConfigs ?? true
-    if (opts?.skipConfirm) {
-      void performDeleteUser(user, deleteConfigs)
+    if (opts?.skipConfirm && opts.revision) {
+      void performDeleteUser(user, deleteConfigs, opts.revision)
+      return
+    }
+    let plan
+    try {
+      plan=await previewUserDelete([user.id])
+    } catch (error) {
+      notifyError(error instanceof Error ? error.message : 'Не удалось проверить профили')
       return
     }
     confirm({
@@ -459,7 +468,8 @@ export default function UsersPage() {
       description: (
         <>
           Аккаунт «<strong>{user.username}</strong>» будет удалён без возможности восстановления.
-          {user.client_base_name
+          <DeleteImpact plan={plan}/>
+          {plan.planned
             ? ' Конфиги по плану панель удалит на серверах, остальные перейдут вам заблокированными.'
             : ' Панель удалит все конфиги абонента с серверов. Чтобы оставить их себе, откройте «Аккаунт» в профиле абонента и при удалении снимите галочку «Удалить конфиги с серверов».'}
           {' '}Если узел недоступен, очистка продолжится после его подключения.
@@ -467,7 +477,7 @@ export default function UsersPage() {
       ),
       confirmLabel: 'Удалить',
       destructive: true,
-      onConfirm: () => performDeleteUser(user, deleteConfigs),
+      onConfirm: () => performDeleteUser(user, deleteConfigs, plan.revision),
     })
   }
 
@@ -675,7 +685,7 @@ export default function UsersPage() {
         }}
         onSave={(id, data, message) => handleSaveUser(id, data, message)}
         onDelete={(user, options) =>
-          void handleDeleteUser(user, { skipConfirm: true, deleteConfigs: options?.deleteConfigs })
+          void handleDeleteUser(user, { skipConfirm: true, deleteConfigs: options?.deleteConfigs, revision:options?.revision })
         }
       />
     ) : null
@@ -1189,7 +1199,7 @@ function UserCardView({
   onBack: () => void
   onDirtyChange: (dirty: boolean) => void
   onSave: (id: number, data: Partial<UserUpdatePayload>, message?: string) => boolean | void | Promise<boolean | void>
-  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
+  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean; revision?: string }) => void
 }) {
   const [card, setCard] = useState<UserProvisioningCard | null>(null)
   const [loading, setLoading] = useState(true)

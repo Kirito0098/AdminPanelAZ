@@ -52,7 +52,7 @@
  .rp-shell>header{margin-bottom:2px}
  .rp-main .rp-primary{width:100%}
  .rp .rp-download a{width:auto;min-width:0}
- .rp-main [class*=sm\\:flex-row]{flex-wrap:wrap}
+ .rp-main [class*="sm:flex-row"]{flex-wrap:wrap}
 }
 @media(max-width:420px){.rp-shell{padding-inline:12px}.rp-side section,.rp-main>section{padding:12px}.rp [aria-pressed]{padding:6px 9px}.rp .rp-download a:first-child:not([download]){width:100%}}
 

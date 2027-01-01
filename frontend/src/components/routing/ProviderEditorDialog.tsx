@@ -74,7 +74,7 @@ export default function ProviderEditorDialog({
   }, [open, filename, notifyError, latestLoad, reloadKey])
 
   const handleSave = async () => {
-    if (!filename || loadedFilename !== filename) return
+    if (readonly || saving || !filename || loadedFilename !== filename) return
     setSaving(true)
     try {
       const result = await saveRoutingProviderContent(filename, content)
@@ -93,7 +93,7 @@ export default function ProviderEditorDialog({
   }
 
   const requestSave = () => {
-    if (!filename || loadedFilename !== filename) return
+    if (readonly || saving || !filename || loadedFilename !== filename) return
     if (!content.trim()) {
       setConfirmEmpty(true)
       return
@@ -103,7 +103,7 @@ export default function ProviderEditorDialog({
 
   return (
     <>
-      <AppDialog
+      <AppDialog className="rt-modal rt-editor"
         open={open}
         onOpenChange={onOpenChange}
         title={
@@ -114,7 +114,7 @@ export default function ProviderEditorDialog({
         }
         description={
           filename
-            ? `Редактирование ${filename}${cidrCount != null ? ` · ${cidrCount} CIDR` : ''}`
+            ? `Файл на узле · ${filename}${cidrCount != null ? ` · ${cidrCount} CIDR` : ''}`
             : undefined
         }
         footer={
@@ -153,16 +153,18 @@ export default function ProviderEditorDialog({
                 Файл пуст — сохранение очистит список провайдера на узле.
               </p>
             )}
+            <div className="rt-editor-label"><strong>Сети IPv4</strong><span>По одной сети в строке</span></div>
             <Textarea
+              disabled={readonly || saving}
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              aria-label="Сети провайдера" className="min-h-[min(42dvh,24rem)] rounded-xl font-mono text-xs leading-6"
+              aria-label="Сети провайдера" className="rounded-xl font-mono text-xs leading-6"
               spellCheck={false}
             />
           </>
         )}
       </AppDialog>
-      <ConfirmDialog
+      <ConfirmDialog className="rt-modal rt-confirm"
         open={confirmEmpty}
         onOpenChange={setConfirmEmpty}
         title="Очистить файл провайдера?"

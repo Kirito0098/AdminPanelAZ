@@ -19,6 +19,7 @@ from app.schemas import (
     OpenVpnTuningUpdate,
 )
 from app.services.action_log import log_action
+from app.services import openvpn_comparison
 from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.node_sync.groups import (
     find_sync_group_for_primary,
@@ -154,6 +155,18 @@ def _enqueue_replica_apply(db: Session, operation: str, params: dict, username: 
     )
 
 
+@router.get("/comparison")
+def comparison(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return openvpn_comparison.comparison(db)
+
+
+@router.put("/snapshot")
+def snapshot(
+    payload: openvpn_comparison.SnapshotAction, db: Session = Depends(get_db), user: User = Depends(require_admin)
+):
+    return openvpn_comparison.restore(db, user, payload)
+
+
 @router.put("/mtu", response_model=OpenVpnTuningStateOut)
 def apply_mtu(
     payload: OpenVpnMtuUpdate,
@@ -174,6 +187,7 @@ def apply_mtu(
         {"openvpn_mtu": payload.openvpn, "wireguard_mtu": payload.wireguard},
         current_user.username,
     )
+    openvpn_comparison.remember(db, get_active_node(db).id, {"mtu_openvpn": payload.openvpn, "mtu_wireguard": payload.wireguard})
     log_action(
         db,
         action="openvpn_mtu",
@@ -202,6 +216,7 @@ def apply_dco(
     replica_task_id = _enqueue_replica_apply(
         db, "openvpn_dco", {"enabled": payload.enabled}, current_user.username
     )
+    openvpn_comparison.remember(db, get_active_node(db).id, {"dco": "on" if payload.enabled else "off"})
     log_action(
         db,
         action="openvpn_dco",

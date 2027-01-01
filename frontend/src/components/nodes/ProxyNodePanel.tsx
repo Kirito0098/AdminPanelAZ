@@ -1,12 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ExternalLink, Loader2, RefreshCw, Save } from 'lucide-react'
-import {
-  ApiError,
-  getProxyNodeStatus,
-  putProxyDestination,
-  putProxyNodeStatus,
-  updateNode,
-} from '@/api/client'
+import { ApiError, getProxyNodeStatus, putProxyDestination, putProxyNodeStatus, updateNode } from '@/api/client'
 import ProxyLinkSelect from '@/components/proxy/ProxyLinkSelect'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
@@ -35,12 +29,7 @@ type ProxyNodePanelProps = {
   onUpdated?: () => void | Promise<void>
 }
 
-export default function ProxyNodePanel({
-  node,
-  nodes = [],
-  syncGroups = [],
-  onUpdated,
-}: ProxyNodePanelProps) {
+export default function ProxyNodePanel({ node, nodes = [], syncGroups = [], onUpdated }: ProxyNodePanelProps) {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const [status, setStatus] = useState<ProxyStatusResponse | null>(null)
@@ -53,19 +42,13 @@ export default function ProxyNodePanel({
     resolveProxyLinkSelectorValue(node.linked_vpn_node_id, nodes, syncGroups),
   )
 
-  const applyStatus = useCallback(
-    (payload: ProxyStatusResponse, { forceDestination = false } = {}) => {
-      setStatus(payload)
-      if (
-        payload.destination_ip != null &&
-        (forceDestination || !destinationTouchedRef.current)
-      ) {
-        setDestination(payload.destination_ip)
-        destinationTouchedRef.current = false
-      }
-    },
-    [],
-  )
+  const applyStatus = useCallback((payload: ProxyStatusResponse, { forceDestination = false } = {}) => {
+    setStatus(payload)
+    if (payload.destination_ip != null && (forceDestination || !destinationTouchedRef.current)) {
+      setDestination(payload.destination_ip)
+      destinationTouchedRef.current = false
+    }
+  }, [])
 
   const loadStatus = useCallback(async () => {
     setLoading(true)
@@ -106,18 +89,28 @@ export default function ProxyNodePanel({
       notifyError('Укажите DESTINATION IP')
       return
     }
+    if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(trimmed) || trimmed.split('.').some((v) => Number(v) > 255)) {
+      notifyError('Введите корректный IPv4-адрес')
+      return
+    }
     const current = status?.destination_ip ?? node.destination_ip
     confirm({
       title: 'Сменить адрес назначения прокси?',
       description: (
         <>
-          Узел <strong>{node.name}</strong>: было <code>{current || 'не задан'}</code>, станет{' '}
-          <code>{trimmed}</code>
+          Узел <strong>{node.name}</strong>: было <code>{current || 'не задан'}</code>, станет <code>{trimmed}</code>
         </>
       ),
       alert: {
         variant: 'warning',
-        children: 'Все клиенты этого прокси сразу пойдут на новый адрес. Если VPN-сервера там нет, связь пропадёт.',
+        children: (
+          <span>
+            Маршрут изменится для всех клиентов прокси «{node.name}». Число подключений через него неизвестно.{' '}
+            {nodes.find((n) => n.host === trimmed && n.node_kind !== 'proxy')?.status === 'online'
+              ? 'Узел в сети · ' + labelFor(trimmed)
+              : 'Доступность нового назначения не подтверждена. Клиенты могут потерять связь.'}
+          </span>
+        ),
       },
       confirmLabel: 'Сменить адрес',
       onConfirm: () => saveDestination(trimmed),
@@ -129,7 +122,7 @@ export default function ProxyNodePanel({
     try {
       applyStatus(await putProxyDestination(node.id, trimmed), { forceDestination: true })
       await onUpdated?.()
-      success('DESTINATION обновлён')
+      success('Адрес назначения обновлён')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить DESTINATION')
     } finally {
@@ -140,10 +133,7 @@ export default function ProxyNodePanel({
   const handleLinkChange = async (value: string) => {
     const previous = linkValue
     setLinkValue(value)
-    const linkedVpnNodeId = linkedVpnNodeIdFromSelectorValue(
-      value,
-      proxyLinkSelectorOptions(nodes, syncGroups),
-    )
+    const linkedVpnNodeId = linkedVpnNodeIdFromSelectorValue(value, proxyLinkSelectorOptions(nodes, syncGroups))
     const current = node.linked_vpn_node_id ?? null
     if (linkedVpnNodeId === current) return
 
@@ -151,9 +141,7 @@ export default function ProxyNodePanel({
     try {
       await updateNode(node.id, { linked_vpn_node_id: linkedVpnNodeId })
       await onUpdated?.()
-      success(
-        linkedVpnNodeId == null ? 'Привязка прокси снята' : 'Привязка прокси сохранена',
-      )
+      success(linkedVpnNodeId == null ? 'Привязка прокси снята' : 'Привязка прокси сохранена')
     } catch (err) {
       setLinkValue(previous)
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить привязку')
@@ -162,17 +150,20 @@ export default function ProxyNodePanel({
     }
   }
 
+  const currentIp = status?.destination_ip ?? node.destination_ip
+  const labelFor = (ip: string) => nodes.find((n) => n.host === ip && n.node_kind !== 'proxy')?.name || 'Внешний адрес'
+  const changed = !!destination.trim() && destination.trim() !== currentIp
   const showLinkSelect = nodes.length > 0
 
   return (
-    <div className="space-y-3 rounded-lg border border-amber-500/25 bg-amber-500/5 p-3">
+    <div className="nx-proxy">
       <ConfirmDialogHost dialogProps={dialogProps} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <p className="text-sm font-medium">Прокси (proxy_agent)</p>
+          <p className="text-sm font-medium">Маршрут прокси</p>
           {status && (
             <Badge variant={status.installed ? 'default' : 'secondary'} className="text-[10px]">
-              {status.installed ? 'proxy.sh обнаружен' : 'proxy.sh не найден'}
+              {status.installed ? 'Установлен' : 'Не установлен'}
             </Badge>
           )}
         </div>
@@ -188,6 +179,24 @@ export default function ProxyNodePanel({
         </Button>
       </div>
 
+      <div className="nx-routes">
+        <div>
+          <small>Сейчас</small>
+          <b>
+            {node.name} → {currentIp ? labelFor(currentIp) : 'Не настроено'}
+          </b>
+          <code>{currentIp}</code>
+        </div>
+        {changed && (
+          <div>
+            <small>После сохранения</small>
+            <b>
+              {node.name} → {labelFor(destination.trim())}
+            </b>
+            <code>{destination.trim()}</code>
+          </div>
+        )}
+      </div>
       {showLinkSelect && (
         <ProxyLinkSelect
           id={`proxy-link-${node.id}`}
@@ -209,8 +218,8 @@ export default function ProxyNodePanel({
         <>
           {status && !status.installed && (
             <SettingsAlert variant="warning" title="proxy.sh не установлен на этом сервере">
-              Установите прокси сами по инструкции AntiZapret, затем обновите статус. Панель не
-              ставит и не запускает proxy.sh.{' '}
+              Установите прокси сами по инструкции AntiZapret, затем обновите статус. Панель не ставит и не запускает
+              proxy.sh.{' '}
               <a
                 href={AZ_PROXY_SH_DOCS_URL}
                 target="_blank"
@@ -223,9 +232,7 @@ export default function ProxyNodePanel({
             </SettingsAlert>
           )}
 
-          {status?.detail && (
-            <p className="text-xs text-muted-foreground">{status.detail}</p>
-          )}
+          {status?.detail && <p className="text-xs text-muted-foreground">{status.detail}</p>}
 
           {status?.persisted === false && (
             <SettingsAlert variant="warning" title="DESTINATION не сохранён после перезагрузки">
@@ -235,7 +242,7 @@ export default function ProxyNodePanel({
           )}
 
           <div className="grid gap-2">
-            <Label htmlFor={`proxy-dest-${node.id}`}>DESTINATION IP</Label>
+            <Label htmlFor={`proxy-dest-${node.id}`}>IP назначения</Label>
             <div className="flex flex-wrap gap-2">
               <Input
                 id={`proxy-dest-${node.id}`}
@@ -251,27 +258,17 @@ export default function ProxyNodePanel({
               <Button
                 type="button"
                 size="sm"
-                disabled={saving || loading || savingLink}
+                disabled={!changed || saving || loading || savingLink}
                 onClick={askSaveDestination}
               >
-                {saving ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Save size={14} />
-                )}
+                {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                 Сохранить
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              Меняет целевой IP в iptables DNAT/SNAT на RU-прокси (не через proxy.sh).
+              Все подключения через этот прокси пойдут на новый адрес. Привязка для мониторинга сохранится.
             </p>
           </div>
-
-          {(status?.destination_ip || node.destination_ip) && (
-            <p className="font-mono text-[11px] text-muted-foreground">
-              Кэш панели: {status?.destination_ip ?? node.destination_ip ?? '—'}
-            </p>
-          )}
         </>
       )}
     </div>

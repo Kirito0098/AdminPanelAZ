@@ -392,6 +392,8 @@ export interface VpnConfigHaInfo extends HaGroupBase {
 }
 
 export interface VpnConfig {
+  device?: string | null
+  os?: string | null
   id: number
   client_name: string
   vpn_type: VpnType
@@ -665,6 +667,8 @@ export interface BackupRestoreResponse {
 }
 
 export interface BackupEntry {
+  comment?: string
+  pinned?: boolean
   file_name: string
   size_bytes: number
   created_at: string
@@ -760,6 +764,10 @@ export interface GeoIpStatus {
   asn_mmdb_path: string | null
   city_mmdb_exists: boolean
   asn_mmdb_exists: boolean
+  city_bytes?: number | null
+  city_mtime?: number | null
+  asn_bytes?: number | null
+  asn_mtime?: number | null
 }
 
 export interface RouteBudgetInfo {
@@ -1402,7 +1410,17 @@ export interface CidrDbStatus {
   active_task?: CidrPipelineTask | null
 }
 
+export interface CidrSnapshotInfo {
+  installed?: {version: string; created_at?: string | null; status: string} | null
+  check?: {version?: string | null; checked_at: string; error?: string | null} | null
+  last_error?: string | null
+}
+
 export interface CidrDbSchedule {
+  retry_at?: string | null
+  source?: 'github' | 'server'
+  retry?: boolean
+  notify?: boolean
   enabled: boolean
   hour: number
   minute: number
@@ -1414,6 +1432,9 @@ export interface CidrDbSchedule {
 }
 
 export interface CidrDbScheduleUpdate {
+  source?: 'github' | 'server'
+  retry?: boolean
+  notify?: boolean
   enabled?: boolean
   hour?: number
   minute?: number
@@ -1919,6 +1940,7 @@ export interface EditFileEntry {
 export interface SecuritySettings {
   ip_restriction_enabled: boolean
   allowed_ips: string[]
+  allowed_ip_notes?: Record<string, string>
   ip_restriction_ineffective: boolean
   whitelist_firewall: boolean
   whitelist_firewall_applicable: boolean
@@ -2279,7 +2301,12 @@ interface DnsServersOption {
   label: string
 }
 
+export type CustomDns = Partial<Record<'antizapret' | 'vpn',string[]>>
+
 export interface DnsServersState {
+  custom_supported?: boolean
+  custom?: CustomDns
+  ipv6_disabled?: boolean
   supported: boolean
   antizapret: string
   vpn: string
@@ -2351,6 +2378,7 @@ export interface OpenVpnBufferGuardEvent {
 }
 
 export interface AntizapretSettingsResponse {
+  restart_keys?: string[]
   settings: Record<string, string>
   schema: AntizapretSettingField[]
   node_id?: number | null
@@ -3051,6 +3079,7 @@ export interface BulkUsersRequest {
   traffic_limit_bytes?: number | null
   /** Обязательны для delete: сколько абонентов удаляется и слово-подтверждение. */
   confirm_count?: number
+  delete_revision?: string
   confirm_phrase?: string
 }
 
@@ -3082,6 +3111,9 @@ export interface UserHistoryEntry {
 
 /** Строка ленты чата абонент ↔ администратор. */
 export interface UserMessageItem {
+  reply_text?: string | null
+  attachment_name?: string | null
+  attachment_mime?: string | null
   id: number
   direction: 'in' | 'out'
   admin_id: number | null
@@ -3093,6 +3125,7 @@ export interface UserMessageItem {
 
 /** Диалог в списке «Сообщения». */
 export interface MessageThread {
+  status?: number
   user_id: number
   username: string
   last_text: string

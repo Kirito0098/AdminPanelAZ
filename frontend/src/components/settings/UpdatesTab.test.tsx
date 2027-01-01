@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
       this.name = 'ApiError'
     }
   },
+  getActionLogs: vi.fn(async () => []),
   checkSystemUpdates: vi.fn(),
   getLatestChangelog: vi.fn(),
   getServerConfigPreview: vi.fn(),
@@ -30,7 +31,9 @@ vi.mock('@/context/FeatureModulesContext', () => ({
 vi.mock('@/context/NotificationContext', () => ({
   useNotifications: () => notif,
 }))
+vi.mock('@/hooks/useHaReplicaReadonly', () => ({ useHaReplicaReadonly: () => false }))
 vi.mock('@/context/ProgressContext', () => ({
+  useBackgroundTaskState: () => ({ backgroundTaskPolling: false }),
   useProgress: () => ({ trackBackgroundTask: vi.fn() }),
 }))
 vi.mock('@/hooks/useConfirmDialog', () => ({

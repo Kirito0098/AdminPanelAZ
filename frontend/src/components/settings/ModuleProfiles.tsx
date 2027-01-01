@@ -96,9 +96,7 @@ export default function ModuleProfiles(props: Props) {
         }),
       )
   }, [props.presets])
-  return props.view ? (
-    <ProfileDialog {...props} previews={previews} key={props.view} view={props.view} />
-  ) : null
+  return props.view ? <ProfileDialog {...props} previews={previews} key={props.view} view={props.view} /> : null
 }
 
 function ProfileDialog({
@@ -129,7 +127,8 @@ function ProfileDialog({
   const [plans, setPlans] = useState<ScenarioPresetPreview[] | null>(null)
   const [attempt, retry] = useState(0)
   useEffect(() => {
-    if (!compare) return
+    if (!compare && view !== 'profiles') return
+    setPlans(null)
     let active = true
     void previews().then((results) => {
       if (active) setPlans(results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])))
@@ -137,7 +136,7 @@ function ProfileDialog({
     return () => {
       active = false
     }
-  }, [previews, compare, attempt])
+  }, [previews, compare, attempt, view])
   const title = name.trim()
   const duplicate = [...(custom ?? []).map((x) => x.title), ...presets.map((x) => cleanLabel(x.label))].some(
     (x) => x.toLowerCase() === title.toLowerCase(),
@@ -150,10 +149,7 @@ function ProfileDialog({
         error('Выберите другое название.')
         return
       }
-      localStorage.setItem(
-        scope,
-        JSON.stringify([{ title, at: new Date().toISOString(), values: draft }, ...latest]),
-      )
+      localStorage.setItem(scope, JSON.stringify([{ title, at: new Date().toISOString(), values: draft }, ...latest]))
     } catch {
       error('Не удалось сохранить набор в браузере.')
       return
@@ -169,8 +165,7 @@ function ProfileDialog({
     ? items.filter((x) => typeof target.values[x.key] === 'boolean' && target.values[x.key] !== draft[x.key])
     : []
   const locked = changed.filter(
-    (x) =>
-      x.locked && !target?.values[x.key] && !['openvpn', 'wireguard', 'amneziawg', 'awg2'].includes(x.key),
+    (x) => x.locked && !target?.values[x.key] && !['openvpn', 'wireguard', 'amneziawg', 'awg2'].includes(x.key),
   )
   const [heading, description] = target
     ? ['Проверить набор', 'Изменения попадут в черновик. Для применения их нужно будет сохранить.']
@@ -190,9 +185,7 @@ function ProfileDialog({
         {target ? (
           <div className="fm-scroll">
             <b>{target.title}</b>
-            {items.some((x) => x.enabled !== draft[x.key]) && (
-              <p role="alert">Текущий черновик будет заменён.</p>
-            )}
+            {items.some((x) => x.enabled !== draft[x.key]) && <p role="alert">Текущий черновик будет заменён.</p>}
             {locked.length > 0 && (
               <p role="alert">
                 Сначала снимите ограничения сценария для функций «{locked.map((x) => x.label).join('», «')}».
@@ -224,8 +217,7 @@ function ProfileDialog({
               <div className="fm-log" key={i}>
                 <b>{entry.title}</b>
                 <small>
-                  {entry.at.includes('T') ? new Date(entry.at).toLocaleString('ru-RU') : entry.at} ·{' '}
-                  {user?.username}
+                  {entry.at.includes('T') ? new Date(entry.at).toLocaleString('ru-RU') : entry.at} · {user?.username}
                 </small>
                 {entry.after &&
                   items
@@ -333,10 +325,10 @@ function ProfileDialog({
         {!custom && (view === 'saveSet' || view === 'profiles') && (
           <small role="alert">Сохранённые в браузере наборы недоступны.</small>
         )}
-        {compare && !plans && <small role="status">Загружаем сценарии…</small>}
-        {compare && plans && plans.length < presets.length && (
+        {(compare || (view === 'profiles' && !target)) && !plans && <small role="status">Загружаем сценарии…</small>}
+        {(compare || (view === 'profiles' && !target)) && plans && plans.length < presets.length && (
           <p role="alert">
-            Не все сценарии доступны для сравнения.{' '}
+            Не удалось получить состав некоторых сценариев.{' '}
             <button
               className="fm-link"
               onClick={() => {
@@ -350,9 +342,7 @@ function ProfileDialog({
         <DialogFooter>
           <Button
             variant="outline"
-            onClick={() =>
-              target ? setTarget(null) : compare && view === 'profiles' ? setCompare(false) : close()
-            }
+            onClick={() => (target ? setTarget(null) : compare && view === 'profiles' ? setCompare(false) : close())}
           >
             {target || (compare && view === 'profiles') ? 'Назад' : 'Закрыть'}
           </Button>

@@ -52,6 +52,7 @@ from app.services.awg2_runtime import block_clients_runtime as awg2_block_client
 from app.services.awg2_runtime import unblock_client_runtime as awg2_unblock_client_runtime
 from app.services.cidr.service import CidrRoutingService
 from app.services.file_editor import KRESD_CUSTOM_UNITS
+from app.services.kresd_dns_choice import ResolverChoice
 from app.services.node_agent_env import node_agent_env_lock, resolve_node_agent_env_file
 from app.services.node_agent_provision import disable_mtls_provision, provision_mtls
 from app.services.node_health import NODE_AGENT_VERSION, build_health_payload
@@ -476,9 +477,8 @@ class ConfigContent(BaseModel):
     content: str = ""
 
 
-class DnsServersPayload(BaseModel):
-    antizapret: int = Field(ge=1, le=7)
-    vpn: int = Field(ge=1, le=2)
+class DnsServersPayload(ResolverChoice):
+    pass
 
 
 class ClientSubnetsPayload(BaseModel):
@@ -1107,7 +1107,7 @@ def get_dns_servers(_: None = Depends(verify_api_key)):
 @app.put("/configs/dns-servers")
 @_serialized_mutation
 def apply_dns_servers(payload: DnsServersPayload, _: None = Depends(verify_api_key)):
-    return service.apply_dns_servers(antizapret=payload.antizapret, vpn=payload.vpn)
+    return service.apply_dns_servers(**payload.model_dump(exclude_none=True))
 
 
 @app.put("/configs/client-subnets")
@@ -1432,6 +1432,13 @@ def routing_results(_: None = Depends(verify_api_key)):
 @app.get("/routing/results/{key}")
 def routing_result_content(key: str, _: None = Depends(verify_api_key)):
     return cidr_service.get_result_content(key)
+
+
+@app.get("/routing/antizapret-settings/updates")
+def antizapret_timer_status(_: None = Depends(verify_api_key)):
+    from app.services.antizapret_updates import timer_status
+
+    return timer_status()
 
 
 @app.get("/routing/antizapret-settings")

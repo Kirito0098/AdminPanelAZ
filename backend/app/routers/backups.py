@@ -14,6 +14,7 @@ from app.models import User
 from app.schemas import (
     BackupCreateRequest,
     BackupEntry,
+    BackupLabel,
     BackupRestoreRequest,
     BackupSettingsResponse,
     BackupSettingsUpdate,
@@ -219,6 +220,16 @@ def rollback_to_pre_restore_snapshot(
 def delete_pre_restore_snapshot(snapshot_id: str, _: User = Depends(require_admin)):
     _get_backup_manager().delete_pre_restore_snapshot(snapshot_id)
     return MessageResponse(message="Копия перед восстановлением удалена")
+
+
+@router.patch("/{file_name}/label")
+def label_archive(
+    file_name: str, payload: BackupLabel, request: Request,
+    db: Session = Depends(get_db), admin: User = Depends(require_admin),
+):
+    _get_backup_manager().label_archive(file_name, payload.comment, payload.pinned)
+    audit_admin_action(db, actor_from_request(admin, request), "settings_backup_label", f"file={file_name}")
+    return {"ok": True}
 
 
 @router.delete("/{file_name}", response_model=MessageResponse)

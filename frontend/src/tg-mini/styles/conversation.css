@@ -146,3 +146,25 @@
     flex-wrap: wrap;
   }
 }
+
+.mini-chat-quote {
+  border-inline-start: 2px solid currentColor;
+  margin-bottom: 6px;
+  padding-inline-start: 8px;
+  opacity: .8;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mini-chat-file img { max-width: 100%; max-height: 48dvh; object-fit: contain; border-radius: 9px }
+.mini-chat-file button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  text-align: left;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.mini-chat-file svg { flex: none; width: 16px; height: 16px }
+.mini-chat-file p { font-size: 12px; margin-bottom: 6px }

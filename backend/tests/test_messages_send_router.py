@@ -41,8 +41,8 @@ def people(db):
 def client(db, people, monkeypatch):
     user, admin = people
 
-    def fake_send(db_, *, user, admin, text):
-        row = UserMessage(user_id=user.id, direction=chat.DIRECTION_OUT, admin_id=admin.id, text=text)
+    def fake_send(db_, *, user, admin, text, reply_text=None):
+        row = UserMessage(user_id=user.id, direction=chat.DIRECTION_OUT, admin_id=admin.id, text=text, reply_text=reply_text)
         db_.add(row)
         db_.commit()
         return row, True, None
@@ -75,3 +75,21 @@ def test_reply_is_written_to_action_log(client, db, people):
     assert row.user_id == admin.id
     assert row.username == admin.username
     assert row.target_user_id == user.id
+
+
+def test_private_notes_and_reply_boundaries(client, db, people):
+    user, admin = people
+    url = f"/api/messages/{user.id}"
+    msg = chat.record_inbound(db, user=user, text="Question", telegram_message_id=42)
+    assert client.post(f"{url}/notes", json={"text": "Private"}).json()["author"] == admin.username
+    assert client.get(f"{url}/notes").json()[0]["text"] == "Private"
+    assert [row.text for row in chat.list_messages(db, user_id=user.id)] == ["Question"]
+    data = {"text": "Answer", "reply_to_id": msg.id}
+    assert client.post(f"/api/messages/{admin.id}", json=data).status_code == 404
+    assert client.post(url, json=data).json()["message"]["reply_text"] == "Question"
+    assert client.patch(f"{url}/status", json={"status": 3}).status_code == 200
+    assert not client.get("/api/messages/threads?status=0").json()
+    assert chat.record_inbound(db, user=user, text="Duplicate", telegram_message_id=42) is None
+    assert len(client.get("/api/messages/threads?status=3").json()) == 1
+    chat.record_inbound(db, user=user, text="Again", telegram_message_id=43)
+    assert client.get("/api/messages/threads?status=0").json()[0]["user_id"] == user.id

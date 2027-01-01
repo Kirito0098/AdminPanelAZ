@@ -1,3 +1,5 @@
+import { deviceName } from './ClientDevice'
+import { BulkIcon, Days } from '@/components/shared/RelayOverlays'
 import {
   ApiError,
   bulkConfigOp,
@@ -195,7 +197,7 @@ const BULK_VERB: Record<Exclude<BulkAction, null>, string> = {
 }
 
 function searchText(config: VpnConfig): string {
-  return [config.client_name, config.description, config.owner_username, config.local_ip].join('\n').toLowerCase()
+  return [config.client_name, config.description, config.owner_username, config.local_ip, deviceName(config)].join('\n').toLowerCase()
 }
 
 export default function ConfigCardsSection(props: ConfigCardsSectionProps) {
@@ -204,6 +206,7 @@ export default function ConfigCardsSection(props: ConfigCardsSectionProps) {
 }
 
 function NodeConfigCards({
+  activeNodeId,
   protocol,
   onProtocolChange,
   configs,
@@ -240,6 +243,7 @@ function NodeConfigCards({
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<ClientFilter>('all')
   const [presenceFilter, setPresenceFilter] = useState<ClientPresenceFilter>('all')
+  const [profileFirst, setProfileFirst] = useState(false)
   const [selectedConfigId, setSelectedConfigId] = useState<number | null>(null)
   const [selectedTab, setSelectedTab] = useState<ProtocolTab>('openvpn')
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null)
@@ -546,6 +550,9 @@ function NodeConfigCards({
 
   const openBulkAction = (action: Exclude<BulkAction, null>) => {
     setBulkAction(action)
+    if (action === 'renew_cert' || action === 'block_temp') {
+      setBulkDays(action === 'renew_cert' ? '365' : '7')
+    }
     if (action === 'change_owner' && bulkOwnerId == null) {
       const firstOwner = configOwnerCandidates(ownerCandidates)[0]
       if (firstOwner) setBulkOwnerId(firstOwner.id)
@@ -553,9 +560,13 @@ function NodeConfigCards({
   }
 
   // Выбранные клиенты, которых синхронизация уже убрала из списка, в действие не попадают.
-  const bulkTargets = useMemo(() => configs.filter((c) => selectedIds.has(c.id)), [configs, selectedIds])
+  const selectedConfigs = useMemo(() => configs.filter((c) => selectedIds.has(c.id)), [configs, selectedIds])
+  const certificateTargets = selectedConfigs.filter((c) => c.vpn_type === 'openvpn')
+  const bulkTargets = bulkAction === 'renew_cert' ? certificateTargets : selectedConfigs
+  const skippedCount = selectedConfigs.length - bulkTargets.length
   const visibleIds = new Set(filteredByTab[activeTab].slice(0, visibleCount).map((c) => c.id))
   const hiddenTargets = bulkTargets.filter((c) => !visibleIds.has(c.id)).length
+  const hiddenSelected = selectedConfigs.filter((c) => !visibleIds.has(c.id)).length
 
   const runBulkAction = async () => {
     if (!bulkAction) return
@@ -609,7 +620,7 @@ function NodeConfigCards({
     }
   }
 
-  const selectedCount = bulkTargets.length
+  const selectedCount = selectedConfigs.length
 
   const foundElsewhere = (tab: ListTab) => {
     if (tab === 'all') return ''
@@ -640,7 +651,9 @@ function NodeConfigCards({
   const bulkButtons: { action: Exclude<BulkAction, null>; label: string }[] = [
     { action: 'block_temp', label: 'Заблокировать' },
     { action: 'unblock', label: 'Разблокировать' },
-    { action: 'renew_cert', label: 'Продлить сертификат' },
+    ...(certificateTargets.length > 0
+      ? [{ action: 'renew_cert' as const, label: 'Продлить сертификат' }]
+      : []),
     ...(ownerCandidates.length > 0 ? [{ action: 'change_owner' as const, label: 'Сменить владельца' }] : []),
     { action: 'delete', label: 'Удалить' },
   ]
@@ -672,7 +685,7 @@ function NodeConfigCards({
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Имя, описание, владелец, IP"
+              placeholder="Имя, описание, владелец, IP, устройство или ОС"
               aria-label="Поиск клиентов"
               className="h-10 bg-card pl-9 pr-9 max-md:h-11"
             />
@@ -884,6 +897,7 @@ function NodeConfigCards({
                       const cardGroup = cardTab === 'openvpn' ? openvpnGroup : null
                       return (
                       <ConfigCard
+                        activeNodeId={activeNodeId}
                         key={`${tab}-${config.id}`}
                         config={config}
                         tab={cardTab}
@@ -899,7 +913,8 @@ function NodeConfigCards({
                         selected={selectedIds.has(config.id)}
                         showSelect={isAdmin}
                         onSelectChange={(checked) => toggleSelected(config.id, checked)}
-                        onOpenDetails={() => {
+                        onOpenDetails={(page) => {
+                          setProfileFirst(page === 'profile')
                           setSelectedTab(cardTab)
                           setSelectedConfigId(config.id)
                         }}
@@ -957,8 +972,8 @@ function NodeConfigCards({
           className="sticky bottom-4 z-30 mx-auto mt-4 flex w-fit max-w-full flex-wrap items-center gap-1.5 rounded-xl border bg-popover p-2 pl-4 shadow-xl shadow-black/25 animate-in fade-in-0 slide-in-from-bottom-2 max-sm:w-full"
         >
           <span className="mr-2 text-[13px] font-medium" role="status">
-            Выбрано: {selectedCount}
-            {hiddenTargets > 0 ? ` · сейчас не видно: ${hiddenTargets}` : ''}
+            Выбрано <b>{selectedCount}</b>
+            {hiddenSelected > 0 ? ` · сейчас не видно: ${hiddenSelected}` : ''}
           </span>
           <Button type="button" size="sm" variant="ghost" className="text-xs max-md:h-11" onClick={selectAllVisible}>
             Выбрать все ({activeCount})
@@ -972,9 +987,10 @@ function NodeConfigCards({
                 variant="ghost"
                 className={cn('text-xs', action === 'delete' && 'text-destructive hover:bg-destructive/10 hover:text-destructive')}
                 disabled={haReplicaReadonly}
+                data-bulk={action}
                 onClick={() => openBulkAction(action)}
               >
-                {label}
+                <BulkIcon action={action} /> {label}
               </Button>
             ))}
           </div>
@@ -990,9 +1006,10 @@ function NodeConfigCards({
                 <DropdownMenuItem
                   key={action}
                   className={cn('max-md:min-h-[44px]', action === 'delete' && 'text-destructive focus:text-destructive')}
+                  data-bulk={action}
                   onClick={() => openBulkAction(action)}
                 >
-                  {label}
+                  <BulkIcon action={action} /> {label}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -1012,6 +1029,7 @@ function NodeConfigCards({
       )}
 
       <ClientActionsDialog
+        profileFirst={profileFirst}
         config={selectedConfig}
         tab={selectedTab}
         policy={
@@ -1097,6 +1115,7 @@ function NodeConfigCards({
             onChange={(e) => setBlockDays(e.target.value)}
             autoFocus
           />
+          <Days value={blockDays} set={setBlockDays} />
         </div>
       </ConfirmDialog>
 
@@ -1134,12 +1153,13 @@ function NodeConfigCards({
                 ? 'Массовая смена владельца'
               : bulkAction === 'block_temp'
                 ? 'Массовая блокировка'
-                : 'Массовая операция'
+                : 'Массовая разблокировка'
         }
         description={
           <>
             Клиентов: {bulkTargets.length}
             {hiddenTargets > 0 ? `, из них сейчас не видно на экране: ${hiddenTargets}` : ''}.{' '}
+            {skippedCount > 0 && `Сертификаты есть только у OpenVPN. Пропущено подключений других протоколов — ${skippedCount}. `}
             Операция выполняется в фоне.
             {bulkAction === 'change_owner' && bulkOwnerId
               ? ` Новый владелец: ${ownerCandidates.find((user) => user.id === bulkOwnerId)?.username ?? '—'}.`
@@ -1156,14 +1176,15 @@ function NodeConfigCards({
             : undefined
         }
         confirmLabel={`${bulkAction ? BULK_VERB[bulkAction] : ''}: ${bulkTargets.length}`}
+        confirmHidden={!bulkTargets.length}
         destructive={bulkAction === 'delete'}
         loading={bulkBusy}
         onConfirm={() => void runBulkAction()}
       >
-        <ul className="max-h-40 space-y-0.5 overflow-y-auto rounded-lg border bg-muted/20 p-2 text-xs">
+        <ul className="rx-targets max-h-40 space-y-0.5 overflow-y-auto rounded-lg border bg-muted/20 p-2 text-xs">
           {bulkTargets.map((c) => (
             <li key={c.id}>
-              <span className="font-mono">{c.client_name}</span> · {protocolLabel(c.vpn_type)}
+              <span>{c.client_name}</span><small>{protocolLabel(c.vpn_type)}</small>
             </li>
           ))}
         </ul>
@@ -1180,6 +1201,7 @@ function NodeConfigCards({
               value={bulkDays}
               onChange={(e) => setBulkDays(e.target.value)}
             />
+            <Days value={bulkDays} set={setBulkDays} renew={bulkAction === 'renew_cert'} />
           </div>
         )}
         {bulkAction === 'change_owner' && ownerCandidates.length > 0 && (

@@ -66,19 +66,24 @@ describe('ObfuscationTab: ошибка загрузки профиля', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
 
     await waitFor(() => expect(api.getAwg2Obfuscation).toHaveBeenCalledTimes(2))
-    expect(await screen.findByRole('button', { name: 'Применить' })).toBeTruthy()
+    expect(await screen.findByText('yandex.ru')).toBeTruthy()
     expect(screen.queryByText('Не удалось загрузить профиль обфускации')).toBeNull()
   })
 })
 
 describe('ObfuscationTab: смена обфускации закрыта', () => {
   it('не даёт запустить перегенерацию и применение', async () => {
-    api.getAwg2Obfuscation.mockResolvedValueOnce({ preset: 'medium', template: 'web', fp: 'chrome', params: { Jc: '4' } })
+    api.getAwg2Obfuscation.mockResolvedValueOnce({
+      preset: 'medium',
+      template: 'web',
+      fp: 'chrome',
+      params: { Jc: '4' },
+    })
     render(<ObfuscationTab health={{ installed: true }} />)
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Перегенерировать' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Применить' }))
-
+    expect(await screen.findByText('medium')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Перегенерировать' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Применить' })).toBeNull()
     expect(api.regenerateAwg2Obfuscation).not.toHaveBeenCalled()
     expect(api.applyAwg2Obfuscation).not.toHaveBeenCalled()
   })

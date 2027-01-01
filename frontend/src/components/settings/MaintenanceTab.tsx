@@ -1,3 +1,5 @@
+import MaintenanceHistory from './MaintenanceHistory'
+import StorageDesk from './StorageDesk'
 import './RelayOperations.css'
 import { getNodeHaRole } from '@/lib/nodeHa'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -520,7 +522,8 @@ function MaintenancePart({
             <CardContent className="space-y-2">
               {haReplicaReadonly && (
                 <p className="text-sm text-muted-foreground">
-                  Активный узел — реплика. Эти действия запускают на основном узле HA-группы, реплика получит изменения сама.
+                  Активный узел — реплика. Эти действия запускают на основном узле HA-группы, реплика получит изменения
+                  сама.
                 </p>
               )}
               <ActionRow
@@ -624,263 +627,298 @@ function MaintenancePart({
         </>
       )}
       {part === 'storage' && (
-        <div className="ro-storage">
-          <section className="space-y-3">
-            {!retention && !retentionError && <p role="status">Загрузка сроков хранения…</p>}
-            {retentionError && (
-              <LoadError
-                title="Не удалось загрузить настройки очистки"
-                message="Панель не ответила. Сроки хранения на сервере не изменились."
-                onRetry={loadRetention}
-              />
-            )}
-            {retention && (
-              <div className="space-y-3 rounded-lg border bg-card/50 p-3">
-                <ToggleRow
-                  id="retention-enabled"
-                  label="Автоочистка по расписанию"
-                  description="Удаление устаревших данных без ручного вмешательства"
-                  checked={retention.enabled}
-                  onCheckedChange={(checked) => void toggleRetention(checked)}
+        <StorageDesk
+          dirty={retentionDirty}
+          locked={haReplicaReadonly || retentionSaving}
+          revision={savedRetention}
+          policy={
+            <section className="space-y-3">
+              {!retention && !retentionError && <p role="status">Загрузка сроков хранения…</p>}
+              {retentionError && (
+                <LoadError
+                  title="Не удалось загрузить настройки очистки"
+                  message="Панель не ответила. Сроки хранения на сервере не изменились."
+                  onRetry={loadRetention}
                 />
-
-                {retention.enabled && (
-                  <>
-                    <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
-                      <div className="space-y-2">
-                        <Label className="text-xs text-muted-foreground">Профиль хранения</Label>
-                        <div className="flex flex-wrap gap-2">
-                          {RETENTION_PRESETS.map((preset) => (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              aria-pressed={activePresetId === preset.id}
-                              onClick={() => applyRetentionPreset(preset)}
-                              className={cn(
-                                'rounded-lg border px-3 py-1.5 text-sm font-medium transition-all',
-                                activePresetId === preset.id
-                                  ? 'border-primary/40 bg-primary/5 text-primary ring-1 ring-primary/20'
-                                  : 'hover:border-muted-foreground/30 hover:bg-muted/50',
-                              )}
-                            >
-                              {preset.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                          <Timer size={12} />
-                          Интервал проверки
-                        </Label>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {INTERVAL_PRESETS.map((h) => (
-                            <button
-                              key={h}
-                              type="button"
-                              aria-pressed={retention.interval_hours === h}
-                              onClick={() => setRetention({ ...retention, interval_hours: h })}
-                              className={cn(
-                                'rounded-lg border px-3 py-1.5 text-sm transition-colors',
-                                retention.interval_hours === h
-                                  ? 'border-primary/40 bg-primary/5 text-primary ring-1 ring-primary/20'
-                                  : 'hover:bg-muted/50',
-                              )}
-                            >
-                              {h} ч
-                            </button>
-                          ))}
-                          <Input
-                            type="number"
-                            min={1}
-                            max={168}
-                            className="h-9 w-20"
-                            id="retention-hours"
-                            aria-label="Интервал проверки в часах"
-                            value={retention.interval_hours}
-                            onChange={(e) => setRetention({ ...retention, interval_hours: Number(e.target.value) })}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        <div className="space-y-1.5">
-                          <Label htmlFor="retention-traffic" className="text-xs">
-                            Трафик, дн.
-                          </Label>
-                          <Input
-                            id="retention-traffic"
-                            type="number"
-                            min={1}
-                            value={retention.traffic_sample_retention_days}
-                            onChange={(e) =>
-                              setRetention({
-                                ...retention,
-                                traffic_sample_retention_days: Number(e.target.value),
-                              })
-                            }
-                          />
-                          <p className="text-xs text-muted-foreground">История трафика в разделе «Наблюдение».</p>
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label htmlFor="retention-sessions" className="text-xs">
-                            Сессии VPN, дн.
-                          </Label>
-                          <Input
-                            id="retention-sessions"
-                            type="number"
-                            min={1}
-                            value={retention.traffic_session_retention_days}
-                            onChange={(e) =>
-                              setRetention({
-                                ...retention,
-                                traffic_session_retention_days: Number(e.target.value),
-                              })
-                            }
-                          />
-                          <p className="text-xs leading-relaxed text-muted-foreground">
-                            Сколько хранить завершённые подключения в истории сессий клиента. Активные сессии не
-                            удаляются.
-                          </p>
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label htmlFor="retention-logs" className="text-xs">
-                            Журнал, дн.
-                          </Label>
-                          <Input
-                            id="retention-logs"
-                            type="number"
-                            min={1}
-                            value={retention.action_log_retention_days}
-                            onChange={(e) =>
-                              setRetention({ ...retention, action_log_retention_days: Number(e.target.value) })
-                            }
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label htmlFor="retention-node-metrics" className="text-xs">
-                            Метрики узлов, дн.
-                          </Label>
-                          <Input
-                            id="retention-node-metrics"
-                            type="number"
-                            min={1}
-                            value={retention.resource_metrics_retention_days}
-                            onChange={(e) =>
-                              setRetention({
-                                ...retention,
-                                resource_metrics_retention_days: Number(e.target.value),
-                              })
-                            }
-                          />
-                        </div>{' '}
-                        <div className="space-y-1.5">
-                          <Label htmlFor="retention-panel-metrics" className="text-xs">
-                            Метрики панели, дн.
-                          </Label>
-                          <Input
-                            id="retention-panel-metrics"
-                            type="number"
-                            min={1}
-                            value={retention.panel_resource_metrics_retention_days}
-                            onChange={(e) =>
-                              setRetention({
-                                ...retention,
-                                panel_resource_metrics_retention_days: Number(e.target.value),
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-end gap-3">
-                      {retentionDirty && (
-                        <span className="text-xs text-amber-700 dark:text-amber-400">Есть несохранённые изменения</span>
-                      )}
-                      <Button
-                        type="button"
-                        disabled={retentionSaving || !retentionDirty}
-                        onClick={() => requestSaveRetention(retention)}
-                      >
-                        <Save size={16} />
-                        {retentionSaving ? 'Сохранение...' : 'Сохранить сроки'}
-                      </Button>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-          </section>
-          <aside className="space-y-3">
-            <div className="rounded-lg border bg-card/50 p-3">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <p className="flex items-center gap-1.5 text-sm font-medium">
-                  <MapPin size={14} className="text-muted-foreground" />
-                  Базы GeoIP
-                </p>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7 shrink-0"
-                  disabled={geoIpLoading}
-                  aria-label="Обновить состояние базы стран"
-                  onClick={() => void loadGeoIpStatus()}
-                >
-                  <RefreshCw size={13} className={geoIpLoading ? 'animate-spin' : ''} />
-                </Button>
-              </div>
-              <div className="flex items-center gap-2">
-                <Badge variant={geoLoaded ? 'default' : 'secondary'}>
-                  {geoIpStatus
-                    ? geoLoaded
-                      ? 'Локальная база'
-                      : 'Онлайн-сервис'
-                    : geoIpLoading
-                      ? 'Загрузка…'
-                      : 'Нет данных'}
-                </Badge>
-                <span className="text-xs text-muted-foreground">География подключений</span>
-              </div>
-
-              {geoIpStatus && !geoLoaded && (
-                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                  Для офлайн-режима: GeoLite2 в <code className="text-foreground">backend/data/geoip/</code>, затем
-                  перезапуск панели.{' '}
-                  <a
-                    href={DOCS.geoIp}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-primary underline-offset-4 hover:underline"
-                  >
-                    Инструкция
-                  </a>
-                </p>
               )}
+              {retention && (
+                <div className="space-y-3 rounded-lg border bg-card/50 p-3">
+                  <ToggleRow
+                    id="retention-enabled"
+                    label="Автоочистка по расписанию"
+                    description="Удаление устаревших данных без ручного вмешательства"
+                    checked={retention.enabled}
+                    onCheckedChange={(checked) => void toggleRetention(checked)}
+                  />
 
-              {geoIpStatus && geoLoaded && (
-                <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
-                  <Badge variant={geoIpStatus.city_mmdb_exists ? 'outline' : 'secondary'}>City</Badge>
-                  <Badge variant={geoIpStatus.asn_mmdb_exists ? 'outline' : 'secondary'}>ASN</Badge>
+                  {retention.enabled && (
+                    <>
+                      <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
+                        <div className="space-y-2">
+                          <Label className="text-xs text-muted-foreground">Профиль хранения</Label>
+                          <div className="flex flex-wrap gap-2">
+                            {RETENTION_PRESETS.map((preset) => (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                aria-pressed={activePresetId === preset.id}
+                                onClick={() => applyRetentionPreset(preset)}
+                                className={cn(
+                                  'rounded-lg border px-3 py-1.5 text-sm font-medium transition-all',
+                                  activePresetId === preset.id
+                                    ? 'border-primary/40 bg-primary/5 text-primary ring-1 ring-primary/20'
+                                    : 'hover:border-muted-foreground/30 hover:bg-muted/50',
+                                )}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <Timer size={12} />
+                            Интервал проверки
+                          </Label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {INTERVAL_PRESETS.map((h) => (
+                              <button
+                                key={h}
+                                type="button"
+                                aria-pressed={retention.interval_hours === h}
+                                onClick={() => setRetention({ ...retention, interval_hours: h })}
+                                className={cn(
+                                  'rounded-lg border px-3 py-1.5 text-sm transition-colors',
+                                  retention.interval_hours === h
+                                    ? 'border-primary/40 bg-primary/5 text-primary ring-1 ring-primary/20'
+                                    : 'hover:bg-muted/50',
+                                )}
+                              >
+                                {h} ч
+                              </button>
+                            ))}
+                            <Input
+                              type="number"
+                              min={1}
+                              max={168}
+                              className="h-9 w-20"
+                              id="retention-hours"
+                              aria-label="Интервал проверки в часах"
+                              value={retention.interval_hours}
+                              onChange={(e) => setRetention({ ...retention, interval_hours: Number(e.target.value) })}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                          <div className="space-y-1.5">
+                            <Label htmlFor="retention-traffic" className="text-xs">
+                              Трафик, дн.
+                            </Label>
+                            <Input
+                              id="retention-traffic"
+                              type="number"
+                              min={1}
+                              value={retention.traffic_sample_retention_days}
+                              onChange={(e) =>
+                                setRetention({
+                                  ...retention,
+                                  traffic_sample_retention_days: Number(e.target.value),
+                                })
+                              }
+                            />
+                            <p className="text-xs text-muted-foreground">История трафика в разделе «Наблюдение».</p>
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label htmlFor="retention-sessions" className="text-xs">
+                              Сессии VPN, дн.
+                            </Label>
+                            <Input
+                              id="retention-sessions"
+                              type="number"
+                              min={1}
+                              value={retention.traffic_session_retention_days}
+                              onChange={(e) =>
+                                setRetention({
+                                  ...retention,
+                                  traffic_session_retention_days: Number(e.target.value),
+                                })
+                              }
+                            />
+                            <p className="text-xs leading-relaxed text-muted-foreground">
+                              Сколько хранить завершённые подключения в истории сессий клиента. Активные сессии не
+                              удаляются.
+                            </p>
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label htmlFor="retention-logs" className="text-xs">
+                              Журнал, дн.
+                            </Label>
+                            <Input
+                              id="retention-logs"
+                              type="number"
+                              min={1}
+                              value={retention.action_log_retention_days}
+                              onChange={(e) =>
+                                setRetention({ ...retention, action_log_retention_days: Number(e.target.value) })
+                              }
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label htmlFor="retention-node-metrics" className="text-xs">
+                              Метрики узлов, дн.
+                            </Label>
+                            <Input
+                              id="retention-node-metrics"
+                              type="number"
+                              min={1}
+                              value={retention.resource_metrics_retention_days}
+                              onChange={(e) =>
+                                setRetention({
+                                  ...retention,
+                                  resource_metrics_retention_days: Number(e.target.value),
+                                })
+                              }
+                            />
+                          </div>{' '}
+                          <div className="space-y-1.5">
+                            <Label htmlFor="retention-panel-metrics" className="text-xs">
+                              Метрики панели, дн.
+                            </Label>
+                            <Input
+                              id="retention-panel-metrics"
+                              type="number"
+                              min={1}
+                              value={retention.panel_resource_metrics_retention_days}
+                              onChange={(e) =>
+                                setRetention({
+                                  ...retention,
+                                  panel_resource_metrics_retention_days: Number(e.target.value),
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-3">
+                        {retentionDirty && (
+                          <span className="text-xs text-amber-700 dark:text-amber-400">
+                            Есть несохранённые изменения
+                          </span>
+                        )}
+                        <Button
+                          type="button"
+                          disabled={retentionSaving || !retentionDirty}
+                          onClick={() => requestSaveRetention(retention)}
+                        >
+                          <Save size={16} />
+                          {retentionSaving ? 'Сохранение...' : 'Сохранить сроки'}
+                        </Button>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
-            </div>
+            </section>
+          }
+          geo={
+            <>
+              <section>
+                <div className="st-line">
+                  <h2>
+                    <MapPin />
+                    Локальные базы GeoIP
+                  </h2>
+                  <span>
+                    {geoIpLoading
+                      ? 'Проверяем…'
+                      : geoIpStatus
+                        ? geoLoaded
+                          ? 'Локальная база'
+                          : 'Онлайн-сервис'
+                        : 'Нет данных'}
+                  </span>
+                </div>
+                {(['city', 'asn'] as const).map((key) => {
+                  const size = geoIpStatus?.[`${key}_bytes`]
+                  const modified = geoIpStatus?.[`${key}_mtime`]
+                  return (
+                    <div className="st-line st-divider" key={key}>
+                      <div>
+                        <b>GeoLite2 {key === 'city' ? 'City' : 'ASN'}</b>
+                        <small>{key === 'city' ? 'География подключений' : 'Сети и провайдеры'}</small>
+                      </div>
+                      <div>
+                        <b>
+                          {size != null
+                            ? (size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' МБ'
+                            : !geoIpStatus
+                              ? '—'
+                              : geoIpStatus[`${key}_mmdb_exists`]
+                                ? 'На диске'
+                                : 'Нет файла'}
+                        </b>
+                        {modified != null && (
+                          <small>Изменён {new Date(modified * 1000).toLocaleDateString('ru-RU')}</small>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+                <div className="st-line st-divider">
+                  <small>
+                    {!geoIpStatus && !geoIpLoading ? 'Не удалось получить состояние баз' : 'Файлы на сервере панели'}
+                  </small>
+                  <Button variant="outline" disabled={geoIpLoading} onClick={() => void loadGeoIpStatus()}>
+                    <RefreshCw size={16} className={geoIpLoading ? 'animate-spin' : ''} />
+                    Проверить файлы
+                  </Button>
+                </div>
+              </section>
+              <aside>
+                <section>
+                  <h2>
+                    <FolderOpen />
+                    Установка и обновление
+                  </h2>
+                  <small>
+                    Поместите файлы GeoLite2 по указанным путям и перезапустите панель для загрузки новых версий.
+                  </small>
+                  {[geoIpStatus?.city_mmdb_path, geoIpStatus?.asn_mmdb_path].map((path, i) =>
+                    path ? (
+                      <code className="break-all text-xs" key={i}>
+                        {path}
+                      </code>
+                    ) : null,
+                  )}
+                  <a href={DOCS.geoIp} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+                    Инструкция по GeoIP
+                  </a>
+                </section>
+              </aside>
+            </>
+          }
+          photos={
             <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border bg-card/50 p-3">
               <div className="min-w-0">
                 <p className="text-sm font-medium">Фото в переписках и чеках</p>
                 <p className="text-xs text-muted-foreground">
-                  На сервере хранятся только идентификаторы Telegram — картинки скачиваются на просмотр и живут в памяти
-                  меньше минуты. Кнопка убирает ссылки из переписок сразу, не дожидаясь автоочистки.
+                  Удалятся ссылки на фото из Telegram. Вложения администратора, сохранённые в базе панели, останутся.
                 </p>
               </div>
-              <Button variant="outline" size="sm" onClick={handlePurgeChatPhotos} disabled={purgingPhotos}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handlePurgeChatPhotos}
+                disabled={purgingPhotos || haReplicaReadonly}
+              >
                 {purgingPhotos ? 'Очистка…' : 'Очистить фото'}
               </Button>
             </div>
-          </aside>
-        </div>
+          }
+        />
       )}
       {part === 'services' && (
         <Card className="ro-service">
@@ -1050,6 +1088,9 @@ function MaintenancePart({
             </SettingsDangerZone>
           </CardContent>
         </Card>
+      )}
+      {part !== 'storage' && (
+        <MaintenanceHistory revision={[busy, activeNode?.id, rebootScheduling, rebootCancelling].join(':')} />
       )}
     </div>
   )

@@ -9,6 +9,7 @@ import type {
   BackgroundTaskAcceptedResponse,
   CidrDbStatus,
   CidrDbSchedule,
+  CidrSnapshotInfo,
   CidrDbScheduleUpdate,
   CidrPipelineTask,
   AntifilterStatus,
@@ -124,6 +125,14 @@ export async function refreshCidrDb(options?: {
       dry_run: options?.dryRun ?? false,
     }),
   })
+}
+
+export async function getCidrSnapshotInfo() {
+  return apiFetch<CidrSnapshotInfo>('/routing/cidr-db/snapshot/info')
+}
+
+export async function checkCidrSnapshot() {
+  return apiFetch<CidrSnapshotInfo>('/routing/cidr-db/snapshot/check', { method: 'POST' })
 }
 
 export async function downloadCidrSnapshot() {

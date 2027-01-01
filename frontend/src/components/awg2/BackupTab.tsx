@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import type { Awg2HealthResponse, BackupEntry } from '@/types'
+import { formatDateTime } from '@/lib/datetime'
+import { useEffect, useState } from 'react'
 import { Download, Loader2 } from 'lucide-react'
-import { ApiError, downloadAwg2Backup } from '@/api/client'
+import { ApiError, getBackups, downloadAwg2Backup } from '@/api/client'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Link } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
@@ -9,7 +11,30 @@ import { useProgress } from '@/context/ProgressContext'
 import { parseContentDispositionFilename } from '@/lib/profileDownloadName'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 
-export default function BackupTab() {
+export default function BackupTab({ health }: { health: Awg2HealthResponse | null }) {
+  const [latest, setLatest] = useState<BackupEntry | null>()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let live = true
+    getBackups()
+      .then((rows) => {
+        if (live)
+          setLatest(
+            rows
+              .filter(
+                (row) =>
+                  row.components.includes('awg2') && health?.node_id != null && row.restore_node_id === health.node_id,
+              )
+              .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0] ?? null,
+          )
+      })
+      .catch(() => {
+        if (live) setFailed(true)
+      })
+    return () => {
+      live = false
+    }
+  }, [health?.node_id])
   const { success, error: notifyError } = useNotifications()
   const { withInline } = useProgress()
   const [downloading, setDownloading] = useState(false)
@@ -33,7 +58,7 @@ export default function BackupTab() {
   }
 
   return (
-    <div className="aw-desk">
+    <div className="aw-panels space-y-4">
       <div className="aw-nets">
         <section className="aw-box">
           <header>
@@ -56,7 +81,25 @@ export default function BackupTab() {
             Для восстановления выберите полную копию панели с компонентом AWG 2.0. Отдельный архив предназначен для
             переноса или хранения.
           </p>
-          <Link className="mt-3" to="/settings/backup">
+          <dl className="aw-facts">
+            <div>
+              <dt>Узел</dt>
+              <dd>{health?.node_name || '—'}</dd>
+            </div>
+            <div>
+              <dt>Последняя копия с AWG 2.0</dt>
+              <dd>
+                {failed
+                  ? 'Нет данных'
+                  : latest === undefined
+                    ? 'Проверяем…'
+                    : latest
+                      ? formatDateTime(latest.created_at)
+                      : 'Копия узла не найдена'}
+              </dd>
+            </div>
+          </dl>
+          <Link className="mt-3 text-primary" to="/settings/backup">
             Резервные копии панели ↗
           </Link>
         </section>

@@ -83,6 +83,17 @@ afterEach(() => {
 })
 
 describe('SecurityTab IP allowlist', () => {
+  it('updates comments without rewriting access rules', async () => {
+    const ip = '192.0.2.1'
+    const initial = { ...baseSettings, allowed_ips: [ip], allowed_ip_notes: { [ip]: 'old' } }
+    api.getSecuritySettings.mockResolvedValue(initial)
+    api.updateSecuritySettings.mockResolvedValue({ ...initial, allowed_ip_notes: { [ip]: 'new' } })
+    render(<SecurityTab />)
+    fireEvent.change(await screen.findByDisplayValue('old'), { target: { value: 'new' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => expect(api.updateSecuritySettings).toHaveBeenCalledWith({ allowed_ip_notes: { [ip]: 'new' } }))
+  })
+
   it('blocks saving when an entry is not an IP or subnet', async () => {
     api.getSecuritySettings.mockResolvedValue({
       ...baseSettings,
@@ -207,7 +218,7 @@ describe('SecurityTab toggle rollback and audit stream test', () => {
     api.getSecuritySettings.mockResolvedValue(settings)
     api.updateSecuritySettings.mockResolvedValue({ ...settings, scanner_max_attempts: 9 })
     const { rerender } = render(<SecurityTab />)
-    const input = await screen.findByDisplayValue('10.0.0.0/8')
+    const input = await screen.findByLabelText('Разрешённые адреса')
     fireEvent.change(input, { target: { value: '192.0.2.0/24' } })
     rerender(<SecurityTab part="protection" />)
     fireEvent.change(await screen.findByDisplayValue('5'), { target: { value: '9' } })

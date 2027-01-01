@@ -1,0 +1,81 @@
+.relay-create,.rc-owners{--edge:hsl(var(--foreground)/.11);--dim:hsl(var(--muted-foreground));--orange:hsl(var(--primary));--tint:hsl(var(--primary)/.075)}
+.relay-create[role=dialog]{display:flex;flex-direction:column;gap:0;max-height:92dvh;width:calc(100vw - 24px);max-width:664px;padding:0;overflow:hidden;background:hsl(var(--card));border:1px solid var(--edge);border-radius:20px;box-shadow:0 32px 100px #0008}
+.relay-create>button{position:absolute;top:18px;right:18px;width:32px;height:32px;display:grid;place-items:center;background:hsl(var(--foreground)/.045);border-radius:50%}
+.relay-create .ra-head{border-bottom:1px solid var(--edge)}
+.relay-create form{display:flex;flex-direction:column;min-height:0}
+.rc-scroll{display:grid;grid-template-columns:minmax(0,1fr);gap:19px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:21px 24px 24px;min-height:0}
+.rc-scroll :is(label,legend){font-size:13px;font-weight:540;display:flex;align-items:center;gap:9px;margin-bottom:8px;line-height:18px}
+.rc-scroll small,.rc-owners small{font-size:12px;color:var(--dim);font-weight:400}
+.rc-scroll div>small{display:block;margin-top:6px}
+.rc-fields,.rc-options{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:14px}
+.rc-fields>div,.rc-scroll>*{min-width:0}
+.rc-scroll :is(input:not([type=checkbox]),select,button[aria-haspopup],.rc-owner){width:100%;height:42px;border-radius:10px;border:1px solid var(--edge);background:hsl(var(--background)/.8);padding:0 12px;min-width:0;font-size:14px;box-shadow:none}
+.rc-scroll :is(input,select,button):focus-visible,.rc-owners button:focus-visible{outline:2px solid hsl(var(--primary)/.65);outline-offset:1px;box-shadow:none}
+.rc-scroll input::placeholder{color:hsl(var(--muted-foreground)/.85)}
+.rc-owner,.rc-owners button,.rc-owners>div:first-child{display:flex;align-items:center;gap:9px;text-align:left}
+.rc-owner span,.rc-owners button span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rc-owner svg,.rc-owners svg{color:var(--dim);flex:none}
+.rc-owners[role=dialog]{width:var(--radix-popover-trigger-width);padding:5px;overflow:hidden;display:flex;flex-direction:column}
+.rc-owners>div:first-child{flex:none;border-bottom:1px solid var(--edge);padding:8px 10px 12px}
+.rc-owners>div:first-child:focus-within{border-color:var(--orange)}
+.rc-owners input{font-size:14px;background:none;outline:0;min-width:0;width:100%}
+.rc-owners>div+div{overflow:auto;overscroll-behavior:contain;max-height:242px;scrollbar-width:thin;padding:4px 0}
+.rc-owners button,.rc-owners p{width:100%;font-size:14px;border-radius:7px;padding:10px}
+.rc-owners button:hover{background:hsl(var(--foreground)/.05)}
+.rc-owners button[aria-pressed=true]{color:var(--orange);background:var(--tint)}
+.rc-options{gap:10px}
+.rc-options button{display:flex;align-items:center;gap:9px;min-height:52px;padding:10px 12px;font-size:13px;font-weight:530;line-height:1.3;border-radius:11px;border:1px solid var(--edge);text-align:left;color:var(--dim)}
+.rc-options button svg,.rc-options i{flex:none}
+.rc-options button[aria-pressed=true]{color:hsl(var(--foreground));border-color:hsl(var(--primary)/.48);background:var(--tint)}
+.rc-options button[aria-pressed=true]>svg{color:var(--orange)}
+.rc-options button:hover{border-color:var(--orange)}
+.rc-options i{margin-left:auto;display:grid;place-items:center;width:16px;height:16px;border:1px solid hsl(var(--foreground)/.28);border-radius:5px}
+.rc-options [aria-pressed=true] i{background:var(--orange);color:#191613;border-color:transparent}
+.rc-days{position:relative}
+.rc-days #createCertDays{padding-right:40px}
+.rc-days span{position:absolute;right:12px;top:11px;color:var(--dim);font-size:13px;pointer-events:none}
+.rc-limit{padding:14px 15px;border-radius:12px;background:hsl(var(--foreground)/.034)}
+.rc-limit>label{cursor:pointer;margin:0;gap:12px}
+.rc-limit svg{color:var(--dim);flex:none}
+.rc-limit small{display:block;margin-top:2px}
+.rc-limit input[role=switch]{appearance:none;flex:none;margin-left:auto;width:38px;height:22px;border-radius:30px;background:hsl(var(--foreground)/.22);cursor:pointer;padding:3px}
+.rc-limit input[role=switch]:checked{background:var(--orange)}
+.rc-limit input[role=switch]:before{content:'';display:block;width:16px;height:16px;border-radius:100%;background:white}
+.rc-limit input[role=switch]:checked:before{transform:translateX(16px)}
+.rc-limit>.rc-fields{margin-top:16px}
+.rc-amount{display:flex;gap:8px}
+.rc-amount select{max-width:78px}
+.relay-create footer{display:flex;flex:none;justify-content:flex-end;gap:12px;padding:16px 24px;border-top:1px solid var(--edge)}
+.relay-create footer button{height:42px;border-radius:10px;gap:7px;padding:0 18px}
+@media(prefers-reduced-motion:no-preference){
+ .rc-options button,.rc-limit input[role=switch],.rc-limit input[role=switch]:before{transition:background-color .18s ease,border-color .18s ease,transform .18s ease}
+ .rc-limit>.rc-fields,.rc-options i svg{animation:rc-reveal .18s ease-out}
+ @keyframes rc-reveal{from{opacity:0;transform:translateY(-3px)}}
+}
+@media(max-width:640px){
+ .relay-create>button{top:12px;right:11px}
+ .rc-scroll{gap:16px;padding:16px}
+ .rc-fields,.rc-options{grid-auto-flow:row;gap:12px}
+ .rc-options{gap:7px}
+ .rc-options button{min-height:44px}
+ .rc-scroll :is(label,legend){margin-bottom:6px;flex-wrap:wrap;gap:5px}
+ .rc-scroll small{font-size:11px}
+ .rc-scroll .rc-limit>label{flex-wrap:nowrap;gap:9px;margin:0}
+ .rc-limit{padding:12px}
+ .relay-create footer{padding:12px 16px;justify-content:space-between}
+ .rc-scroll input:not([type=checkbox]),.rc-scroll select,.rc-owners input{font-size:16px}
+ .rc-owners button{min-height:44px}
+ .relay-create .ra-head p{white-space:normal}
+}
+
+.rc-scroll #createAwg2Ttl{height:42px;border-radius:10px;background:hsl(var(--background)/.8);border-color:var(--edge)}
+@media(min-width:370px) and (max-width:640px){
+ .rc-terms{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ .rc-terms>div:last-child:nth-child(odd){grid-column:1/-1}
+ .rc-terms label{font-size:12px}
+ .rc-scroll .rc-terms #createAccessUntil{padding:0 8px;font-size:13px}
+}
+@media(min-width:641px) and (max-width:700px){.rc-options button{gap:6px;padding:8px;font-size:12px}}
+.rc-partial{border:1px solid hsl(var(--primary)/.32);background:var(--tint);padding:12px 14px;border-radius:11px;font-size:13px;overflow-wrap:anywhere}
+.rc-partial span{display:block;margin-top:4px}
+.rc-options button:disabled{opacity:.65;cursor:default}

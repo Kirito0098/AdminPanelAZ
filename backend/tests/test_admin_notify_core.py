@@ -357,3 +357,22 @@ def test_node_event_link_requires_interactive_bot_and_valid_username(db, monkeyp
     admin_notify.admin_notify_service.send_node_offline(db, node_id=27, node_name="test")
     text = admin_notify.dispatch_admin_notify.call_args.kwargs["text"]
     assert ("https://t.me/sample_bot?start=node_27" in text) is expected
+
+
+def test_private_preview_only_uses_authenticated_admin_and_history_has_no_chat_ids(db, monkeypatch):
+    from app.services import telegram_preview
+
+    admin = _user(1, "caller", telegram_id="777555")
+    db.add_all([admin, _user(2, "other", telegram_id="777556"), AppSetting(key="telegram_bot_token", value="token")])
+    db.commit()
+    send = MagicMock(return_value=(True, None))
+    monkeypatch.setattr(telegram_preview, "send_tg_message_result", send)
+    monkeypatch.setattr(telegram_preview, "_require_enabled", lambda: None)
+    telegram_preview.preview(db, admin, "test")
+    send.assert_not_called()
+    telegram_preview.preview(db, admin, "test", send=True)
+    send.assert_called_once()
+    assert send.call_args.args[1] == "777555"
+    history = telegram_preview.history(db)
+    assert history[0]["test"] and history[0]["ok"]
+    assert "777555" not in str(history)

@@ -1924,7 +1924,6 @@ def _run_db_migrations() -> None:
     _migrate_admin_panel_notification_states()
     _migrate_users_bell_notify_categories()
     _migrate_user_access_requests_cooldown_waived()
-    _migrate_user_messages_attachment()
     _migrate_alert_rules_table()
     _migrate_openvpn_buffer_guard_tables()
     _migrate_openvpn_buffer_guard_factory_thresholds()
@@ -1994,6 +1993,8 @@ def _run_db_migrations() -> None:
             ("managed_vpn_memory_mb", "INTEGER DEFAULT 0"),
         ],
         "vpn_configs": [
+            ("device", "VARCHAR(32)"),
+            ("os", "VARCHAR(32)"),
             ("cert_expires_at", "DATETIME"),
             ("expires_at", "DATETIME"),
         ],
@@ -2064,6 +2065,7 @@ def _run_db_migrations() -> None:
     _migrate_user_traffic_sample_drop_node_id_index()
     _migrate_config_quota_floor()
     _migrate_user_messages()
+    _migrate_user_messages_attachment()
     _migrate_user_messages_read_by_user()
     # Index only after the table rebuilds and user-message schema creation.
     _migrate_perf_indexes()
@@ -2647,6 +2649,8 @@ def _migrate_user_messages_attachment() -> None:
         ).fetchone()
         if not exists:
             return
+        if "reply_text" not in _table_columns(conn, "user_messages"):
+            conn.execute(text("ALTER TABLE user_messages ADD COLUMN reply_text TEXT"))
         if "attachment_file_id" not in _table_columns(conn, "user_messages"):
             conn.execute(text("ALTER TABLE user_messages ADD COLUMN attachment_file_id TEXT"))
             logger.info("DB migration: added user_messages.attachment_file_id")

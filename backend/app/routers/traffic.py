@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import cast
 
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -293,6 +294,7 @@ def traffic_chart(
 @router.get("/client-sessions", response_model=TrafficClientSessionsResponse)
 def traffic_client_sessions(
     client: str = Query(..., min_length=1),
+    protocol: Literal["all", "openvpn", "wireguard", "amneziawg2"] = "all",
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -301,7 +303,7 @@ def traffic_client_sessions(
     if not _is_client_allowed(client, allowed):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав")
     scope = resolve_traffic_scope(db, node.id)
-    result = fetch_client_sessions(db, scope.node_ids, client, node_names=scope.node_names)
+    result = fetch_client_sessions(db, scope.node_ids, client, node_names=scope.node_names, protocol=protocol)
     if "error" in result:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result["error"])
     return TrafficClientSessionsResponse(

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, ArrowUpRight, ChevronLeft, MessageSquare, MessagesSquare, Search, X } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError } from '@/api/client'
-import { getMessageThreads } from '@/api/messages'
+import { getMessageThreads, setMessageStatus } from '@/api/messages'
+import { STAGES, CasePresence, useCaseProfile } from '@/components/messages/CaseTools'
 import ChatThread from '@/components/messages/ChatThread'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import EmptyState from '@/components/ui/EmptyState'
@@ -38,6 +39,9 @@ export default function MessagesPage() {
   const [threads, setThreads] = useState<MessageThread[]>([])
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
+  const [stage, setStage] = useState('')
+  const [savingStatus, setSavingStatus] = useState<number | null>(null)
+  const [statusError, setStatusError] = useState<{ id: number; text: string } | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Скелетон — только на первой загрузке: поиск и фильтр не должны дёргать список.
@@ -54,7 +58,7 @@ export default function MessagesPage() {
     return () => window.clearTimeout(timer)
   }, [search])
 
-  const filterKey = JSON.stringify([query, unreadOnly])
+  const filterKey = JSON.stringify([query, unreadOnly, stage])
   const requests = useLatestRequest(filterKey)
   const filterKeyRef = useRef('')
   const loadingMoreRef = useRef(false)
@@ -77,6 +81,7 @@ export default function MessagesPage() {
       const data = await getMessageThreads({
         q: query || undefined,
         unread: unreadOnly,
+        ...(stage !== '' ? { status: Number(stage) } : {}),
         limit,
         offset: 0,
       })
@@ -99,7 +104,7 @@ export default function MessagesPage() {
     } finally {
       if (isCurrent()) setFirstLoad(false)
     }
-  }, [filterKey, query, requests, unreadOnly])
+  }, [filterKey, query, requests, unreadOnly, stage])
 
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current || !hasMore) return
@@ -113,6 +118,7 @@ export default function MessagesPage() {
       const data = await getMessageThreads({
         q: query || undefined,
         unread: unreadOnly,
+        ...(stage !== '' ? { status: Number(stage) } : {}),
         limit: THREADS_PAGE_SIZE,
         ...(last && typeof last.last_message_id === 'number'
           ? { beforeLastMessageId: last.last_message_id }
@@ -135,7 +141,7 @@ export default function MessagesPage() {
         setLoadingMore(false)
       }
     }
-  }, [hasMore, query, requests, unreadOnly])
+  }, [hasMore, query, requests, unreadOnly, stage])
 
   useEffect(() => {
     void load()
@@ -162,7 +168,7 @@ export default function MessagesPage() {
   // Ищем по курсору, не меняя фильтры, порядок и позицию видимого списка.
   const [lookup, setLookup] = useState<{ id: number; error?: string } | null>(null)
   const [attempt, setAttempt] = useState(0)
-  const filterActive = query !== '' || unreadOnly
+  const filterActive = stage !== '' || query !== '' || unreadOnly
   const needsLookup = hasSelected && !selected && !firstLoad && !error && (hasMore || filterActive)
   useEffect(() => {
     if (!needsLookup) return
@@ -198,9 +204,26 @@ export default function MessagesPage() {
   const threadError = error || (needsLookup && lookup?.id === selectedId ? lookup.error : null)
   const firstUnread = threads.find((thread) => thread.unread_count > 0)
 
+  const profile = useCaseProfile(profileEnabled ? selected?.user_id : undefined)
+  const updateStatus = async (id: number, status: number) => {
+    setStatusError(null)
+    setSavingStatus(id)
+    try {
+      await setMessageStatus(id, status)
+      setThreadSnapshot((prev) => prev?.user_id === id ? { ...prev, status } : prev)
+      setThreads((prev) => prev.map((row) => row.user_id === id ? { ...row, status } : row))
+      await load(true)
+    } catch (err) {
+      setStatusError({ id, text: err instanceof ApiError ? err.message : 'Не удалось изменить статус' })
+    } finally {
+      setSavingStatus(null)
+    }
+  }
+
   const resetFilters = () => {
     setSearch('')
     setQuery('')
+    setStage('')
     setUnreadOnly(false)
   }
 
@@ -224,7 +247,13 @@ export default function MessagesPage() {
       <div className="mail-frame">
         <aside className={cn('min-w-0 flex-col', hasSelected ? 'hidden md:flex' : 'flex')}>
           <div className="mail-tools">
-            <h1>Обращения</h1>
+            <section className="case-filter">
+              <h1>Обращения</h1>
+              <select aria-label="Фильтр по статусу" value={stage} onChange={(e) => setStage(e.target.value)}>
+                <option value="">Все статусы</option>
+                {STAGES.map((name, i) => <option key={name} value={i}>{name}</option>)}
+              </select>
+            </section>
             <div className="mail-search">
               <Search size={16} aria-hidden />
               <input
@@ -288,6 +317,9 @@ export default function MessagesPage() {
                 >
                   <Initials name={thread.username} />
                   <strong>{thread.username}</strong>
+                  <small className="case-stage" data-stage={thread.status ?? 0}>
+                    {STAGES[thread.status ?? 0]}
+                  </small>
                   <time dateTime={thread.last_at}>{formatRelative(thread.last_at)}</time>
                   <span>
                     {thread.last_direction === 'out' ? 'Админ: ' : ''}
@@ -354,13 +386,34 @@ export default function MessagesPage() {
                     {selected?.username ?? (firstLoad || finding ? 'Загрузка…' : `Абонент #${selectedId}`)}
                   </span>
                 )}
+                {selected && (
+                  <div className="case-head">
+                    <CasePresence profile={profile} />
+                    <select
+                      aria-label="Статус обращения"
+                      data-stage={selected.status ?? 0}
+                      value={selected.status ?? 0}
+                      disabled={savingStatus != null}
+                      onChange={(e) => void updateStatus(selectedId, Number(e.target.value))}
+                    >
+                      {STAGES.map((name, i) => <option key={name} value={i}>{name}</option>)}
+                    </select>
+                  </div>
+                )}
               </div>
+              {statusError?.id === selectedId && <p role="alert" className="px-4 py-2 text-sm text-destructive">{statusError.text}</p>}
               {(firstLoad || finding) && !selected ? (
                 <p className="p-4 text-xs text-muted-foreground" role="status">Загрузка…</p>
               ) : selected ? (
                 <ChatThread
                   key={selected.user_id}
                   userId={selectedId}
+                  support={{
+                    username: selected.username, profile, profileEnabled,
+                    portalEnabled: isEnabled('client_portal'),
+                    monitoringEnabled: isEnabled('logs_dashboard') || isEnabled('traffic_sync') || isEnabled('server_monitor'),
+                    trafficEnabled: isEnabled('traffic_sync'),
+                  }}
                   onSent={handleSent}
                   onRead={handleRead}
                 />

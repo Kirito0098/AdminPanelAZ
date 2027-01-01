@@ -1,3 +1,4 @@
+import { HealthChecks } from './WarpChecks'
 import { useState } from 'react'
 import { Activity, FileText, Stethoscope } from 'lucide-react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -12,12 +13,13 @@ interface MonitoringTabProps {
   health: WarperHealthResponse | null
   status: WarperStatusResponse | null
   loadError: string | null
+  onUpdated?: () => void
   activeNode: Node | null
 }
 
 type MonitorView = 'overview' | 'logs' | 'doctor'
 
-export default function MonitoringTab({ health, status, loadError, activeNode }: MonitoringTabProps) {
+export default function MonitoringTab({ health, status, loadError, activeNode, onUpdated }: MonitoringTabProps) {
   const [view, setView] = useState<MonitorView>('overview')
 
   return (
@@ -52,6 +54,7 @@ export default function MonitoringTab({ health, status, loadError, activeNode }:
             description="Состояние sing-box, kresd и статистика WARP"
           >
             <StatusSection health={health} status={status} activeNode={activeNode} />
+            <HealthChecks status={status} health={health} onUpdated={onUpdated} />
           </WarperSection>
           <WarperSection title="Трафик WARP" icon={Activity}>
             <TrafficTab health={health} />

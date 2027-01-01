@@ -1,6 +1,8 @@
 import './publication.css'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cloud, ExternalLink, Terminal } from 'lucide-react'
+import { PublicationHistory, PublicationStatus } from './PublicationHeader'
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
+import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useSearchParams } from 'react-router-dom'
 import {
   ApiError,
@@ -17,9 +19,7 @@ import PublishAccessWizard from '@/components/settings/PublishAccessWizard'
 import PublishAwaitDialog, { type PublishAwaitDialogState } from '@/components/settings/PublishAwaitDialog'
 import DdnsSettingsCard from '@/components/settings/DdnsSettingsCard'
 import SettingsAlert from '@/components/settings/SettingsAlert'
-import { SettingsCollapsible } from '@/components/settings/SettingsChrome'
 import Spinner from '@/components/ui/Spinner'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
@@ -52,27 +52,9 @@ import {
 } from '@/components/settings/publishWizardUi'
 import { apiBase, apiBaseForAccessPath, isValidAccessPath, normalizeAccessPathInput } from '@/lib/panelBase'
 
-const MODE_LABELS: Record<string, string> = {
-  reverse_proxy: 'Через Nginx с HTTPS',
-  direct_https: 'HTTPS на uvicorn (без Nginx)',
-  direct_http: 'Напрямую по HTTP',
-  local_http: 'Только с этого компьютера',
-}
-
 function envRowValue(rows: VpnNetworkSettings['env_rows'], labelPrefix: string): string {
   const row = rows.find((r) => r.label.startsWith(labelPrefix))
   return row && row.value !== '—' ? row.value : ''
-}
-
-function modeBadgeVariant(settings: VpnNetworkSettings): 'default' | 'secondary' | 'outline' | 'success' {
-  const active = settings.active_publish_mode
-  if (active?.startsWith('nginx_') && active !== 'nginx_selfsigned') return 'success'
-  if (active?.startsWith('uvicorn_') && active !== 'uvicorn_selfsigned' && active !== 'http_direct') {
-    return 'success'
-  }
-  if (settings.mode_key === 'reverse_proxy' || settings.mode_key === 'direct_https') return 'success'
-  if (settings.mode_key === 'direct_http' || active === 'http_direct') return 'secondary'
-  return 'outline'
 }
 
 const PUBLISH_MODE_ORDER = [
@@ -141,14 +123,16 @@ export default function VpnNetworkTab() {
   const [configurePortal, setConfigurePortal] = useState(false)
   const [portalDomain, setPortalDomain] = useState('')
   const [publishAwait, setPublishAwait] = useState<PublishAwaitDialogState | null>(null)
+  const readonly = useHaReplicaReadonly()
+  const [cf, setCf] = useState(false)
+  const [cfDirty, setCfDirty] = useState(false)
+  const [ddnsDirty, setDdnsDirty] = useState(false)
   const [ddnsVisited, setDdnsVisited] = useState(false)
   const [pathEnabled, setPathEnabled] = useState(false)
   const previousPath = useRef('/admin')
   useEffect(() => {
     if (activeInnerTab === 'ddns') setDdnsVisited(true)
   }, [activeInnerTab])
-  const [manualSetupOpen, setManualSetupOpen] = useState(false)
-  const [currentAccessOpen, setCurrentAccessOpen] = useState(false)
   const [domainSslStatus, setDomainSslStatus] = useState<VpnNetworkDomainSslStatus | null>(null)
   const [portStatuses, setPortStatuses] = useState<Record<string, VpnNetworkPortStatus | null>>({})
   const userPickedModeRef = useRef(false)
@@ -161,7 +145,6 @@ export default function VpnNetworkTab() {
 
   const loadSettings = useCallback(async (options?: { syncSelectedMode?: boolean }) => {
     const syncSelectedMode = options?.syncSelectedMode ?? false
-    const isInitialLoad = !hasSettingsRef.current
     if (!hasSettingsRef.current) {
       setLoading(true)
     }
@@ -170,9 +153,9 @@ export default function VpnNetworkTab() {
       const data = await getVpnNetworkSettings()
       setSettings(data)
       hasSettingsRef.current = true
-      if (isInitialLoad && (data.shared_domain_status_openvpn || data.shared_domain_foreign_vhost)) {
-        setNginxSubpathIntegrate(true)
-      }
+      setNginxSubpathIntegrate(Boolean(data.shared_domain_status_openvpn || data.shared_domain_foreign_vhost))
+      setConfigurePortal(false)
+      setEmail('')
       setBackendPort(data.backend_port || '8000')
       setDomain(envRowValue(data.env_rows, 'DOMAIN'))
       setHttpsPublicPort(envRowValue(data.env_rows, 'HTTPS_PUBLIC_PORT') || '443')
@@ -187,11 +170,7 @@ export default function VpnNetworkTab() {
       setAccessPath(path)
       setPathEnabled(!!path)
       if (path) previousPath.current = path
-      if (data.portal_domain || data.suggested_portal_domain) {
-        setPortalDomain(
-          (current) => current.trim() || data.portal_domain || data.suggested_portal_domain || '',
-        )
-      }
+      setPortalDomain(data.portal_domain || data.suggested_portal_domain || '')
       if (syncSelectedMode && !userPickedModeRef.current) {
         const active = data.active_publish_mode
         if (active && data.publish_modes?.some((m) => m.key === active)) {
@@ -300,7 +279,24 @@ export default function VpnNetworkTab() {
   // Статус SSL применим, только пока введён тот же хост, для которого его проверяли.
   const sslStatus = currentDomainSslStatus(domainSslStatus, domain)
 
+  const current = (name:string) => envRowValue(settings?.env_rows || [], name)
+  const dirty = Boolean(settings && (
+    selectedMode !== (settings.active_publish_mode || settings.publish_modes[0]?.key) ||
+    backendPort !== (settings.backend_port || '8000') || configurePortal ||
+    (selectedMode !== 'http_direct' && domain !== current('DOMAIN')) ||
+    (selectedMode.startsWith('nginx_') && (
+      httpsPublicPort !== (current('HTTPS_PUBLIC_PORT') || '443') || httpAcmePort !== (current('HTTP_ACME_PORT') || '80') ||
+      pathEnabled !== Boolean(current('ACCESS_PATH')) || accessPath !== current('ACCESS_PATH') ||
+      (pathEnabled && nginxSubpathIntegrate !== Boolean(settings.shared_domain_foreign_vhost || settings.shared_domain_status_openvpn))
+    )) ||
+    (selectedMode.endsWith('_le') && email.trim()) ||
+    (selectedMode.endsWith('_custom') && (sslCert !== (settings.known_ssl_cert || current('SSL_CERT')) ||
+      sslKey !== (settings.known_ssl_key || current('SSL_KEY'))))
+  ))
+  useUnsavedGuard(dirty && !publishAwait)
+
   const handlePublish = () => {
+    if (readonly) return
     if (!selectedModeInfo) {
       notifyError('Режим публикации не выбран или не загружен')
       return
@@ -419,6 +415,14 @@ export default function VpnNetworkTab() {
               </ul>
             </SettingsAlert>
           )}
+          {selectedMode.startsWith('nginx_') && <details>
+            <summary className="cursor-pointer text-primary">Предпросмотр Nginx</summary>
+            <div className="pd-config">HTTPS · {domain}:{httpsPort}<br/>
+              HTTP · {httpPort}<br/>Путь · {normalizedAccessPath || '/'}<br/>
+              Приложение · 127.0.0.1:{port}<br/>Интеграция · {integrate ? 'Да' : 'Нет'}
+            </div>
+          </details>}
+          {clientPortalEnabled && configurePortal && <p>Портал · {portalDomain}</p>}
           <div className="rounded-lg border bg-muted/25 px-3 py-2.5 text-sm">
             <dl className="grid gap-1.5">
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
@@ -600,9 +604,6 @@ export default function VpnNetworkTab() {
     return null
   }
 
-  const modeLabel = MODE_LABELS[settings.mode_key] ?? settings.mode_title
-  const showNginxPorts = selectedModeInfo?.uses_nginx_ports === true
-  const showUvicornHttpsPort = selectedModeInfo?.uses_uvicorn_https_port === true
   const showLetsEncryptEmail = selectedMode === 'nginx_le' || selectedMode === 'uvicorn_le'
   const showSslPaths = selectedModeInfo?.requires_ssl_cert === true
   const uvicornWarnings = inlinePublishWarnings(selectedMode, settings, domain)
@@ -634,91 +635,27 @@ export default function VpnNetworkTab() {
     !sharedDomainStatusOpenVpn
   const showStatusOpenVpnIntegrate =
     showAccessPathField && Boolean(accessPath.trim()) && sharedDomainStatusOpenVpn
-  const showOptionalDomain =
-    !selectedModeInfo?.requires_domain &&
-    (selectedMode === 'uvicorn_custom' ||
-      selectedMode === 'nginx_custom' ||
-      selectedMode === 'uvicorn_selfsigned' ||
-      selectedMode === 'nginx_selfsigned')
-  const selfsignedDomainHint = selectedMode === 'uvicorn_selfsigned' || selectedMode === 'nginx_selfsigned'
-
   return (
     <div className="pd">
       <PublishAwaitDialog state={publishAwait} onDismiss={() => setPublishAwait(null)} />
       <ConfirmDialogHost dialogProps={dialogProps} />
 
+      <PublicationStatus settings={settings} />
       <Tabs value={activeInnerTab} onValueChange={setActiveInnerTab} className="space-y-4">
-        <TabsList className="pd-nav">
-          <TabsTrigger value="publish">Публикация</TabsTrigger>
-          <TabsTrigger value="ddns">Динамический DNS</TabsTrigger>
-          <TabsTrigger value="cloudflare">
-            <Cloud size={15} />
-            Cloudflare
-          </TabsTrigger>
-        </TabsList>
+        <div className="pd-tabs"><TabsList className="pd-nav">
+          <TabsTrigger value="publish">Публикация{dirty && ' •'}</TabsTrigger>
+          <TabsTrigger value="ddns">Динамический DNS{ddnsDirty && ' •'}</TabsTrigger>
+          <TabsTrigger value="cloudflare">Cloudflare{cfDirty && ' •'}</TabsTrigger>
+        </TabsList>{isEnabled('action_logs') && <PublicationHistory/>}</div>
         <TabsContent value="publish" className="mt-0 space-y-4 focus-visible:outline-none">
-          <SettingsCollapsible
-            open={currentAccessOpen}
-            onOpenChange={setCurrentAccessOpen}
-            title="Текущий доступ"
-            description={
-              settings.primary_urls[0]
-                ? `${settings.mode_title} · ${settings.primary_urls[0].url}`
-                : settings.mode_title
-            }
-            icon={
-              <Badge variant={modeBadgeVariant(settings)} className="whitespace-nowrap">
-                {modeLabel}
-              </Badge>
-            }
-          >
-            <div className="grid gap-6 lg:grid-cols-[1fr_minmax(240px,300px)]">
-              <ul className="space-y-2">
-                {settings.bullet_points.map((point) => (
-                  <li
-                    key={point}
-                    className="flex gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-sm text-muted-foreground"
-                  >
-                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
-                    <span>{point}</span>
-                  </li>
-                ))}
-              </ul>
-              <aside className="space-y-4 rounded-lg border border-border/70 bg-muted/20 p-4">
-                <div>
-                  <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                    Внутренний адрес
-                  </p>
-                  <code className="mt-1.5 block break-all rounded-lg bg-card/80 px-2.5 py-2 font-mono text-xs">
-                    {settings.internal_url}
-                  </code>
-                </div>
-                {settings.primary_urls.length > 0 && (
-                  <div className="space-y-2">
-                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                      Откройте в браузере
-                    </p>
-                    {settings.primary_urls.map((row) => (
-                      <a
-                        key={row.url}
-                        href={row.url}
-                        className="flex flex-col gap-0.5 rounded-lg border bg-card/60 px-3 py-2 transition-colors hover:border-primary/30 hover:bg-primary/5"
-                        title={row.label}
-                      >
-                        <span className="text-[11px] text-muted-foreground">{row.label}</span>
-                        <span className="flex items-center gap-1 break-all font-mono text-xs text-primary">
-                          {row.url}
-                          <ExternalLink size={12} className="shrink-0" />
-                        </span>
-                      </a>
-                    ))}
-                  </div>
-                )}
-              </aside>
-            </div>
-          </SettingsCollapsible>
-
           <PublishAccessWizard
+            dirty={dirty}
+            cf={cf}
+            reset={() => {
+              userPickedModeRef.current = false
+              void loadSettings({syncSelectedMode:true})
+            }}
+            navigate={setActiveInnerTab}
             settings={settings}
             publishModes={orderedPublishModes}
             selectedMode={selectedMode}
@@ -770,17 +707,13 @@ export default function VpnNetworkTab() {
             domainSslStatus={sslStatus}
             previewAccessUrl={previewAccessUrl}
             uvicornWarnings={uvicornWarnings}
-            publishing={backgroundTaskPolling}
+            publishing={backgroundTaskPolling || readonly}
             onPublish={handlePublish}
-            showUvicornHttpsPort={showUvicornHttpsPort}
             showLetsEncryptEmail={showLetsEncryptEmail}
             showSslPaths={showSslPaths}
-            showNginxPorts={showNginxPorts}
             showAccessPathField={showAccessPathField}
             showStatusOpenVpnIntegrate={showStatusOpenVpnIntegrate}
             showGenericSubpathIntegrate={showGenericSubpathIntegrate}
-            showOptionalDomain={showOptionalDomain}
-            selfsignedDomainHint={selfsignedDomainHint}
             onPickSslSuggestion={(cert, key) => {
               setSslCert(cert)
               setSslKey(key)
@@ -798,20 +731,6 @@ export default function VpnNetworkTab() {
             suggestedPortalDomain={settings.suggested_portal_domain || ''}
           />
 
-          <SettingsCollapsible
-            open={manualSetupOpen}
-            onOpenChange={setManualSetupOpen}
-            title="Ручная настройка"
-            description="Если мастер не подходит — команда для терминала на сервере"
-            icon={<Terminal size={16} />}
-          >
-            <code className="block rounded-lg border border-border/70 bg-muted/30 px-4 py-3 font-mono text-xs leading-relaxed">
-              sudo ./{settings.nginx_setup_hint}
-            </code>
-            <p className="text-sm text-muted-foreground">
-              Подробная инструкция — в файле README на сервере, раздел про Nginx и HTTPS.
-            </p>
-          </SettingsCollapsible>
         </TabsContent>
 
         <TabsContent
@@ -822,12 +741,13 @@ export default function VpnNetworkTab() {
         >
           {(activeInnerTab === 'ddns' || ddnsVisited) && (
             <DdnsSettingsCard
-              onSuggestDomain={(fqdn) => setDomain((current) => (current.trim() ? current : fqdn))}
+              readonly={readonly} onDirty={setDdnsDirty}
+              onSuggestDomain={(fqdn) => { setDomain(fqdn); setActiveInnerTab('publish') }}
             />
           )}
         </TabsContent>
-        <TabsContent value="cloudflare" className="mt-0 focus-visible:outline-none">
-          <CloudflareProxyCard />
+        <TabsContent value="cloudflare" forceMount hidden={activeInnerTab !== 'cloudflare'} className="mt-0 focus-visible:outline-none">
+          <CloudflareProxyCard readonly={readonly} nginx={settings.active_publish_mode?.startsWith('nginx_') ?? settings.mode_key === 'reverse_proxy'} onEnabled={setCf} onDirty={setCfDirty} />
         </TabsContent>
       </Tabs>
     </div>

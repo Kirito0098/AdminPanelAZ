@@ -5,6 +5,7 @@ import type { ConfigTag, VpnConfig } from '@/types'
 
 const api = vi.hoisted(() => ({
   setConfigTags: vi.fn(),
+  updateConfig: vi.fn(),
 }))
 
 vi.mock('@/api/client', async (importOriginal) => ({
@@ -40,9 +41,10 @@ function config(tags: ConfigTag[]): VpnConfig {
   } as unknown as VpnConfig
 }
 
-function renderDialog(current: VpnConfig, onRefresh = vi.fn(async () => {})) {
+function renderDialog(current: VpnConfig, onRefresh = vi.fn(async () => {}), profileFirst = true) {
   return render(
     <ClientActionsDialog
+      profileFirst={profileFirst}
       config={current}
       tab="openvpn"
       userRole="admin"
@@ -62,6 +64,7 @@ function renderDialog(current: VpnConfig, onRefresh = vi.fn(async () => {})) {
 
 beforeEach(() => {
   api.setConfigTags.mockReset()
+  api.updateConfig.mockReset()
 })
 
 afterEach(() => {
@@ -85,6 +88,7 @@ describe('ClientActionsDialog теги', () => {
     api.setConfigTags.mockResolvedValueOnce([VIP, OFFICE])
     rerender(
       <ClientActionsDialog
+        profileFirst
         config={config([])}
         tab="openvpn"
         userRole="admin"
@@ -108,4 +112,18 @@ describe('ClientActionsDialog теги', () => {
       [42, [1, 2]],
     ])
   })
+})
+
+it('сохраняет изменение устройства после перехода из действий, не перезаписывая описание и ОС', async () => {
+  const onRefresh = vi.fn(async () => {})
+  renderDialog({ ...config([]), description: 'Existing', device: 'phone', os: 'Android' }, onRefresh, false)
+  const actions = screen.getByRole('tabpanel')
+  expect(actions.querySelector('[data-key="traffic-limit"]')).toBeTruthy()
+  const profile = screen.getByRole('tab', { name: 'Профиль' })
+  fireEvent.mouseDown(profile, { button: 0 })
+  const device = await screen.findByRole('combobox', { name: 'Устройство' })
+  fireEvent.change(device, { target: { value: '' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+  await waitFor(() => expect(api.updateConfig).toHaveBeenCalledWith(42, { device: '' }))
+  await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
 })

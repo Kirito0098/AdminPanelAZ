@@ -1,3 +1,7 @@
+import UpdateStatus from "./AntiZapretUpdates";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { retryAntiZapretReplica } from "@/api/client";
+type Change = { key: string; title: string; from: string; to: string };
 import "./antizapret.css";
 import { useReplicaApplyTasks } from "@/components/routing/hooks/useReplicaApplyTasks";
 import {
@@ -22,7 +26,7 @@ import {
 import HaReplicaBanner from "@/components/dashboard/HaReplicaBanner";
 import { firstNonEmptyRemoteHost } from "@/components/proxy/RemoteHostsCard";
 import SettingsAlert from "@/components/settings/SettingsAlert";
-import ConfirmDialog, { ConfirmDialogHost } from "@/components/shared/ConfirmDialog";
+import { ConfirmDialogHost } from "@/components/shared/ConfirmDialog";
 import PageSectionHeader from "@/components/shared/PageSectionHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -110,6 +114,13 @@ export default function AntizapretConfigTab({
   const [applying, setApplying] = useState(false);
   const [applyingTaskId, setApplyingTaskId] = useState<string | null>(null);
   const [needsApply, setNeedsApply] = useState(false);
+  const [review, setReview] = useState(false);
+  const [changes, setChanges] = useState<Change[]>([]);
+  const [restartKeys, setRestartKeys] = useState<string[]>([]);
+  const [updating, setUpdating] = useState(false);
+  const [report, setReport] = useState<"running" | "failed" | "done" | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [feedback, setFeedback] = useState("");
   const [applyOpen, setApplyOpen] = useState(false);
   // Узел, к которому относятся schema/saved/draft: к другому узлу их сохранять нельзя.
   const [loadedNodeId, setLoadedNodeId] = useState<number | null | undefined>(undefined);
@@ -118,7 +129,7 @@ export default function AntizapretConfigTab({
   const requests = useLatestRequest(activeNodeId);
   const formStale = loadedNodeId !== activeNodeId;
 
-  const controlsDisabled = saving || applying || haReplicaReadonly || formStale;
+  const controlsDisabled = saving || applying || updating || retrying || haReplicaReadonly || formStale;
   const httpsIs443 = panelHttpsPortIs443(httpsPublicPort);
   const backupTcpPortConflict = httpsIs443 && isFlagOn(draft.OPENVPN_BACKUP_TCP);
   const openvpnHostLockedByList =
@@ -166,6 +177,7 @@ export default function AntizapretConfigTab({
             return;
           }
           setSchema(data.schema);
+          setRestartKeys(data.restart_keys ?? []);
           setSaved(data.settings);
           setDraft(data.settings);
           setNodeName(data.node_name ?? activeNode?.name ?? null);
@@ -279,6 +291,12 @@ export default function AntizapretConfigTab({
   const { replicaTasks, trackReplicaTasks } = useReplicaApplyTasks();
   useEffect(() => {
     trackReplicaTasks([]);
+    setReview(false);
+    setChanges([]);
+    setFeedback("");
+    setReport(null);
+    setApplying(false);
+    setApplyingTaskId(null);
     setApplyOpen(false);
   }, [activeNodeId, trackReplicaTasks]);
   const dirtyKeys = useMemo(
@@ -292,6 +310,26 @@ export default function AntizapretConfigTab({
     [schema, draft, saved, openvpnHostLockedByList],
   );
   const dirty = dirtyKeys.length > 0;
+  const rows = dirtyKeys.map(key => ({
+    key, title: schema.find(f => f.key === key)?.title || key, from: describe(key, saved[key]), to: describe(key, draft[key]),
+  }));
+  const shown = applyOpen ? changes : rows;
+  const restart = !applyOpen && dirtyKeys.some(k => restartKeys.includes(k));
+  const subnet = shown.some(row => row.key.startsWith("alternative_"));
+  const currentNode = useRef(activeNodeId);
+  currentNode.current = activeNodeId;
+  async function retryReplica(id: number) {
+    if (controlsDisabled) return;
+    setRetrying(true);
+    try {
+      const retried = await retryAntiZapretReplica(id);
+      if (currentNode.current === activeNodeId) {
+        trackReplicaTasks(replicaTasks.map(t => t.node_id === id ? retried : t));
+      }
+    } catch (e) {
+      notifyError(loadErrorMessage(e));
+    } finally { setRetrying(false); }
+  }
   const dirtySet = useMemo(() => new Set(dirtyKeys), [dirtyKeys]);
   dirtyRef.current = dirty;
   loadedNodeIdRef.current = loadedNodeId;
@@ -436,7 +474,7 @@ export default function AntizapretConfigTab({
   );
 
   const save = async () => {
-    if (!dirty) return;
+    if (!dirty || controlsDisabled) return;
     if (formStale) {
       notifyError("Настройки этого узла ещё не загружены — обновите их перед сохранением");
       return;
@@ -446,6 +484,14 @@ export default function AntizapretConfigTab({
     try {
       const updates = Object.fromEntries(dirtyKeys.map((key) => [key, draft[key]]));
       const result = await updateAntizapretSettings(updates);
+      if (currentNode.current !== targetNodeId) return;
+      setReview(false);
+      setReport(null);
+      setChanges(prev => {
+        const map = new Map(prev.map(row => [row.key, row]));
+        for (const row of rows) map.set(row.key, { ...row, from: map.get(row.key)?.from ?? row.from });
+        return [...map.values()].filter(row => row.from !== row.to);
+      });
       setNeedsApply((prev) => result.needs_apply || (result.changes === 0 && prev));
       success(result.message);
       if (result.antizapret_restarted) {
@@ -456,6 +502,7 @@ export default function AntizapretConfigTab({
       }
       try {
         const refreshed = await getAntizapretSettings();
+        if (currentNode.current !== targetNodeId) return;
         // Запись уходит в активный узел: если он сменился по ходу сохранения, черновик не подменяем.
         if (
           refreshed.node_id != null &&
@@ -477,7 +524,7 @@ export default function AntizapretConfigTab({
         );
       }
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : "Ошибка сохранения настроек");
+      setFeedback(loadErrorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -493,23 +540,30 @@ export default function AntizapretConfigTab({
     setApplying(true);
     try {
       const resp = await applyRouting();
+      if (currentNode.current !== activeNodeId) return;
+      setReport("running");
       trackReplicaTasks(resp.replica_tasks ?? []);
       setApplyingTaskId(resp.task_id);
       trackBackgroundTask(resp.task_id, {
         onComplete: () => {
+          if (currentNode.current !== activeNodeId) return;
+          setReport("done");
+          setChanges([]);
           finishApply();
           setNeedsApply(false);
           success(resp.message || "Маршрутизация применена");
           setApplyOpen(false);
         },
         onError: (task, message) => {
+          if (currentNode.current !== activeNodeId) return;
           finishApply();
-          notifyError(task?.error || task?.message || message);
+          setReport("failed");
+          setFeedback(task?.error || task?.message || message);
         },
       });
     } catch (err) {
       finishApply();
-      notifyError(err instanceof ApiError ? err.message : "Ошибка применения конфигурации");
+      setFeedback(loadErrorMessage(err));
     }
   };
 
@@ -626,6 +680,10 @@ export default function AntizapretConfigTab({
               </Button>
             </div>
           </div>
+          {loadedNodeId != null && !formStale && (
+            <UpdateStatus key={loadedNodeId} id={loadedNodeId} name={nodeName} disabled={controlsDisabled}
+              blocked={dirty || needsApply} onBusy={setUpdating} />
+          )}
           <div className="az-bar">
             <div className="az-nav">
               {groups.map(([name, ...titles], i) => {
@@ -667,20 +725,28 @@ export default function AntizapretConfigTab({
               <button onClick={() => setQuery("")}>Очистить поиск</button>
             </div>
           )}
-          {replicaTasks.length > 0 && (
-            <div className="az-panel p-4 text-sm">
-              <h2>Применение на репликах</h2>
-              {replicaTasks.map((t) => (
-                <p key={t.task_id} className="mt-2 break-words">
-                  {t.node_name || t.node_id || t.task_id} ·{" "}
-                  {t.status === "completed"
-                    ? "Применено"
-                    : t.error || t.message || (t.status === "failed" ? "Ошибка" : "Выполняется…")}
-                </p>
+          {report && !formStale && (
+            <div className="az-report" role="status">
+              <header><strong>Результат применения · {scope}</strong>
+                <button aria-label="Скрыть результат" onClick={() => setReport(null)}>×</button></header>
+              <div data-result={report}><strong>{nodeName}</strong><small>{ha ? "Основной" : "Узел"}</small>
+                <span>{report === "done" ? "Применено" : report === "failed" ? feedback : "Применение…"}</span>
+              </div>
+              {replicaTasks.map(t => (
+                <div key={t.task_id} data-result={t.status === "completed" ? "done" : t.status}>
+                  <strong>{t.node_name || t.node_id}</strong><small>Реплика</small>
+                  <span>{t.status === "completed" ? "Применено" : t.error || t.message || "Выполняется…"}</span>
+                  {t.status === "failed" && t.node_id != null && (
+                    <Button disabled={controlsDisabled} variant="outline" size="sm" onClick={() => void retryReplica(t.node_id!)}>
+                      Повторить
+                    </Button>
+                  )}
+                </div>
               ))}
-              <Link className="mt-2" to="/nodes?tab=ha">
-                Подробнее о синхронизации HA
-              </Link>
+              {ha?.sync_mode !== "auto" && replicas.map(name => <div key={name}>
+                <strong>{name}</strong><small>Реплика</small><span>Нужна ручная синхронизация</span>
+              </div>)}
+              {ha && <div><Link to="/nodes?tab=ha" className="text-primary">Подробнее о синхронизации HA</Link></div>}
             </div>
           )}
           {formStale && schema.length > 0 && (
@@ -735,9 +801,9 @@ export default function AntizapretConfigTab({
                   ))}
                 </details>
               ) : (
-                <p className="text-sm">
+                <div className="text-sm">
                   {scope} · <Badge variant="outline">ждёт применения</Badge>
-                </p>
+                </div>
               )}
               <div className="flex flex-wrap gap-2">
                 {dirty && (
@@ -755,7 +821,7 @@ export default function AntizapretConfigTab({
                     type="button"
                     size="sm"
                     className="w-full sm:w-auto"
-                    onClick={() => void save()}
+                    onClick={() => { setFeedback(""); setReview(true); }}
                     disabled={controlsDisabled}
                   >
                     <Save className="mr-1.5 h-4 w-4" />
@@ -766,7 +832,7 @@ export default function AntizapretConfigTab({
                     type="button"
                     size="sm"
                     className="w-full sm:w-auto"
-                    onClick={() => setApplyOpen(true)}
+                    onClick={() => { setFeedback(""); setApplyOpen(true); }}
                     disabled={controlsDisabled}
                   >
                     <Play className="mr-1.5 h-4 w-4" />
@@ -819,26 +885,40 @@ export default function AntizapretConfigTab({
       )}
 
       <ConfirmDialogHost dialogProps={dialogProps} />
-      <ConfirmDialog
-        open={applyOpen}
-        onOpenChange={setApplyOpen}
-        title="Применить конфигурацию AntiZapret?"
-        description={
-          <>
-            {scope}. Панель применит конфигурацию на активном узле «{nodeName}». Это может занять
-            несколько минут и перезагрузить правила маршрутизации.
-          </>
-        }
-        confirmLabel="Применить на узле"
-        destructive
-        loading={applying}
-        onConfirm={() => void apply()}
-        alert={{
-          variant: "warning",
-          title: "Длительная операция",
-          children: "Не закрывайте вкладку до завершения операции.",
-        }}
-      />
+      <Dialog open={review || applyOpen} onOpenChange={v => {
+        if (!v && !saving && !applying) { setReview(false); setApplyOpen(false); }
+      }}>
+        <DialogContent className="az-confirm">
+          <DialogHeader>
+            <DialogTitle>{applyOpen ? "Применить настройки AntiZapret?" : "Сохранить изменения?"}</DialogTitle>
+            <DialogDescription>{scope} · Изменений — {shown.length}</DialogDescription>
+          </DialogHeader>
+          <div className="az-diff">
+            <div><span>Параметр</span><span>Было</span><span>Станет</span></div>
+            {shown.map(r => <div key={r.key}><strong>{r.title}</strong><span>{r.from}</span><b>{r.to}</b></div>)}
+          </div>
+          {feedback && <div role="alert" className="az-message">{feedback}</div>}
+          <div className="az-message" data-tone={restart || subnet ? "warning" : "info"}>
+            <div>
+              <strong>{applyOpen ? "Обновление правил маршрутизации" : restart ? "Перезапустится служба AntiZapret" : "Сохранение параметров узла"}</strong>
+              <div>{applyOpen
+                ? ha ? ha.sync_mode === "auto" ? "Результат будет показан для основного узла и реплик." : "Реплики нужно синхронизировать вручную."
+                  : "Узел применит правила маршрутизации. Это может занять несколько минут."
+                : restart ? "Во время перезапуска соединение может прерваться." : "После сохранения может потребоваться применение на узле."}
+                {subnet && <p>Потребуется пересобрать профили и переподключить клиентов.</p>}
+                {backupTcpPortConflict && <p>Порт 443 занят панелью. Резервный порт OpenVPN может нарушить доступ.</p>}
+              </div>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" disabled={saving || applying} onClick={() => { setReview(false); setApplyOpen(false); }}>Отмена</Button>
+            <Button type="button" data-action="confirm-az" disabled={controlsDisabled} onClick={() => {
+              setFeedback("");
+              if (applyOpen) void apply(); else void save();
+            }}>{saving || applying ? "Выполняется…" : applyOpen ? "Применить настройки" : "Сохранить изменения"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

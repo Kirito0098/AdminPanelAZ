@@ -9,6 +9,7 @@ never the active node.
 
 from __future__ import annotations
 
+import hashlib
 import httpx
 import json
 import threading
@@ -443,6 +444,40 @@ def is_in_plan_config(db: Session, user: User, config: VpnConfig) -> bool:
         .first()
         is not None
     )
+
+
+def user_delete_preview(db: Session, ids: list[int], revision: str | None = None) -> dict[str, Any]:
+    """Snapshot of primary configs only. Mirrors cleanup rules without contacting nodes."""
+    users = {u.id: u for u in db.query(User).filter(User.id.in_(ids)).populate_existing()}
+    if len(users) != len(ids):
+        raise HTTPException(409, "Список абонентов изменился. Обновите страницу.")
+    snapshot = [
+        (u.id, u.username, u.role.value, u.client_base_name, u.plan_config_indexes,
+         u.desired_protocols, u.provision_state, str(u.created_at))
+        for u in sorted(users.values(), key=lambda item: item.id)
+    ]
+    configs = (
+        db.query(VpnConfig)
+        .filter(VpnConfig.owner_id.in_(ids), VpnConfig.ha_primary_config_id.is_(None))
+        .order_by(VpnConfig.id)
+        .populate_existing()
+    )
+    items = []
+    for cfg in configs:
+        owner = users[cfg.owner_id]
+        remove = not user_has_plan(owner) or is_in_plan_config(db, owner, cfg)
+        items.append((cfg.id, cfg.owner_id, cfg.node_id, cfg.client_name, cfg.vpn_type.value, remove))
+    digest = hashlib.sha256(json.dumps([snapshot, items]).encode()).hexdigest()
+    if revision is not None and revision != digest:
+        raise HTTPException(409, "Состав профилей изменился. Проверьте удаление заново.")
+    removed = sum(item[-1] for item in items)
+    return {
+        "revision": digest,
+        "remove": removed,
+        "transfer": len(items) - removed,
+        "nodes": len({item[2] for item in items}),
+        "planned": sum(user_has_plan(u) for u in users.values()),
+    }
 
 
 def plan_add_index(db: Session, user: User) -> int:

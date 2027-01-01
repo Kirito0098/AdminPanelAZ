@@ -6,7 +6,7 @@ import { ApiError, getAwg2Health, getAwg2Status } from '@/api/client'
 import Awg2Hero from '@/components/awg2/Awg2Hero'
 import Awg2OverviewCards from '@/components/awg2/Awg2OverviewCards'
 import BackupTab from '@/components/awg2/BackupTab'
-import Awg2HelpStub from '@/components/awg2/Awg2HelpStub'
+import Awg2Guide from '@/components/awg2/Awg2HelpStub'
 import Awg2InstallPrompt from '@/components/awg2/Awg2InstallPrompt'
 import ObfuscationTab from '@/components/awg2/ObfuscationTab'
 import RoutesTab from '@/components/awg2/RoutesTab'
@@ -164,14 +164,20 @@ export default function Awg2Page() {
           </TabsList>
 
           <TabsContent value="overview">
-            <Awg2OverviewCards health={health} status={status} loading={loading} />
+            <Awg2OverviewCards
+              key={activeNodeId}
+              goRoutes={() => setTab('routes')}
+              health={health}
+              status={status}
+              loading={loading}
+            />
           </TabsContent>
           <TabsContent value="obfuscation" className="mt-0 focus-visible:outline-none">
-            <ObfuscationTab key={activeNodeId} health={health} readonly={haReplicaReadonly} />
+            <ObfuscationTab key={activeNodeId} health={health} />
           </TabsContent>
 
           <TabsContent value="backup" className="mt-0 focus-visible:outline-none">
-            <BackupTab />
+            <BackupTab key={activeNodeId} health={health} />
           </TabsContent>
 
           <TabsContent value="routes" className="mt-0 focus-visible:outline-none">
@@ -179,7 +185,7 @@ export default function Awg2Page() {
           </TabsContent>
 
           <TabsContent value="help" className="mt-0 focus-visible:outline-none">
-            <Awg2HelpStub health={health} />
+            <Awg2Guide health={health} go={setTab} />
           </TabsContent>
         </Tabs>
       ) : !loading && !loadError ? (

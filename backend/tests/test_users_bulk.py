@@ -320,3 +320,20 @@ def test_bulk_failure_leaves_no_half_done_changes(client, db, monkeypatch):
     db.expire_all()
     assert db.get(User, first_id).is_active is True
     assert db.get(User, second_id).is_active is False
+
+
+def test_delete_preview_rejects_changed_plan(client, db):
+    user = _user(db, "subscriber")
+    ids = [user.id]
+    preview = client.post("/api/users/bulk/delete-preview", json={"user_ids": ids})
+    assert preview.status_code == 200
+    revision = preview.json()["revision"]
+    user.client_base_name = "newplan"
+    db.commit()
+    assert client.delete(f"/api/users/{user.id}", params={"delete_revision": revision}).status_code == 409
+    response = client.post("/api/users/bulk", json={
+        "action": "delete", "user_ids": ids, "confirm_count": 1,
+        "confirm_phrase": "УДАЛИТЬ", "delete_revision": revision,
+    })
+    assert response.status_code == 409
+    assert db.get(User, user.id) is not None

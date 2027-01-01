@@ -14,12 +14,13 @@ const api = vi.hoisted(() => ({
 }))
 
 const usersApi = vi.hoisted(() => ({
+  previewUserDelete: vi.fn(async () => ({revision:'abc',remove:2,transfer:0,nodes:1,planned:0})),
   bulkUsers: vi.fn(),
 }))
 
 const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 
-vi.mock('@/api/client', () => api)
+vi.mock('@/api/client', () => ({...api,...usersApi}))
 vi.mock('@/api/users', () => usersApi)
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
 
@@ -140,11 +141,13 @@ describe('BulkUsersActionDialog: удаление', () => {
     expect(submitButton().disabled).toBe(true)
 
     fireEvent.change(document.getElementById('bulkDeletePhrase')!, { target: { value: 'УДАЛИТЬ' } })
+    await waitFor(() => expect(submitButton().disabled).toBe(false))
     fireEvent.click(submitButton())
     await waitFor(() => expect(usersApi.bulkUsers).toHaveBeenCalledTimes(1))
     expect(usersApi.bulkUsers.mock.calls[0][0]).toMatchObject({
       action: 'delete',
       user_ids: [1, 2],
+      delete_revision:'abc',
       confirm_count: 2,
       confirm_phrase: 'УДАЛИТЬ',
     })

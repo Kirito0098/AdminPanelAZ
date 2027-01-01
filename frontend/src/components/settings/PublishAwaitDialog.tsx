@@ -39,7 +39,7 @@ export default function PublishAwaitDialog({ state, onDismiss }: PublishAwaitDia
   return (
     <Dialog open onOpenChange={handleOpenChange}>
       <DialogContent
-        className="flex max-h-[min(90dvh,40rem)] w-full flex-col gap-0 overflow-hidden p-4 sm:max-w-lg"
+        className="pd-dialog flex max-h-[min(90dvh,40rem)] w-full flex-col gap-0 overflow-hidden p-4 sm:max-w-lg"
         hideClose={!closable}
         onPointerDownOutside={(event) => {
           if (!closable) event.preventDefault()

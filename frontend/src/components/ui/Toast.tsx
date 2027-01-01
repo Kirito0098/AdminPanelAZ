@@ -40,6 +40,7 @@ export default function Toast({ toast, onDismiss }: ToastProps) {
         styles[toast.type],
       )}
       role="alert"
+      data-relay-toast={toast.type}
     >
       <Icon className={cn('mt-0.5 h-5 w-5 shrink-0', iconStyles[toast.type])} />
       <p className="min-w-0 flex-1 break-words text-sm font-medium leading-snug">{toast.message}</p>

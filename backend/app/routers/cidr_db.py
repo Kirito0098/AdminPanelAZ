@@ -34,6 +34,8 @@ from app.services.cidr.task_summary import summarize_last_compile, summarize_las
 from app.services.cidr.pipeline.db_pipeline import estimate_cidr_matches_from_db
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.models import Node, ProviderMeta, User
+from app.services.cidr import snapshot_status
+from app.services.cidr.cidr_scheduler import retry_time
 from app.services.cidr.pipeline.orchestrator import (
     run_apply,
     run_compile,
@@ -200,6 +202,10 @@ def _build_schedule_response(db: Session) -> CidrDbScheduleResponse:
         last_run=last_run,
     )
     return CidrDbScheduleResponse(
+        source=getattr(cfg, "cidr_db_refresh_source", "server"),
+        retry=getattr(cfg, "cidr_db_refresh_retry", False),
+        notify=getattr(cfg, "cidr_db_refresh_notify", False),
+        retry_at=retry_time(db, cfg),
         enabled=bool(cfg.cidr_db_refresh_enabled),
         hour=hour,
         minute=minute,
@@ -258,6 +264,16 @@ def update_cidr_db_schedule(
     os.environ["CIDR_DB_REFRESH_HOUR"] = str(hour)
     os.environ["CIDR_DB_REFRESH_MINUTE"] = str(minute)
     os.environ["CIDR_DB_REFRESH_INTERVAL_DAYS"] = str(interval_days)
+    for field in ("source", "retry", "notify"):
+        value = getattr(payload, field)
+        if value is not None:
+            key = "CIDR_DB_REFRESH_" + field.upper()
+            env_service.set_env_value(key, str(value).lower())
+            os.environ[key] = str(value).lower()
+    if not enabled or payload.retry is False or payload.source == "server":
+        from app.services.app_setting_store import _set_setting
+
+        _set_setting(db, snapshot_status.RETRY, "", commit=True)
     get_settings.cache_clear()
 
     admin_notify_service.send_settings_change(
@@ -394,6 +410,18 @@ def cidr_db_refresh(
         }
 
 
+@router.get("/snapshot/info")
+def cidr_snapshot_info(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return snapshot_status.snapshot_info(db)
+
+
+@router.post("/snapshot/check")
+def cidr_snapshot_check(db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    require_ha_primary_for_config_ops(db)
+    log_action(db, action="settings_cidr_db_snapshot_check", user_id=user.id, username=user.username)
+    return snapshot_status.check_snapshot(db)
+
+
 @router.post("/snapshot/download", status_code=status.HTTP_202_ACCEPTED)
 def cidr_db_snapshot_download(
     user: User = Depends(require_admin),
@@ -415,27 +443,11 @@ def cidr_db_snapshot_download(
 
     def _runner(progress_callback):
         from app.database import SessionLocal
-        from app.services.cidr.snapshot import (
-            SnapshotError,
-            download_snapshot,
-            import_snapshot,
-            snapshot_workdir,
-        )
-
-        progress_callback(5, "Скачивание снимка с GitHub…")
         inner_db = SessionLocal()
         try:
-            with snapshot_workdir() as tmp_dir:
-                try:
-                    archive = download_snapshot(Path(tmp_dir))
-                    return import_snapshot(
-                        inner_db,
-                        archive,
-                        triggered_by=triggered_by,
-                        progress_callback=progress_callback,
-                    )
-                except SnapshotError as exc:
-                    return {"success": False, "message": str(exc)}
+            return snapshot_status.fetch_snapshot(
+                inner_db, triggered_by=triggered_by, progress_callback=progress_callback
+            )
         finally:
             inner_db.close()
 

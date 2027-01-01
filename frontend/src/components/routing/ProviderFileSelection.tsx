@@ -135,8 +135,7 @@ export default function ProviderFileSelection({
         <div className="space-y-1">
           <div className="text-sm font-semibold tracking-tight">Выбор провайдеров</div>
           <p className="text-xs text-muted-foreground max-w-xl">
-            Отметьте одного или нескольких — необязательно обновлять все {providers.length}. Технический ID скрыт;
-            на узле используются файлы вида <span className="font-mono">AP-…-include-ips.txt</span>.
+            Отметки влияют на подготовку файлов, отправку и резервный сбор. База с GitHub загружается целиком.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">

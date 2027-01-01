@@ -1,3 +1,5 @@
+import DeleteImpact from './DeleteImpact'
+import { previewUserDelete, type UserDeletePreview } from '@/api/client'
 import { copyText } from '@/lib/clipboard'
 import { useState } from 'react'
 import { Copy, Link2Off, LogIn, Phone, StickyNote, Trash2 } from 'lucide-react'
@@ -15,7 +17,7 @@ import UserSection from './UserSection'
 interface UserAccountSectionProps {
   user: UserProvisionSummary
   onSave: (id: number, data: Partial<UserUpdatePayload>, message?: string) => boolean | void | Promise<boolean | void>
-  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
+  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean; revision?: string }) => void
 }
 
 export default function UserAccountSection({ user, onSave, onDelete }: UserAccountSectionProps) {
@@ -24,6 +26,8 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
   const [password, setPassword] = useState('')
   const [linkCode, setLinkCode] = useState<string | null>(null)
   const [linkCodeLoading, setLinkCodeLoading] = useState(false)
+  const [plan, setPlan] = useState<UserDeletePreview | null>(null)
+  const [checking, setChecking] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleteConfigs, setDeleteConfigs] = useState(true)
   const [unlinkOpen, setUnlinkOpen] = useState(false)
@@ -71,13 +75,27 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
   }
 
   const handleDelete = () => {
-    onDelete(user, { deleteConfigs })
+    if (!plan) return
+    onDelete(user, { deleteConfigs, revision: plan.revision })
     setDeleteOpen(false)
   }
 
-  const openDelete = () => {
-    setDeleteConfigs(true)
-    setDeleteOpen(true)
+  const openDelete = async () => {
+    setChecking(true)
+    try {
+      const data = await previewUserDelete([user.id])
+      if (Boolean(data.planned) !== hasPlan) {
+        notifyError('План абонента изменился. Обновите карточку.')
+        return
+      }
+      setPlan(data)
+      setDeleteConfigs(true)
+      setDeleteOpen(true)
+    } catch (error) {
+      notifyError(error instanceof Error ? error.message : 'Не удалось проверить профили')
+    } finally {
+      setChecking(false)
+    }
   }
 
   const handleSaveNote = () => {
@@ -215,7 +233,13 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
             : 'Абонент будет удалён без возможности восстановления. Что делать с конфигами на серверах — выберите при подтверждении.'
         }
       >
-        <Button type="button" variant="destructive" onClick={openDelete} className="w-full sm:w-auto">
+        <Button
+          type="button"
+          variant="destructive"
+          disabled={checking}
+          onClick={openDelete}
+          className="w-full sm:w-auto"
+        >
           <Trash2 size={15} />
           Удалить абонента
         </Button>
@@ -243,6 +267,7 @@ export default function UserAccountSection({ user, onSave, onDelete }: UserAccou
         description={
           <>
             Аккаунт «<strong>{user.username}</strong>» будет удалён без возможности восстановления.
+            {plan && <DeleteImpact plan={plan} keep={!deleteConfigs} />}
             {hasPlan
               ? ' Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам заблокированными.'
               : null}

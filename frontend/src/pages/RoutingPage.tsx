@@ -289,7 +289,11 @@ function RoutingPageContent() {
         </TabsContent>
 
         <TabsContent value="analysis" className="mt-0">
-          <AnalysisTab providers={data.providers} onNavigateTab={navigateTab} />
+          <AnalysisTab key={activeNode?.id} controls={{
+            node:activeNode?.name || data.node_name || 'активный узел',
+            readonly,locked:readonly || pipelineBusy || actionLoading || refreshing,
+            apply:applyRouting,toggle:toggleProvider
+          }} providers={data.providers} onNavigateTab={navigateTab} />
         </TabsContent>
 
         <TabsContent value="pipeline" className="mt-0">
@@ -352,9 +356,7 @@ function RoutingPageContent() {
             actionLoading={actionLoading}
             pipelineBusy={pipelineBusy}
             onToggle={toggleProvider}
-            onApplyRouting={applyRouting}
             onNavigateTab={navigateTab}
-            workflow={workflow}
           />
         </TabsContent>
       </Tabs>

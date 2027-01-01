@@ -21,7 +21,7 @@ from app.schemas import (
     SendMessageResult,
     UserMessageOut,
 )
-from app.services import user_messages as chat
+from app.services import message_attachments, user_messages as chat
 from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.panel_paths import api_prefix
 from app.services.user_message_notify import notify_admins_new_message
@@ -40,20 +40,7 @@ settings = get_settings()
 
 
 def _message_out(user_id: int, row: UserMessage) -> UserMessageOut:
-    return UserMessageOut(
-        id=row.id,
-        direction=row.direction,
-        admin_id=row.admin_id,
-        text=row.text,
-        created_at=row.created_at,
-        read_by_admin_at=row.read_by_admin_at,
-        read_by_user_at=row.read_by_user_at,
-        attachment_url=(
-            f"{api_prefix(settings)}/messages/{user_id}/{row.id}/attachment"
-            if row.attachment_file_id
-            else None
-        ),
-    )
+    return message_attachments.message_out(row, f"{api_prefix(settings)}/messages/{user_id}/{row.id}/attachment")
 
 
 # --- Абонент: свой диалог ---

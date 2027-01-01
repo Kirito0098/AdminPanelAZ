@@ -122,6 +122,8 @@ def copy_primary_config_fields(shadow: VpnConfig, primary_config: VpnConfig) -> 
     """Mirror the primary config metadata onto its replica shadow row."""
     shadow.owner_id = primary_config.owner_id
     shadow.description = primary_config.description
+    shadow.device = primary_config.device
+    shadow.os = primary_config.os
     shadow.cert_expire_days = primary_config.cert_expire_days
     shadow.cert_expires_at = primary_config.cert_expires_at
     shadow.expires_at = primary_config.expires_at
@@ -150,6 +152,8 @@ def upsert_shadow_config(
         cert_expires_at=primary_config.cert_expires_at,
         expires_at=primary_config.expires_at,
         description=primary_config.description,
+        device=primary_config.device,
+        os=primary_config.os,
         sync_group_id=group.id,
         ha_primary_config_id=primary_config.id,
     )
@@ -280,6 +284,8 @@ def _handle_client_metadata_patch(db: Session, group: NodeSyncGroup, payload: di
             )
             continue
         shadow.description = primary_config.description
+        shadow.device = primary_config.device
+        shadow.os = primary_config.os
         shadow.owner_id = primary_config.owner_id
         db.flush()
         result.successes.append({"node_id": replica_node.id, "config_id": shadow.id})

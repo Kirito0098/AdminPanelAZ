@@ -1,3 +1,5 @@
+import { Check, facts } from './WarpChecks'
+import { Switch } from '@/components/ui/switch'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Network, RefreshCw, RotateCcw, Save } from 'lucide-react'
@@ -19,7 +21,7 @@ import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { runLatest } from '@/lib/latestRequest'
-import type { WarperHealthResponse } from '@/types'
+import type { WarperHealthResponse, WarperStatusResponse } from '@/types'
 import AutoResolveSection from './AutoResolveSection'
 import { buildIpRangesTextFromItems, countActiveTextLines, isWarperDisabled } from './utils'
 
@@ -36,12 +38,15 @@ function isKnownRouteMode(value: string | undefined): value is RouteMode {
 }
 
 interface IpRangesTabProps {
+  status?: WarperStatusResponse | null
+  onUpdated?: () => void
   health: WarperHealthResponse | null
 }
 
-export default function IpRangesTab({ health }: IpRangesTabProps) {
+export default function IpRangesTab({ health, status, onUpdated }: IpRangesTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
+  const { exported, applied, routes } = facts(status)
   const disabled = isWarperDisabled(health)
 
   const [savedText, setSavedText] = useState('')
@@ -142,6 +147,7 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
     setSaving(true)
     try {
       const result = await saveWarperIpRangesText(savedDraft)
+      onUpdated?.()
       success(result.message ?? 'Подсети сохранены')
       if (isCurrent()) setSavedText(savedDraft)
     } catch (err) {
@@ -156,6 +162,7 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
     setBusy(true)
     try {
       await setWarperIpRouteMode(routeMode)
+      onUpdated?.()
       success('Режим маршрутизации подсетей обновлён')
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Не удалось применить режим')
@@ -168,6 +175,7 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
     setBusy(true)
     try {
       await setWarperIpExport(enable)
+      onUpdated?.()
       success(enable ? 'Экспорт в AntiZapret включён' : 'Экспорт в AntiZapret выключен')
     } catch (err) {
       notifyError(err instanceof Error ? err.message : 'Не удалось изменить экспорт')
@@ -226,22 +234,43 @@ export default function IpRangesTab({ health }: IpRangesTabProps) {
           >
             Применить режим
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={disabled || busy || saving}
-            onClick={() => void handleExport(true)}
-          >
-            Экспорт в AZ
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={disabled || busy || saving}
-            onClick={() => void handleExport(false)}
-          >
-            Выкл. экспорт
-          </Button>
+        </div>
+        <div className="mb-4 grid gap-x-6 rounded-lg border px-3 sm:grid-cols-2">
+          <Check label="Список IP" value={applied} yes="Применён" no="Есть отличия" warn={applied === false} />
+          <div className="flex justify-between py-2 text-sm">
+            Маршруты на узле<strong>{routes}</strong>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t py-2 text-sm sm:col-span-2">
+            Экспорт в AntiZapret
+            {exported === null ? (
+              <div className="flex gap-2">
+                {' '}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={disabled || busy || saving}
+                  onClick={() => void handleExport(true)}
+                >
+                  Экспорт в AZ
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={disabled || busy || saving}
+                  onClick={() => void handleExport(false)}
+                >
+                  Выкл. экспорт
+                </Button>
+              </div>
+            ) : (
+              <Switch
+                aria-label="Экспорт в AntiZapret"
+                checked={exported}
+                disabled={disabled || busy || saving}
+                onCheckedChange={(v) => void handleExport(v)}
+              />
+            )}
+          </div>{' '}
         </div>
 
         <div className="mb-4 flex flex-wrap items-center gap-2">

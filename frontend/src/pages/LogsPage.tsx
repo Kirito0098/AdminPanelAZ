@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownToLine,
@@ -97,7 +98,8 @@ type LogViewerProps = {
 
 function LogViewer({ lines, emptyTitle, emptyDescription, profileName }: LogViewerProps) {
   const { success, error: notifyError } = useNotifications()
-  const [search,setSearch]=useState('')
+  const [params] = useSearchParams()
+  const [search, setSearch] = useState(() => params.get('event') ?? '')
   const [levelFilter, setLevelFilter] = useState<LogLevel>('all')
   const [showLineNumbers, setShowLineNumbers] = useState(true)
   const [followTail, setFollowTail] = useState(true)
@@ -552,7 +554,8 @@ export default function LogsPage() {
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [refreshSeq, setRefreshSeq] = useState(0)
   const [selectedProfile, setSelectedProfile] = useState<string>('all')
-  const [actionSearch,setActionSearch]=useState('')
+  const [params] = useSearchParams()
+  const [actionSearch, setActionSearch] = useState(() => params.get('signal') ?? '')
   const [expandedActionGroups, setExpandedActionGroups] = useState<Set<string>>(() => new Set())
   const [exportingActions, setExportingActions] = useState(false)
 
@@ -617,7 +620,7 @@ export default function LogsPage() {
         if (!isCurrent()) return
         const message = err instanceof ApiError ? err.message : 'Ошибка загрузки логов'
         setTabStates((prev) => ({ ...prev, [tab]: { loaded: prev[tab]?.loaded ?? false, error: message } }))
-        notifyError(message)
+        if (manual) notifyError(message)
       } finally {
         if (manual) setRefreshing(false)
       }

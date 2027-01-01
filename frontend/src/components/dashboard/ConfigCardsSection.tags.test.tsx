@@ -52,7 +52,8 @@ vi.mock('@/components/dashboard/ConfigCardViewSettings', () => ({ default: () =>
 vi.mock('@/components/dashboard/ClientActionsDialog', () => ({ default: () => null }))
 vi.mock('@/components/dashboard/ConfigOwnerSelect', () => ({ default: () => null }))
 vi.mock('@/components/shared/ConfirmDialog', () => ({
-  default: () => null,
+  default: ({ open, onConfirm }: { open: boolean; onConfirm: () => void }) =>
+    open ? <button data-testid="confirm" onClick={onConfirm} /> : null,
   ConfirmDialogHost: () => null,
 }))
 vi.mock('@/context/FeatureModulesContext', () => ({
@@ -174,4 +175,24 @@ describe('ConfigCardsSection теги', () => {
 
     await waitFor(() => expect(onNotifyError).toHaveBeenCalledWith('Теги недоступны'))
   })
+})
+
+it('при смешанном выборе отправляет продление сертификатов только для OpenVPN', async () => {
+  api.getConfigTags.mockResolvedValue([])
+  api.bulkConfigOp.mockResolvedValueOnce({ task_id: 'renew' })
+  const { container } = render(
+    <ConfigCardsSection
+      {...baseProps()}
+      configs={[config(1, []), { ...config(2, []), vpn_type: 'wireguard' }]}
+      activeNodeId={1}
+    />,
+  )
+  fireEvent.click(await screen.findByRole('button', { name: 'select-2' }))
+  expect(container.querySelector('[data-bulk="renew_cert"]')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'select-1' }))
+  fireEvent.click(container.querySelector('[data-bulk="renew_cert"]')!)
+  fireEvent.click(screen.getByTestId('confirm'))
+  await waitFor(() => expect(api.bulkConfigOp).toHaveBeenCalledWith(
+    expect.objectContaining({ operation: 'renew_cert', config_ids: [1] }),
+  ))
 })

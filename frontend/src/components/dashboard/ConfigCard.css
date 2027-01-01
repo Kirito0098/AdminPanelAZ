@@ -1,0 +1,50 @@
+/* Общие строки заголовка, данных и трафика у соседних карточек Relay. */
+@supports (grid-template-rows: subgrid) {
+  @media (min-width: 640px) {
+    article[data-client-layout="grid"] {
+      --client-body-rows: 2;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: subgrid;
+      grid-row: span calc(var(--client-body-rows) + 1);
+      row-gap: 0;
+    }
+
+    article[data-client-layout="grid"][data-traffic="on"] {
+      --client-body-rows: 3;
+    }
+
+    article[data-client-layout="grid"] > div:first-child {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: subgrid;
+      grid-row: span var(--client-body-rows);
+    }
+
+    article[data-client-layout="grid"] > div:first-child > dl + div {
+      margin-top: 0;
+    }
+  }
+}
+
+.client-card-heading:has(> p) {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: center;
+  column-gap: .625rem;
+}
+
+.client-card-heading:has(> p) > :first-child {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+
+.client-card-heading > p {
+  overflow-wrap: anywhere;
+}
+
+.client-card-heading > p + div {
+  margin-top: .5rem;
+  max-width: 100%;
+}

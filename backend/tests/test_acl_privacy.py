@@ -384,15 +384,18 @@ def test_to_response_hides_owner_username_from_grantee(monkeypatch):
     db.query.return_value = _UQ()
     monkeypatch.setattr(configs_router, "_ha_info_for_config", lambda *_a: None)
 
+    config.device, config.os = "phone", "android"
     resp = configs_router._to_response(config, db, viewer=viewer)
     assert isinstance(resp, VpnConfigResponse)
     assert resp.owner_username is None
     assert resp.owner_id is None
+    assert resp.device is None and resp.os is None
 
     owner_viewer = SimpleNamespace(id=1, role=UserRole.user)
     own = configs_router._to_response(config, db, viewer=owner_viewer)
     assert own.owner_username == "alice"
     assert own.owner_id == 1
+    assert (own.device, own.os) == ("phone", "android")
 
 
 def test_mini_configs_hide_owner_pii_for_grantee(monkeypatch):

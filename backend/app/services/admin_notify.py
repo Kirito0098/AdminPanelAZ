@@ -2099,12 +2099,16 @@ def _telegram_notify_backend(
     durable = event_type in _DURABLE_TG_EVENTS
     for user in recipients:
         chat_id = user.telegram_id
-        on_result = None
-        if durable:
+        from app.services.telegram_preview import record_delivery
 
-            def on_result(ok, code, _message_id, chat_id=chat_id):
-                if not ok:
-                    queue_telegram_retry(event_type, chat_id, text, error_code=code)
+        bind = db.get_bind() if db is not None else None
+        username = getattr(user, "username", None)
+
+        def on_result(ok, code, _message_id, chat_id=chat_id, username=username, bind=bind):
+            if not ok and durable:
+                queue_telegram_retry(event_type, chat_id, text, error_code=code)
+            if bind and username:
+                record_delivery(bind, username, event_type, ok, code)
 
         try:
             result = send_tg_message(bot_token, chat_id, text, on_result=on_result)
@@ -2124,6 +2128,8 @@ def _telegram_notify_backend(
             )
             if durable:
                 queue_telegram_retry(event_type, chat_id, text)
+            if bind and username:
+                record_delivery(bind, username, event_type, False, None)
 
 
 register_notify_backend("telegram", _telegram_notify_backend)

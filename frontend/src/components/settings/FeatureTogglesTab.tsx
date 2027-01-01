@@ -128,10 +128,7 @@ const categories = [
     'Клиенты и абоненты',
     'clients_page user_provisioning user_messaging client_portal unlock_codes qr_downloads traffic_sync access_expiry user_reminders',
   ],
-  [
-    'Инфраструктура',
-    'nodes proxy_nodes node_ssh_transport node_health node_sync_reconcile cert_sync key_rotation',
-  ],
+  ['Инфраструктура', 'nodes proxy_nodes node_ssh_transport node_health node_sync_reconcile cert_sync key_rotation'],
   ['Доступ и безопасность', 'security user_management vpn_network active_web_sessions action_logs'],
   [
     'Наблюдение',
@@ -200,9 +197,7 @@ function Relations({
     ],
     [
       'Связаны по назначению',
-      Array.from(
-        new Set([...(optional[k] || []), ...Object.keys(optional).filter((id) => optional[id].includes(k))]),
-      ),
+      Array.from(new Set([...(optional[k] || []), ...Object.keys(optional).filter((id) => optional[id].includes(k))])),
     ],
   ]
   return (
@@ -328,64 +323,79 @@ function ModuleToggleRow({
 }
 
 /** Diff-подсказка перед применением сценария: точный список включаемых/выключаемых модулей. */
-function PresetDiff({ preview }: { preview: ScenarioPresetPreview }) {
+function PresetDiff({
+  preview,
+  items,
+  unlock,
+}: {
+  preview: ScenarioPresetPreview
+  items: FeatureToggleItem[]
+  unlock: boolean
+}) {
   const grace = preview.settings_changes?.inactive_user_grace_period_months
+  const label = (key: string) => items.find((i) => i.key === key)?.label || key
+  const changes = [
+    ...preview.will_enable_keys.map((key, i) => ({ key, on: true, title: preview.will_enable[i] || label(key) })),
+    ...preview.will_disable_keys.map((key, i) => ({ key, on: false, title: preview.will_disable[i] || label(key) })),
+  ]
+  const months = (n: number) => (n ? n + ' мес.' : 'выключено')
   return (
-    <div className="space-y-2 text-sm">
-      {preview.will_disable_keys.includes('traffic_sync') && (
-        <p className="text-primary">Остановится сбор статистики. Проверьте блокировки по лимитам трафика.</p>
-      )}
-      {preview.will_disable_keys.includes('telegram') && (
-        <p className="text-primary">Доставка уведомлений через Telegram остановится.</p>
-      )}
-      {preview.will_enable.length > 0 && (
-        <div>
-          <p className="font-medium">Включится</p>
-          <p className="text-muted-foreground">{preview.will_enable.join(', ')}</p>
-        </div>
-      )}
-      {preview.will_disable.length > 0 && (
-        <div>
-          <p className="font-medium">Выключится</p>
-          <p className="text-muted-foreground">{preview.will_disable.join(', ')}</p>
-        </div>
-      )}
-      {preview.required_labels && preview.required_labels.length > 0 && (
-        <div>
-          <p className="font-medium">Обязательные (нельзя будет отключить)</p>
-          <p className="text-muted-foreground">{preview.required_labels.join(', ')}</p>
-        </div>
-      )}
+    <div className="fm-dialog fm-scroll">
+      <ImpactSummary impact={preview.impact} workers={preview.workers_disabled ?? []} />
       {grace && (
-        <p className="text-muted-foreground">
-          Льготный период неактивных пользователей: {grace.from} → {grace.to} мес.
+        <p>
+          Хранение конфигураций после истечения доступа · {months(grace.from)} → {months(grace.to)}
         </p>
       )}
-      {preview.will_enable.length === 0 && preview.will_disable.length === 0 && !grace && (
-        <p className="text-muted-foreground">Модули уже соответствуют сценарию — изменения не требуются.</p>
+      {unlock && <p className="fm-alert">Ограничения коммерческого сценария будут сняты.</p>}
+      {!!preview.required_labels?.length && <p>Обязательные функции · {preview.required_labels.join(', ')}</p>}
+      {preview.will_disable_keys.includes('traffic_sync') && (
+        <p className="fm-alert">Остановится сбор статистики. Проверьте блокировки по лимитам трафика.</p>
       )}
+      {preview.will_disable_keys.includes('telegram') && (
+        <p className="fm-alert">Доставка уведомлений через Telegram остановится.</p>
+      )}
+      {preview.will_disable_keys.includes('user_messaging') && (
+        <p className="fm-alert">«Обращения» будут отключены. Для них нужны Telegram и «Абоненты».</p>
+      )}
+      {!changes.length && <small>Состав функций совпадает.</small>}
+      {risks.map((text, index) => {
+        const list = changes.filter((i) => risk(i.key) === index)
+        return (
+          !!list.length && (
+            <div className="fm-diff" data-risk={index} key={text}>
+              <b>
+                {text} · {list.length}
+              </b>
+              {list.map((i) => {
+                const item = items.find((x) => x.key === i.key)
+                return (
+                  <div key={i.key}>
+                    <span>
+                      {i.on ? 'Включится' : 'Отключится'} · {item?.label || i.title}
+                    </span>
+                    {item && <small>{i.on ? item.description : item.disable_hint || item.description}</small>}
+                  </div>
+                )
+              })}
+            </div>
+          )
+        )
+      })}
     </div>
   )
 }
 
-function ImpactSummary({
-  impact,
-  workers,
-}: {
-  impact: ScenarioPresetImpact | null | undefined
-  workers: string[]
-}) {
+function ImpactSummary({ impact, workers }: { impact: ScenarioPresetImpact | null | undefined; workers: string[] }) {
   if (!impact && workers.length === 0) return null
   return (
     <div className="rounded-lg border border-border/70 bg-muted/15 p-4 text-sm">
-      <p className="mb-2 font-medium">Экономия после применения сценария</p>
+      <p className="mb-2 font-medium">Нагрузка и фоновые задачи</p>
       <div className="space-y-1 text-muted-foreground">
         {impact?.ram && <p>RAM: {impact.ram}</p>}
         {impact?.cpu_disk && <p>CPU/диск: {impact.cpu_disk}</p>}
         {impact?.note && <p>{impact.note}</p>}
-        {workers.length > 0 && (
-          <p>Сценарий отключает в том числе следующие задачи — {workers.map(workerLabel).join(', ')}</p>
-        )}
+        {workers.length > 0 && <p>Отключённые задачи · {workers.map(workerLabel).join(', ')}</p>}
       </div>
     </div>
   )
@@ -394,7 +404,7 @@ function ImpactSummary({
 export default function FeatureTogglesTab() {
   const { refresh: refreshModules } = useFeatureModules()
   const { success, error: notifyError } = useNotifications()
-  const { confirm, dialogProps } = useConfirmDialog()
+  const { confirm, close, dialogProps } = useConfirmDialog()
   const [items, setItems] = useState<FeatureToggleItem[]>([])
   const [presets, setPresets] = useState<ScenarioPresetItem[]>([])
   const [resolved, setResolved] = useState<ScenarioResolved | null>(null)
@@ -405,12 +415,11 @@ export default function FeatureTogglesTab() {
   const [query, setQuery] = useState('')
   const [scenarioFilter, setScenarioFilter] = useState<ScenarioFilter>('all')
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [saving, setSaving] = useState(false)
   const [applyingPreset, setApplyingPreset] = useState<string | null>(null)
   const [unlinking, setUnlinking] = useState(false)
-  const [pendingRestart, setPendingRestart] = useState(
-    () => sessionStorage.getItem(RESTART_BANNER_KEY) === '1',
-  )
+  const [pendingRestart, setPendingRestart] = useState(() => sessionStorage.getItem(RESTART_BANNER_KEY) === '1')
   const [lastImpact, setLastImpact] = useState<ScenarioPresetImpact | null>(null)
   const [lastWorkersDisabled, setLastWorkersDisabled] = useState<string[]>([])
 
@@ -428,11 +437,7 @@ export default function FeatureTogglesTab() {
       return Array.isArray(h)
         ? h.filter(
             (x) =>
-              x &&
-              typeof x.title === 'string' &&
-              typeof x.at === 'string' &&
-              x.values &&
-              typeof x.values === 'object',
+              x && typeof x.title === 'string' && typeof x.at === 'string' && x.values && typeof x.values === 'object',
           )
         : []
     } catch {
@@ -440,10 +445,7 @@ export default function FeatureTogglesTab() {
     }
   })
   function log(title: string, after?: Flags) {
-    const next = [{ title, at: new Date().toISOString(), values: states(items), after }, ...history].slice(
-      0,
-      30,
-    )
+    const next = [{ title, at: new Date().toISOString(), values: states(items), after }, ...history].slice(0, 30)
     setHistory(next)
     try {
       sessionStorage.setItem(historyKey, JSON.stringify(next))
@@ -495,6 +497,7 @@ export default function FeatureTogglesTab() {
     }
 
     setLoading(true)
+    setLoadError('')
     try {
       const [data, presetData] = await Promise.all([getFeatureToggles(), getScenarioPresets()])
       setItems(data.items)
@@ -505,11 +508,11 @@ export default function FeatureTogglesTab() {
       await syncRestartBanner()
       void loadPanelRam()
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить модули')
+      setLoadError(err instanceof ApiError ? err.message : 'Не удалось загрузить модули')
     } finally {
       setLoading(false)
     }
-  }, [clearRestartPending, notifyError])
+  }, [clearRestartPending])
 
   /** Пересчитывает вычисленный сценарий («Кастомный» / активный пресет) по текущим модулям. */
   const refreshPresetState = async () => {
@@ -531,7 +534,7 @@ export default function FeatureTogglesTab() {
       confirm({
         title: `Применить сценарий «${clean(preview.label)}»?`,
         description: 'Проверьте изменения функций и параметров перед применением.',
-        confirmLabel: 'Применить',
+        confirmLabel: 'Применить сценарий',
         alert:
           dirtyCount > 0
             ? {
@@ -540,7 +543,25 @@ export default function FeatureTogglesTab() {
                 children: `Изменения модулей (${dirtyCount}), которые вы не сохранили, будут сброшены.`,
               }
             : undefined,
-        children: <PresetDiff preview={preview} />,
+        children: (
+          <>
+            <button
+              type="button"
+              className="text-sm text-primary hover:underline"
+              onClick={() => {
+                close()
+                open('profiles')
+              }}
+            >
+              ← К сценариям
+            </button>
+            <PresetDiff
+              preview={preview}
+              items={items}
+              unlock={!!resolved?.locks_active && preview.preset !== 'commercial'}
+            />
+          </>
+        ),
         onConfirm: async () => {
           setApplyingPreset(preview.preset)
           try {
@@ -587,9 +608,7 @@ export default function FeatureTogglesTab() {
       const data = await getFeatureToggles()
       setItems(data.items)
       // Модули не менялись, поэтому несохранённый выбор остаётся в форме.
-      setDraft((prev) =>
-        Object.fromEntries(data.items.map((item) => [item.key, prev[item.key] ?? item.enabled])),
-      )
+      setDraft((prev) => Object.fromEntries(data.items.map((item) => [item.key, prev[item.key] ?? item.enabled])))
       await refreshModules()
       success('Ограничения сняты: обязательные модули больше не заблокированы.')
     } catch (err) {
@@ -614,16 +633,12 @@ export default function FeatureTogglesTab() {
     () =>
       items.filter((item) => {
         if (!matchesQuery(item, query)) return false
-        if (groupFilter !== 'all' && (item.group === 'background') !== (groupFilter === 'background'))
-          return false
+        if (groupFilter !== 'all' && (item.group === 'background') !== (groupFilter === 'background')) return false
         if (stateFilter === 'edited' && item.enabled === draft[item.key]) return false
         if (stateFilter === 'on' && !draft[item.key]) return false
         if (stateFilter === 'off' && draft[item.key]) return false
         if (stateFilter === 'locked' && !blockReason(item, draft)) return false
-        if (
-          ['high', 'medium', 'low', 'minimal'].includes(stateFilter) &&
-          item.resource_impact_level !== stateFilter
-        )
+        if (['high', 'medium', 'low', 'minimal'].includes(stateFilter) && item.resource_impact_level !== stateFilter)
           return false
         if (scenarioFilter === 'all') return true
         return (item.scenario ?? 'shared') === scenarioFilter
@@ -667,8 +682,7 @@ export default function FeatureTogglesTab() {
   function stage(next: Flags) {
     const blocked = items.find((i) => i.locked && i.enabled && !next[i.key] && !protocols.includes(i.key))
     if (blocked) return notifyError(blocked.lock_reason || 'Защищена функция «' + blocked.label + '»')
-    if (!CORE_UI_MODULES.some((k) => next[k]))
-      return notifyError('Оставьте включёнными «Клиенты» или «Абоненты».')
+    if (!CORE_UI_MODULES.some((k) => next[k])) return notifyError('Оставьте включёнными «Клиенты» или «Абоненты».')
     if (!protocols.some((k) => next[k])) return notifyError('Оставьте хотя бы один VPN-протокол.')
     inspect('')
     setDraft(next)
@@ -695,9 +709,7 @@ export default function FeatureTogglesTab() {
   function restore(values: Flags) {
     const next = expandChanges(
       states(items),
-      Object.fromEntries(
-        items.filter((i) => typeof values[i.key] === 'boolean').map((i) => [i.key, values[i.key]]),
-      ),
+      Object.fromEntries(items.filter((i) => typeof values[i.key] === 'boolean').map((i) => [i.key, values[i.key]])),
     )
     stage(next)
     filter('all')
@@ -720,7 +732,7 @@ export default function FeatureTogglesTab() {
       confirmLabel: 'Сохранить изменения',
       onConfirm: save,
       children: (
-        <div className="fm-dialog space-y-3">
+        <div className="fm-dialog fm-scroll">
           {off.some((i) => i.key === 'traffic_sync') && (
             <p className="fm-alert">
               Проверьте лимиты трафика. Возврат настроек не восстановит автоматически уже снятые блокировки.
@@ -790,9 +802,23 @@ export default function FeatureTogglesTab() {
     return <Spinner label="Загрузка модулей..." className="py-12" />
   }
 
+  const loadWarning = loadError && (
+    <SettingsAlert variant="danger" title="Не удалось обновить функции панели">
+      <p>{loadError}</p>
+      {!!items.length && <p>Показаны данные предыдущей загрузки. Черновик сохранён на странице.</p>}
+      {!items.length && (
+        <Button type="button" className="mt-3" variant="outline" onClick={() => void load()}>
+          Повторить загрузку
+        </Button>
+      )}
+    </SettingsAlert>
+  )
+  if (loadWarning && !items.length) return loadWarning
+
   return (
     <div className="fm">
-      <InlineProgressBar active={saving || applyingPreset !== null} label="Сохранение..." />
+      {loadWarning}
+      <InlineProgressBar active={saving || applyingPreset !== null || previewing} label={previewing ? 'Проверка сценария…' : 'Сохранение…'} />
 
       <section className="fm-head">
         <div className="fm-title">
@@ -810,8 +836,7 @@ export default function FeatureTogglesTab() {
                 onClick={() =>
                   confirm({
                     title: 'Снять ограничения?',
-                    description:
-                      'Обязательные функции можно будет отключить. Текущий набор останется без изменений.',
+                    description: 'Обязательные функции можно будет отключить. Текущий набор останется без изменений.',
                     confirmLabel: 'Снять ограничения',
                     onConfirm: unlinkScenario,
                   })
@@ -842,12 +867,26 @@ export default function FeatureTogglesTab() {
       {pendingRestart && (
         <div className="space-y-3">
           <SettingsAlert variant="warning" title="Перезапустите панель">
-            Изменения записаны в <code className="text-xs">backend/.env</code>. Фоновые задачи (трафик, CIDR,
-            метрики) подхватятся только после перезапуска сервиса панели.
+            Изменения записаны в <code className="text-xs">backend/.env</code>. Фоновые задачи (трафик, CIDR, метрики)
+            подхватятся только после перезапуска сервиса панели.
           </SettingsAlert>
           <div className="flex flex-wrap justify-end gap-2">
             <PanelRestartCard compact onRestartScheduled={clearRestartPending} />
-            <Button type="button" size="sm" variant="secondary" onClick={clearRestartPending}>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() =>
+                confirm({
+                  title: 'Панель уже перезапущена?',
+                  description:
+                    'Подтвердите, если перезапустили панель другим способом. Напоминание исчезнет, повторного перезапуска не будет.',
+                  confirmLabel: 'Подтвердить',
+                  onConfirm: clearRestartPending,
+                })
+              }
+            >
               Перезапуск выполнен
             </Button>
           </div>
@@ -861,16 +900,14 @@ export default function FeatureTogglesTab() {
         <button
           className="fm-refresh"
           onClick={() => {
-            const reload = () => {
-              void load()
-            }
+            const reload = () => load()
             if (!dirty) {
               reload()
               return
             }
             confirm({
-              title: 'Обновить и потерять изменения?',
-              description: `Несохранённые изменения модулей (${dirtyCount}) будут сброшены.`,
+              title: 'Загрузить сохранённые настройки?',
+              description: `Несохранённые изменения (${dirtyCount}) будут сброшены только после успешной загрузки.`,
               confirmLabel: 'Сбросить и обновить',
               destructive: true,
               onConfirm: reload,
@@ -919,19 +956,10 @@ export default function FeatureTogglesTab() {
                 ['app', 'Разделы'],
                 ['background', 'Фоновые задачи'],
               ].map(([key, title]) => (
-                <button
-                  type="button"
-                  key={key}
-                  aria-pressed={groupFilter === key}
-                  onClick={() => setGroupFilter(key)}
-                >
+                <button type="button" key={key} aria-pressed={groupFilter === key} onClick={() => setGroupFilter(key)}>
                   {title}{' '}
                   <span>
-                    {
-                      items.filter(
-                        (i) => key === 'all' || (i.group === 'background') === (key === 'background'),
-                      ).length
-                    }
+                    {items.filter((i) => key === 'all' || (i.group === 'background') === (key === 'background')).length}
                   </span>
                 </button>
               ))}
@@ -1074,7 +1102,16 @@ export default function FeatureTogglesTab() {
         restore={restore}
         history={history}
       />
-      <ConfirmDialogHost dialogProps={dialogProps} />
+      <ConfirmDialogHost
+        dialogProps={
+          dialogProps?.children
+            ? {
+                ...dialogProps,
+                children: <fieldset className="min-w-0 space-y-3" disabled={dialogProps.loading}>{dialogProps.children}</fieldset>,
+              }
+            : dialogProps
+        }
+      />
     </div>
   )
 }

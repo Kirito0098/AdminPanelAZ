@@ -54,7 +54,7 @@ describe('TelegramRecipientsPanel: устаревшие получатели', (
 describe('TelegramRecipientsPanel: поле Chat ID через запятую', () => {
   it('запятая остаётся в поле, а при уходе из поля список коммитится', () => {
     const onChatIdsChange = renderPanel({})
-    const input = screen.getByLabelText(/Группа или канал для бэкапов/i) as HTMLInputElement
+    const input = screen.getByLabelText(/Группа или канал для архивов/i) as HTMLInputElement
 
     fireEvent.change(input, { target: { value: '-1001234,' } })
     expect(input.value).toBe('-1001234,')
@@ -65,7 +65,7 @@ describe('TelegramRecipientsPanel: поле Chat ID через запятую', 
 
   it('Enter коммитит вставленный список из двух ID', () => {
     const onChatIdsChange = renderPanel({})
-    const input = screen.getByLabelText(/Группа или канал для бэкапов/i) as HTMLInputElement
+    const input = screen.getByLabelText(/Группа или канал для архивов/i) as HTMLInputElement
 
     fireEvent.change(input, { target: { value: '-1001234, -1005678' } })
     fireEvent.keyDown(input, { key: 'Enter' })
@@ -84,7 +84,7 @@ describe('TelegramRecipientsPanel: бэкапы как уведомления', 
       chatIds: ['-100999'],
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Бэкапы как уведомления' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Архивы тем же получателям' }))
 
     expect(onChatIdsChange).toHaveBeenCalledWith(['1001', '-100999'])
   })
@@ -97,7 +97,7 @@ describe('TelegramRecipientsPanel: бэкапы как уведомления', 
       notifyRecipientIds: [2],
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Бэкапы как уведомления' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Архивы тем же получателям' }))
 
     expect(onChatIdsChange).toHaveBeenCalledWith(['1002'])
   })
@@ -107,7 +107,7 @@ describe('TelegramRecipientsPanel: без администраторов', () =>
   it('оставляет доступным ручной ввод Chat ID для бэкапов', () => {
     const onChatIdsChange = renderPanel({ admins: [], chatIds: [] })
 
-    const input = screen.getByLabelText(/Группа или канал для бэкапов/i) as HTMLInputElement
+    const input = screen.getByLabelText(/Группа или канал для архивов/i) as HTMLInputElement
     expect(screen.getByText('Нет администраторов с Telegram ID')).toBeTruthy()
     fireEvent.change(input, { target: { value: '-1005555' } })
     fireEvent.blur(input)

@@ -515,7 +515,13 @@ export default function CreateUserDialog({
         </>
       }
     >
-      <div className="ru-wizard-body space-y-4" key={step}>
+      <div className="ru-wizard-body space-y-4" key={step}
+        ref={el => {
+          if (el?.parentElement && el.parentElement.dataset.step !== step) {
+            el.parentElement.dataset.step = step
+            el.parentElement.scrollTop = 0
+          }
+        }}>
         {step === 'who' && (
           <>
             <div className="flex items-center justify-between gap-3 rounded-xl border bg-muted/20 p-3">

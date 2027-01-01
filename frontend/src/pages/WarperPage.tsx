@@ -223,6 +223,7 @@ function WarperNode() {
             className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
           >
             <DomainsTab
+              status={status}
               health={health}
               initialDomains={loadedNodeId === activeNodeId ? domainsPayload : undefined}
               onDomainsChange={setDomainCount}
@@ -239,7 +240,7 @@ function WarperNode() {
             forceMount={keepMounted('ip-ranges')}
             className="mt-0 focus-visible:outline-none data-[state=inactive]:hidden"
           >
-            <IpRangesTab health={health} />
+            <IpRangesTab status={status} onUpdated={() => void load()} health={health} />
           </TabsContent>
 
           <TabsContent value="exits" className="mt-0 focus-visible:outline-none">
@@ -247,7 +248,13 @@ function WarperNode() {
           </TabsContent>
 
           <TabsContent value="monitoring" className="mt-0 focus-visible:outline-none">
-            <MonitoringTab health={health} status={status} loadError={loadError} activeNode={activeNode} />
+            <MonitoringTab
+              onUpdated={() => void load()}
+              health={health}
+              status={status}
+              loadError={loadError}
+              activeNode={activeNode}
+            />
           </TabsContent>
 
           <TabsContent

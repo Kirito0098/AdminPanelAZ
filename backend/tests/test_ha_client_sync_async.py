@@ -640,3 +640,36 @@ def test_mass_operation_copies_the_state_once_per_replica(db, node, monkeypatch,
     ]
     client_sync.enqueue_maybe_replicate_create(db, node_id=node.id, primary_config=configs[1])
     assert len(tasks) == 2
+
+
+def test_manual_delete_during_crypto_copy_does_not_relink_deleted_profile(db, node, admin, monkeypatch):
+    from app.models import NodeSyncGroup, SyncStatus
+
+    group = NodeSyncGroup(
+        name="manual", shared_domain="vpn.example", primary_node_id=node.id,
+        replica_node_ids="[]", sync_mode="manual_full", sync_status=SyncStatus.synced,
+    )
+    db.add(group)
+    db.commit()
+    config = VpnConfig(
+        node_id=node.id, client_name="ephemeral", vpn_type=VpnType.wireguard, sync_group_id=group.id, owner_id=admin.id
+    )
+    db.add(config)
+    db.commit()
+    payload = dict(op="create", group_id=group.id, primary_config_id=config.id,
+                   client_name=config.client_name, vpn_type=config.vpn_type.value)
+    factory = sessionmaker(bind=db.get_bind())
+    monkeypatch.setattr(client_sync, "SessionLocal", factory)
+
+    def copy(session, _group, profile):
+        profile_id = profile.id
+        session.commit()
+        with factory() as concurrent:
+            concurrent.delete(concurrent.get(VpnConfig, profile_id))
+            concurrent.commit()
+        return {"successes": [3]}
+
+    monkeypatch.setattr(client_sync, "replicate_primary_crypto_to_replicas", copy)
+    assert client_sync._run_ha_client_sync_payload(payload)["result"]["replicated"] == [3]
+    assert client_sync._run_ha_client_sync_payload(payload)["skipped_deleted"]
+    assert db.query(VpnConfig).count() == 0

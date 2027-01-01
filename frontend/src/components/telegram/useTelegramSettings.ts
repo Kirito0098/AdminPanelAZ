@@ -8,8 +8,6 @@ import {
   registerTelegramWebhook,
   testAdminNotify,
   testAdminNotifyEvent,
-  testNocReportPreview,
-  testNocWeeklyImagePreview,
   testTelegram,
   updateAdminNotifySettings,
   updateTelegramSettings,
@@ -101,7 +99,6 @@ export function useTelegramSettings() {
   const [testing, setTesting] = useState(false)
   const [testingNotify, setTestingNotify] = useState(false)
   const [testingNotifyEvent, setTestingNotifyEvent] = useState<string | null>(null)
-  const [testingNocReport, setTestingNocReport] = useState<'daily' | 'weekly' | 'image' | null>(null)
   const [registeringWebhook, setRegisteringWebhook] = useState(false)
   const [deletingWebhook, setDeletingWebhook] = useState(false)
   const [linkedAdmins, setLinkedAdmins] = useState<TelegramLinkedUser[]>([])
@@ -513,32 +510,6 @@ export function useTelegramSettings() {
     }
   }
 
-  const handleTestNocReport = async (period: 'daily' | 'weekly') => {
-    if (notifyTestBlocked()) return
-    setTestingNocReport(period)
-    try {
-      const result = await testNocReportPreview(period)
-      success(result.message || 'NOC сводка отправлена выбранным получателям')
-    } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка отправки')
-    } finally {
-      setTestingNocReport(null)
-    }
-  }
-
-  const handleTestNocWeeklyImage = async () => {
-    if (notifyTestBlocked()) return
-    setTestingNocReport('image')
-    try {
-      const result = await testNocWeeklyImagePreview()
-      success(result.message || 'NOC weekly изображение отправлено выбранным получателям')
-    } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка отправки изображения')
-    } finally {
-      setTestingNocReport(null)
-    }
-  }
-
   return {
     settings,
     setSettings,
@@ -584,7 +555,6 @@ export function useTelegramSettings() {
     testing,
     testingNotify,
     testingNotifyEvent,
-    testingNocReport,
     registeringWebhook,
     deletingWebhook,
     linkedAdmins,
@@ -633,8 +603,6 @@ export function useTelegramSettings() {
     handleTest,
     handleTestAdminNotify,
     handleTestNotifyEvent,
-    handleTestNocReport,
-    handleTestNocWeeklyImage,
   }
 }
 

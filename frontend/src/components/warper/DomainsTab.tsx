@@ -1,3 +1,4 @@
+import { Check, facts, flag } from './WarpChecks'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Input } from '@/components/ui/input'
@@ -20,7 +21,7 @@ import {
   warperDomainsSeedKey,
   withSavedWarperDomainsText,
 } from '@/lib/warperDomainsSeed'
-import type { WarperDomainsResponse, WarperHealthResponse } from '@/types'
+import type { WarperDomainsResponse, WarperHealthResponse, WarperStatusResponse } from '@/types'
 import { countActiveTextLines, isWarperDisabled } from './utils'
 
 const BUILTIN_LISTS = {
@@ -29,6 +30,7 @@ const BUILTIN_LISTS = {
 } as const
 
 interface DomainsTabProps {
+  status?: WarperStatusResponse | null
   health: WarperHealthResponse | null
   /**
    * Parent-fetched /warper/domains payload.
@@ -39,11 +41,18 @@ interface DomainsTabProps {
   onDomainsPayload?: (payload: WarperDomainsResponse) => void
 }
 
-export default function DomainsTab({ health, initialDomains, onDomainsChange, onDomainsPayload }: DomainsTabProps) {
+export default function DomainsTab({
+  status,
+  health,
+  initialDomains,
+  onDomainsChange,
+  onDomainsPayload,
+}: DomainsTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const disabled = isWarperDisabled(health)
 
+  const [records, setRecords] = useState<WarperDomainsResponse['domains']>([])
   const [query, setQuery] = useState('')
   const [savedText, setSavedText] = useState('')
   const [draftText, setDraftText] = useState('')
@@ -70,6 +79,7 @@ export default function DomainsTab({ health, initialDomains, onDomainsChange, on
     setDraftText('')
     setLoadError(null)
     setLoading(true)
+    setRecords([])
     payloadRef.current = null
   }, [activeNode?.id])
 
@@ -86,6 +96,24 @@ export default function DomainsTab({ health, initialDomains, onDomainsChange, on
   const match = valid
     ? savedRules.find((rule) => rule === key || (rule.startsWith('*.') && key.endsWith(rule.slice(1))))
     : null
+  const { domains } = facts(status)
+  const sources = new Map<string, boolean | null>()
+  if (match) sources.set('Свои домены · ' + match, true)
+  if (valid)
+    for (const item of records) {
+      const rule = String(item.domain || item.name || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\.$/, '')
+      if (item.type === 'user' || !(rule === key || (rule.startsWith('*.') && key.endsWith(rule.slice(1))))) continue
+      const name =
+        item.type === 'gemini'
+          ? 'Google Gemini'
+          : item.type === 'chatgpt'
+            ? 'ChatGPT'
+            : String(item.source || item.type || 'Источник неизвестен')
+      sources.set(name + ' · ' + rule, flag(item.enabled ?? item.status))
+    }
   const dirty = draftText !== savedText
   useUnsavedGuard(dirty)
   const domainCount = useMemo(() => countActiveTextLines(draftText), [draftText])
@@ -95,6 +123,7 @@ export default function DomainsTab({ health, initialDomains, onDomainsChange, on
       const content = resolveWarperDomainsSeedText(listsData)
       // A refresh (parent or list toggle) must never overwrite text the admin is editing.
       const hasDraft = draftTextRef.current !== savedTextRef.current
+      setRecords(listsData.domains || [])
       payloadRef.current = listsData
       setSavedText(content)
       if (!hasDraft) setDraftText(content)
@@ -153,6 +182,7 @@ export default function DomainsTab({ health, initialDomains, onDomainsChange, on
           lists: listStatus,
         })
       ) {
+        setRecords(initialDomains.domains || [])
         setLoaded(true)
         setLoadError(null)
         setLoading(false)
@@ -287,16 +317,28 @@ export default function DomainsTab({ health, initialDomains, onDomainsChange, on
             placeholder="example.com"
             disabled={!loaded}
           />
-          <p className="mt-3" role="status">
+          <div className="mt-3" role="status">
             {key &&
-              (!valid
-                ? 'Введите домен без протокола и пути.'
-                : match
-                  ? 'Найдено правило · ' + match
-                  : 'В своём списке совпадений нет.')}
-          </p>
+              (!valid ? (
+                'Введите домен без протокола и пути.'
+              ) : (
+                <>
+                  {sources.size
+                    ? [...sources].map(([label, value]) => <Check key={label} label={label} value={value} />)
+                    : 'В доступных списках совпадений нет.'}
+                  <Check label={'AZ-WARP · ' + (health?.node_name || 'текущий узел')} value={flag(health?.active)} />
+                  <Check
+                    label="Списки и DNS"
+                    value={domains}
+                    yes="Синхронизированы"
+                    no="Есть отличия"
+                    warn={domains === false}
+                  />
+                </>
+              ))}
+          </div>
           <p className="mt-2">
-            Поиск по сохранённым доменам и маскам *. Встроенные списки и доступность сайта не проверяются.
+            Поиск по сохранённым доменам и маскам *. Соединение с сайтом не проверяется.
             {dirty && ' Несохранённые изменения не учитываются.'}
           </p>
         </WarperSection>

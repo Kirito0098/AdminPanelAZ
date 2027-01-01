@@ -128,9 +128,9 @@
 |---------|----------|----------|
 | `/` | `DashboardPage` | [`konfiguracii.md`](konfiguracii.md) |
 | `/users` | `UsersPage` → `AccessRequestsDialog` (очередь и история заявок, `status=history`), панель (вкладки **Абоненты** / **Портал и коды**) | [`abonenty.md`](abonenty.md), [`podpiska.md`](podpiska.md) |
-| `/monitoring` | `MonitoringPage` (вкладки **Подключения · Службы · Трафик · Ресурсы · Журналы**; у «Ресурсов» чипы **Узел · Панель · Хост**) | [`monitoring.md`](monitoring.md), [`traffic-monitoring.md`](traffic-monitoring.md), [`logs.md`](logs.md), [`server-monitor.md`](server-monitor.md) |
+| `/monitoring` | `MonitoringPage` (вкладки **Подключения · Службы · Трафик · Ресурсы · Журналы и история инцидентов**; у «Ресурсов» чипы **Узел · Панель · Хост**) | [`monitoring.md`](monitoring.md), [`traffic-monitoring.md`](traffic-monitoring.md), [`logs.md`](logs.md), [`server-monitor.md`](server-monitor.md) |
 | `/dns` | `DnsPage` | [DNS](antizapret-config.md#dns-серверы) |
-| `/routing` | `RoutingPage` | [`routing-cidr.md`](routing-cidr.md) |
+| `/routing` | `RoutingPage`, `SnapshotStatus`, `CidrScheduleCard` | [`routing-cidr.md`](routing-cidr.md) |
 | `/protocols/antizapret` | `AntizapretConfigPage` | [`antizapret-config.md`](antizapret-config.md) |
 | `/protocols/openvpn` | `OpenVpnPanelPage` | [`antizapret-config.md`](antizapret-config.md#openvpn-профили-логи-и-состояние-установки) |
 | `/protocols/warper` | `WarperPage` | [`warper.md`](warper.md) |
@@ -174,14 +174,14 @@
 
 | Маршрут | Страница | Feature toggle | User doc | Назначение |
 |---------|----------|----------------|----------|------------|
-| `/` | `DashboardPage` | — | [konfiguracii](konfiguracii.md) | VPN-клиенты, карточки конфигов |
+| `/` | `DashboardPage` | — | [konfiguracii](konfiguracii.md) | VPN-клиенты, устройство и ОС, действия, доступ, профиль и файлы |
 | `/users` | `UsersPage` → `AccessRequestsDialog` (очередь и история заявок, `status=history`), панель (вкладки **Абоненты** / **Портал и коды**) | `user_provisioning`; вкладка портала — `client_portal` / `unlock_codes` | [abonenty](abonenty.md), [podpiska](podpiska.md) | Абоненты VPN, заявки, сроки, портал и unlock-коды |
-| `/messages` | `MessagesPage` | `user_messaging` | — | Чат абонент ↔ администратор |
+| `/messages` | `MessagesPage` | `user_messaging` | — | Обращения, статусы, заметки, цитаты и вложения |
 | `/monitoring` | `MonitoringPage` (вкладки; `?tab=connections\|services\|traffic\|resources\|logs`, ресурсы — `?scope=node\|panel\|host`, журналы — `?log=…`) | `anyOf(logs_dashboard, traffic_sync, server_monitor, action_logs)` | [monitoring](monitoring.md), [traffic-monitoring](traffic-monitoring.md), [logs](logs.md), [server-monitor](server-monitor.md) | Подключения, службы, трафик, ресурсы, журналы |
 | `/traffic` | редирект → `/monitoring?tab=traffic` (query переносится) | — | [traffic-monitoring](traffic-monitoring.md) | Старый URL |
 | `/logs` | редирект → `/monitoring?tab=logs` (`?tab=` → `?log=`) | — | [logs](logs.md) | Старый URL |
 | `/server-monitor` | редирект → `/monitoring?tab=resources&scope=host` | — | [server-monitor](server-monitor.md) | Старый URL |
-| `/routing` | `RoutingPage` | `routing` | [routing-cidr](routing-cidr.md) | CIDR-провайдеры, pipeline |
+| `/routing` | `RoutingPage` | `routing` | [routing-cidr](routing-cidr.md) | CIDR-провайдеры, конвейер и снимки GitHub |
 | `/protocols/antizapret` | `AntizapretConfigPage` (`AntizapretConfigTab`: секция «Адреса подключения» / список remote OpenVPN) | `antizapret_config` | [antizapret-config](antizapret-config.md) | Конфиг AntiZapret (admin); multi-remote OpenVPN per-node |
 | `/protocols/openvpn` | `OpenVpnPanelPage` (`OpenVpnPanelTab`) | `openvpn` | [antizapret-config](antizapret-config.md#openvpn-профили-логи-и-состояние-установки) | OpenVPN-панель: адреса, multihome, тюнинг (бывшая вкладка `/antizapret?tab=openvpn-panel`) |
 | `/dns` | `DnsPage` | `openvpn` | [DNS](antizapret-config.md#dns-серверы) | Наборы резолверов и ответы AAAA для выбранного узла |
@@ -189,11 +189,11 @@
 | `/protocols/warper` | `WarperPage` | `warper` | [warper](warper.md) | AZ-WARP / Cloudflare WARP, дополнительные выходы (ExitsTab, ExitRules, warper_exits.py), транспорт DNS (DnsTransport), сбой warper-resolve (service_failure.py) |
 | `/protocols/awg2` | `Awg2Page` | `awg2` | [awg2](awg2.md) | AZ-AWG2: health, клиенты, обфускация, мониторинг `amneziawg2`, сбой awg-expire (service_failure.py) |
 | `/antizapret`, `/warper`, `/awg2` | редиректы → `/protocols/*` (у `/antizapret` `?tab=openvpn-panel` → `/protocols/openvpn`) | — | — | Старые URL |
-| `/telegram` | `TelegramPage` (вкладки **Бот и вход · Mini App · Команды и связь · Уведомления**) | `telegram` | [Telegram](Telegram.md) | Настройки бота, Mini App и Telegram-уведомлений |
+| `/telegram` | `TelegramPage` (вкладки **Бот и вход · Mini App · Команды и связь · Уведомления**) | `telegram` | [Telegram](Telegram.md) | Настройки бота, Mini App, диагностика и журнал доставки (`TelegramPreview`, `telegram_preview.py`) |
 | `/subscription` | `SubscriptionPage` либо редирект → `/users?tab=portal` при `user_provisioning` | `client_portal` / `unlock_codes` | [podpiska](podpiska.md) | Клиентский портал, портал пользователей, unlock-ключи (admin) |
 | `/p/:token` | `PortalPage` | — (API проверяет `client_portal`) | [podpiska](podpiska.md) | Публичный портал `c_…` / `u_…` на хосте портала |
 | `/edit-files` | `EditFilesPage` | `edit_files` | [edit-files](edit-files.md) | Редактор файлов AntiZapret |
-| `/nodes` | `NodesPage` | `nodes` или `proxy_nodes` | [Инфраструктура](uzly.md) | VPN, прокси, HA, схема, история и настройки. Только для администратора. |
+| `/nodes` | `NodesPage` | `nodes` или `proxy_nodes` | [Инфраструктура](uzly.md) | VPN, прокси, мастер HA, проверка маршрутов, история и настройки. Только для администратора. |
 | `/settings` и `?scope=node` | `SettingsPage`, `SettingsDesk` | — | [nastrojki](nastrojki/README.md) | Пользователи панели, бэкапы, безопасность… |
 | `/login` | `LoginPage` | — | [profil](nastrojki/profil.md) | JWT + 2FA + passkey |
 

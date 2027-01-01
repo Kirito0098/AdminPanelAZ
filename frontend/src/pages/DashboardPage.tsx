@@ -1,3 +1,5 @@
+import '@/styles/client-overlays.css'
+import '@/styles/client-device.css'
 import { useSearchParams } from 'react-router-dom'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -167,6 +169,11 @@ export default function DashboardPage() {
     quotaFailed: quotaError != null,
   })
   const canCreateClient = (openvpnEnabled || wireguardEnabled || awg2CreateEnabled) && !createBlocked
+
+  useEffect(() => {
+    document.body.setAttribute("data-clients", "")
+    return () => document.body.removeAttribute("data-clients")
+  }, [])
 
   useEffect(() => {
     trafficPeriodRef.current = trafficPeriod
@@ -339,10 +346,10 @@ export default function DashboardPage() {
     } catch (err) {
       if (!isCurrent()) return
       const message = err instanceof ApiError ? err.message : 'Ошибка загрузки конфигураций'
-      notifyError(message)
+      if (opts.silent) notifyError(message)
       // Сводку из пустого списка не пересчитываем: «0 клиентов» маскирует
       // потерю связи. Старые карточки и сводку оставляем до успешного повтора.
-      setLoadError(message)
+      setLoadError(err instanceof ApiError && err.status === 429 ? 'Слишком много запросов. Повторите попытку позже.' : message)
     } finally {
       // Ответ устаревшего запроса не должен гасить состояние живой загрузки.
       if (isCurrent()) setSummaryLoading(false)
@@ -387,6 +394,7 @@ export default function DashboardPage() {
     if (shownNodeIdRef.current !== activeNodeId) {
       // Клиенты прежнего узла под именем нового: при сбое загрузки их приняли бы за его клиентов.
       shownNodeIdRef.current = activeNodeId
+      setShowForm(false)
       setConfigs([])
       setPolicies({})
       setSummary(null)
@@ -684,7 +692,8 @@ export default function DashboardPage() {
       )}
 
       <CreateClientDialog
-        open={showForm}
+        key={activeNodeId}
+        open={showForm && shownNodeIdRef.current === activeNodeId}
         onOpenChange={setShowForm}
         openvpnEnabled={openvpnEnabled}
         wireguardEnabled={wireguardEnabled}
@@ -694,7 +703,7 @@ export default function DashboardPage() {
         currentUserId={user?.id}
         panelUsers={panelUsers}
         haReplicaReadonly={haReplicaReadonly}
-        onCreated={() => load({ silent: true })}
+        onCreated={() => shownNodeIdRef.current === activeNodeId ? load({ silent: true }) : undefined}
         onSuccess={success}
         onError={notifyError}
         onWarning={notifyWarning}
@@ -710,7 +719,7 @@ export default function DashboardPage() {
 
       {loadError && configs.length > 0 && (
         <SettingsAlert variant="danger" title="Не удалось обновить список клиентов">
-          <p>{loadError}. Показаны данные предыдущей загрузки.</p>
+          <p>{loadError} Показаны данные предыдущей загрузки.</p>
           <Button size="sm" variant="outline" className="mt-2" onClick={() => void load()}>
             <RefreshCw size={16} />
             Повторить
@@ -724,7 +733,7 @@ export default function DashboardPage() {
             <EmptyState
               icon={AlertTriangle}
               title="Не удалось загрузить клиентов"
-              description={`${loadError}. Проверьте связь с сервером и повторите попытку.`}
+              description={loadError}
               action={
                 <Button onClick={() => void load()}>
                   <RefreshCw size={16} />

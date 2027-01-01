@@ -57,8 +57,9 @@ export default function AppDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        data-size={size}
         className={cn(
-          'flex flex-col gap-0 overflow-hidden p-0',
+          'relay-app-dialog flex flex-col gap-0 overflow-hidden p-0',
           heightClasses[size],
           sizeClasses[size],
           className,

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
+from typing import Annotated
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -21,6 +22,7 @@ from app.services.nginx_default_deny import (
     script_path as default_deny_script_path,
 )
 from app.services.site_diagnostics import (
+    DiagnosticStep,
     check_result_to_dict,
     ip_access_check_result,
     read_diagnostics_env,
@@ -153,9 +155,12 @@ def _close_ip_access_message(result: DefaultDenyResult) -> str:
 
 
 @router.post("/run")
-def run_site_diagnostics_api(_: User = Depends(require_admin)):
+def run_site_diagnostics_api(
+    _: User = Depends(require_admin),
+    steps: Annotated[list[DiagnosticStep] | None, Query(min_length=1, max_length=7)] = None,
+):
     ctx = resolve_diagnostics_context()
-    report = run_site_diagnostics(ctx)
+    report = run_site_diagnostics(ctx, steps=frozenset(steps)) if steps else run_site_diagnostics(ctx)
     return report_to_dict(report, ctx)
 
 

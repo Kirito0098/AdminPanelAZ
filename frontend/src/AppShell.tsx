@@ -1,3 +1,5 @@
+import './styles/relay-dialogs.css'
+import { UnsavedNavigation } from './components/shared/UnsavedNavigation'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import ForcePasswordChange from './components/ForcePasswordChange'
 import Layout from './components/Layout'
@@ -92,6 +94,7 @@ export default function AppShell() {
             <ProgressProvider>
               <NodeProvider>
                 <RouteProgress />
+                <UnsavedNavigation />
                 <Routes>
                   <Route path="/" element={<Layout />}>
                     <Route index element={<IndexEntry />} />

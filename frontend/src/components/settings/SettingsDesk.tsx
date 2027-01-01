@@ -409,10 +409,6 @@ export function SettingsTitle({
   const tabs =
     [
       [
-        ['monitoring', 'Пороги и правила'],
-        ['panel_notify', 'Получатели в панели'],
-      ],
-      [
         ['updates', 'Обновление'],
         ['panel_ops', 'Перезапуск и пересборка'],
       ],

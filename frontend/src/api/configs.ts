@@ -50,6 +50,8 @@ export async function getConfigProfileFiles() {
 }
 
 export async function createConfig(data: {
+  device?: string | null
+  os?: string | null
   client_name: string
   vpn_type: VpnType
   cert_expire_days?: number
@@ -69,7 +71,7 @@ export async function deleteConfig(id: number) {
 
 export async function updateConfig(
   id: number,
-  data: { description?: string; cert_expire_days?: number; owner_id?: number },
+  data: { device?: string | null; os?: string | null; description?: string; cert_expire_days?: number; owner_id?: number },
 ) {
   return apiFetch<VpnConfig>(`/configs/${id}`, {
     method: 'PATCH',

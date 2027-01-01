@@ -59,7 +59,7 @@ export default function NodeBulkActionsBar({
   if (nodes.length === 0) return null
 
   return (
-    <div className="mb-4 rounded-md border bg-muted/30 p-2">
+    <div className="nx-batch">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted-foreground">
           Выбрано: {selectedCount} из {selection.visibleCount}
@@ -95,7 +95,7 @@ export default function NodeBulkActionsBar({
             onClick={onBulkHealth}
           >
             <HeartPulse size={12} />
-            Проверить здоровье
+            Проверить связь
           </Button>
           <Button
             type="button"
@@ -162,7 +162,7 @@ export default function NodeBulkActionsBar({
             <DropdownMenuContent align="end" className="w-56">
               <DropdownMenuItem disabled={busy || selectedCount === 0} onClick={onBulkHealth}>
                 <HeartPulse size={14} />
-                Проверить здоровье
+                Проверить связь
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={busy || selectedCount === 0 || rollingCandidates.length === 0}

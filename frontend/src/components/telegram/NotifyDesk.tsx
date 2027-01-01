@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { useConfirmDialog } from '@/hooks/useConfirmDialog'
-import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import TelegramPreview from './TelegramPreview'
+import { History } from 'lucide-react'
 import type { TelegramSettingsHook } from './useTelegramSettings'
 import { useState } from 'react'
 import { Bell, Send, Users, BarChart3, ChevronRight, Image as ImageIcon } from 'lucide-react'
@@ -73,22 +73,23 @@ export default function NotifyDesk({ tg, children }: { tg: TelegramSettingsHook;
       ? arr.slice(0, 2).join(', ') + ' и ещё ' + (arr.length - 2)
       : arr.join(', ') || 'Нет получателей'
   const locked =
-    tg.savingNotify || tg.testingNotify || tg.testingNocReport !== null || tg.testingNotifyEvent !== null
-  const disabled =
-    locked || !!tg.linkedUsersError || dirty || !tg.adminNotify?.bot_token_set || !tg.hasNotifyRecipients
+    tg.savingNotify || tg.testingNotify || tg.testingNotifyEvent !== null
+  const disabled = locked || !!tg.linkedUsersError || dirty
   const events = tg.adminNotify?.events ?? []
   const count = events.filter((e) => tg.eventToggles[e.key]).length
-  const { confirm, dialogProps } = useConfirmDialog()
-  const send = (title: string, action: () => Promise<void>) =>
-    confirm({
-      title: 'Отправить в Telegram?',
-      description: title + ' · Получатели: ' + names.join(', '),
-      confirmLabel: 'Отправить',
-      onConfirm: action,
-    })
+  const [dialog, open] = useState<{ event: string; title: string } | null>(null)
   return (
     <>
-      <ConfirmDialogHost dialogProps={dialogProps} />
+      {dialog && (
+        <TelegramPreview
+          view={
+            dialog.event === 'history'
+              ? { mode: 'history' }
+              : { ...dialog, mode: 'preview', to: names.join(', '), bot: tg.settings?.bot_username }
+          }
+          close={() => open(null)}
+        />
+      )}
       <form
         className="nt-form"
         onSubmit={(e) => {
@@ -152,10 +153,19 @@ export default function NotifyDesk({ tg, children }: { tg: TelegramSettingsHook;
                   type="button"
                   variant="outline"
                   disabled={disabled}
-                  onClick={() => send('Тестовое сообщение', tg.handleTestAdminNotify)}
+                  onClick={() => open({ event: 'test', title: 'Тестовое сообщение' })}
                 >
                   <Send />
                   Проверить — отправить тест
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => open({ event: 'history', title: '' })}
+                >
+                  <History />
+                  История доставки
                 </Button>
               </div>
             </section>
@@ -163,7 +173,7 @@ export default function NotifyDesk({ tg, children }: { tg: TelegramSettingsHook;
               <header>
                 <h3>
                   <BarChart3 />
-                  Отправить пример сводки
+                  Посмотреть пример сводки
                 </h3>
                 <Link to="/settings/personal">Расписание ↗</Link>
               </header>
@@ -179,14 +189,10 @@ export default function NotifyDesk({ tg, children }: { tg: TelegramSettingsHook;
                     type="button"
                     key={key}
                     disabled={disabled}
-                    onClick={() =>
-                      send(title, () =>
-                        key === 'image' ? tg.handleTestNocWeeklyImage() : tg.handleTestNocReport(key),
-                      )
-                    }
+                    onClick={() => open({ event: key, title })}
                   >
                     {key === 'image' && <ImageIcon size={15} />}
-                    {tg.testingNocReport === key ? 'Подготовка…' : title}
+                    {title}
                     <ChevronRight size={15} />
                   </button>
                 ))}

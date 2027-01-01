@@ -41,7 +41,7 @@ afterEach(cleanup)
 describe('ProxyNodePanel: DESTINATION во время обновления статуса', () => {
   it('ответ кнопки «Статус» не затирает несохранённый ввод', async () => {
     render(<ProxyNodePanel node={node} />)
-    const input = (await screen.findByLabelText('DESTINATION IP')) as HTMLInputElement
+    const input = (await screen.findByLabelText('IP назначения')) as HTMLInputElement
     fireEvent.change(input, { target: { value: '2.2.2.2' } })
 
     let resolveStatus!: (value: ProxyStatusResponse) => void
@@ -66,7 +66,7 @@ describe('ProxyNodePanel: DESTINATION во время обновления ст�
 it('смена адреса назначения показывает «было → станет» и ждёт подтверждения', async () => {
   api.putProxyDestination.mockResolvedValue({ installed: true, destination_ip: '2.2.2.2' })
   render(<ProxyNodePanel node={node} />)
-  fireEvent.change(await screen.findByLabelText('DESTINATION IP'), { target: { value: '2.2.2.2' } })
+  fireEvent.change(await screen.findByLabelText('IP назначения'), { target: { value: '2.2.2.2' } })
   fireEvent.click(screen.getByRole('button', { name: /Сохранить/ }))
 
   const dialog = await screen.findByRole('dialog')

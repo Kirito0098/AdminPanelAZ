@@ -522,7 +522,9 @@ class NodeAdapter(ABC):
         """Выбор DNS-резолверов: есть только у VPN-узлов (LocalAdapter / RemoteAdapter)."""
         raise NotImplementedError("выбор DNS-серверов доступен только на VPN-узле")
 
-    def apply_dns_servers(self, *, antizapret: int, vpn: int) -> dict[str, Any]:
+    def apply_dns_servers(
+        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None
+    ) -> dict[str, Any]:
         raise NotImplementedError("выбор DNS-серверов доступен только на VPN-узле")
 
     def apply_client_subnets(
@@ -530,6 +532,9 @@ class NodeAdapter(ABC):
     ) -> dict[str, Any]:
         """Подсети клиентов в kresd.conf, fake-IP в proxy.py и services.env AZ-AWG2."""
         raise NotImplementedError("подсети клиентов доступны только на VPN-узле")
+
+    def get_antizapret_update_status(self) -> dict[str, Any]:
+        raise NotImplementedError("Обновление списков доступно только на VPN-узле")
 
     def get_openvpn_tuning(self) -> dict[str, Any]:
         """Состояние server conf OpenVPN: дубликаты, логи, MTU, DCO, патч."""
@@ -1169,8 +1174,10 @@ class LocalNodeAdapter(NodeAdapter):
     def get_dns_servers(self) -> dict[str, Any]:
         return self._service.get_dns_servers()
 
-    def apply_dns_servers(self, *, antizapret: int, vpn: int) -> dict[str, Any]:
-        return self._service.apply_dns_servers(antizapret=antizapret, vpn=vpn)
+    def apply_dns_servers(
+        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None
+    ) -> dict[str, Any]:
+        return self._service.apply_dns_servers(antizapret=antizapret, vpn=vpn, custom=custom)
 
     def apply_client_subnets(
         self, *, alternative_client_ip: bool, alternative_fake_ip: bool
@@ -1179,6 +1186,11 @@ class LocalNodeAdapter(NodeAdapter):
             alternative_client_ip=alternative_client_ip,
             alternative_fake_ip=alternative_fake_ip,
         )
+
+    def get_antizapret_update_status(self) -> dict[str, Any]:
+        from app.services.antizapret_updates import timer_status
+
+        return timer_status()
 
     def get_openvpn_tuning(self) -> dict[str, Any]:
         return self._service.get_openvpn_tuning()
@@ -2095,8 +2107,15 @@ class RemoteNodeAdapter(NodeAdapter):
     def get_dns_servers(self) -> dict[str, Any]:
         return self._dns_servers_request("GET")
 
-    def apply_dns_servers(self, *, antizapret: int, vpn: int) -> dict[str, Any]:
-        return self._dns_servers_request("PUT", {"antizapret": antizapret, "vpn": vpn})
+    def apply_dns_servers(
+        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"antizapret": antizapret, "vpn": vpn}
+        if custom:
+            if not self.get_dns_servers().get("custom_supported"):
+                raise HTTPException(status_code=409, detail="Для своих DNS обновите агент и проверьте kresd.conf на узле")
+            payload["custom"] = custom
+        return self._dns_servers_request("PUT", payload)
 
     def apply_client_subnets(
         self, *, alternative_client_ip: bool, alternative_fake_ip: bool
@@ -2126,6 +2145,9 @@ class RemoteNodeAdapter(NodeAdapter):
             if exc.status_code == status.HTTP_404_NOT_FOUND:
                 raise OpenVpnTuningUnsupportedError() from exc
             raise
+
+    def get_antizapret_update_status(self) -> dict[str, Any]:
+        return self._request("GET", "/routing/antizapret-settings/updates")
 
     def get_openvpn_tuning(self) -> dict[str, Any]:
         return self._openvpn_request("GET", "/openvpn/tuning")

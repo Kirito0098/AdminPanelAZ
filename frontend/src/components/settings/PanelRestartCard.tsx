@@ -1,26 +1,18 @@
 import { useState } from 'react'
-import { RefreshCw, ServerCrash } from 'lucide-react'
+import { RefreshCw, Server, Clock } from 'lucide-react'
 import { ApiError, restartPanel } from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
-import SettingsAlert from '@/components/settings/SettingsAlert'
-import {
-  SettingsCard as Card,
-  SettingsCardContent as CardContent,
-  SettingsCardDescription as CardDescription,
-  SettingsCardHeader as CardHeader,
-  SettingsCardTitle as CardTitle,
-} from '@/components/settings/SettingsCard'
-import { SettingsDangerZone } from '@/components/settings/SettingsChrome'
 import { Button } from '@/components/ui/button'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useNotifications } from '@/context/NotificationContext'
 
 type Props = {
+  disabled?: boolean
   compact?: boolean
   onRestartScheduled?: () => void
 }
 
-export default function PanelRestartCard({ compact = false, onRestartScheduled }: Props) {
+export default function PanelRestartCard({ compact = false, disabled = false, onRestartScheduled }: Props) {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const [restarting, setRestarting] = useState(false)
@@ -32,8 +24,7 @@ export default function PanelRestartCard({ compact = false, onRestartScheduled }
       alert: {
         variant: 'warning',
         title: 'Сессия прервётся',
-        children:
-          'Страница станет недоступна на несколько секунд. Активные фоновые задачи будут прерваны.',
+        children: 'Страница станет недоступна на несколько секунд. Активные фоновые задачи будут прерваны.',
       },
       confirmLabel: 'Перезапустить панель',
       destructive: true,
@@ -65,43 +56,24 @@ export default function PanelRestartCard({ compact = false, onRestartScheduled }
   }
 
   return (
-    <div>
+    <section>
       <ConfirmDialogHost dialogProps={dialogProps} />
-      <Card>
-        <CardHeader>
-          <div className="flex items-start gap-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
-              <ServerCrash size={16} aria-hidden />
-            </span>
-            <div className="min-w-0">
-              <CardTitle>Перезапуск панели</CardTitle>
-              <CardDescription className="mt-1">
-                Применяет изменения из .env и перезапускает сервис adminpanelaz без обновления кода
-              </CardDescription>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <SettingsAlert variant="warning" title="Кратковременная недоступность">
-            Панель будет недоступна несколько секунд. Незавершённые фоновые задачи прервутся.
-          </SettingsAlert>
-          <SettingsDangerZone
-            title="Перезапустить сервис"
-            description="Сессия прервётся, страница станет недоступна на несколько секунд."
-          >
-            <Button
-              type="button"
-              variant="destructive"
-              className="gap-2"
-              disabled={restarting}
-              onClick={handleRestart}
-            >
-              <RefreshCw size={16} className={restarting ? 'animate-spin' : ''} />
-              {restarting ? 'Перезапуск...' : 'Перезапустить панель'}
-            </Button>
-          </SettingsDangerZone>
-        </CardContent>
-      </Card>
-    </div>
+      <h2>
+        <Server />
+        Перезапуск службы
+      </h2>
+      <small>
+        Применить изменения из .env или восстановить работу службы adminpanelaz. Код и интерфейс сохранятся.
+      </small>
+      <div className="st-foot">
+        <small>
+          <Clock />
+          Несколько секунд
+        </small>
+        <Button variant="outline" disabled={disabled || restarting} onClick={handleRestart}>
+          {restarting ? 'Перезапуск…' : 'Перезапустить панель'}
+        </Button>
+      </div>
+    </section>
   )
 }

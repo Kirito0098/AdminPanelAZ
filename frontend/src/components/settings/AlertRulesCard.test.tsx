@@ -27,29 +27,6 @@ vi.mock('@/hooks/useConfirmDialog', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(), dialogProps: { open: false } }),
 }))
 
-// Radix Select в jsdom не выбирается: примитивы заменены обычным <select>.
-vi.mock('@/components/ui/select', () => ({
-  Select: ({
-    value,
-    onValueChange,
-    children,
-  }: {
-    value: string
-    onValueChange: (value: string) => void
-    children: React.ReactNode
-  }) => (
-    <select value={value} onChange={(event) => onValueChange(event.target.value)}>
-      {children}
-    </select>
-  ),
-  SelectTrigger: () => null,
-  SelectValue: () => null,
-  SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => (
-    <option value={value}>{children}</option>
-  ),
-}))
-
 const metrics: AlertMetricInfo[] = [
   { id: 'ovpn_online_total', label: 'Клиентов OpenVPN', requires_node: false },
   { id: 'node_offline_seconds', label: 'Узел недоступен, сек', requires_node: true },
@@ -107,6 +84,7 @@ describe('AlertRulesCard: ошибка загрузки', () => {
 describe('AlertRulesCard: смена метрики', () => {
   it('очищает выбранный узел при переходе на метрику без узла', async () => {
     render(<AlertRulesCard />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Новое правило' }))
     await screen.findByLabelText('Название')
 
     fireEvent.change(screen.getAllByRole('combobox')[0], {
@@ -134,6 +112,7 @@ describe('AlertRulesCard: смена метрики', () => {
 describe('AlertRulesCard: доступность полей', () => {
   it('связывает подписи с полями и отмечает выбранный оператор', async () => {
     render(<AlertRulesCard />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Новое правило' }))
     await screen.findByLabelText('Название')
 
     expect((screen.getByLabelText('Порог') as HTMLInputElement).value).toBe('50')
@@ -156,6 +135,7 @@ describe('AlertRulesCard: порог', () => {
     ['отрицательный', '-5'],
   ])('не создаёт правило, если порог %s', async (_title, value) => {
     render(<AlertRulesCard />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Новое правило' }))
     fireEvent.change(await screen.findByLabelText('Название'), { target: { value: 'Правило' } })
     fireEvent.change(screen.getByLabelText('Порог'), { target: { value } })
 

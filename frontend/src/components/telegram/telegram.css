@@ -1115,3 +1115,11 @@
 .tg-tools a:hover {
   background: hsl(var(--muted));
 }
+
+.tg-preview{width:min(450px,94vw);border-radius:14px}
+.tg-preview section{background:hsl(var(--card));border:1px solid hsl(var(--border));padding:16px;border-radius:11px}
+.tg-preview strong{display:flex;align-items:center;gap:6px;color:hsl(var(--primary));font-size:13px}
+.tg-preview h3{margin:12px 0 6px;font-weight:600}
+.tg-preview p{font-size:13px;overflow-wrap:anywhere}
+.tg-preview{width:min(510px,94vw);max-height:90dvh;overflow-y:auto}
+.tg-preview .tg-results{display:grid;border:1px solid hsl(var(--border));border-radius:11px;overflow:auto;max-height:48dvh}

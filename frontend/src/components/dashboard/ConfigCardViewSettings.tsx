@@ -1,3 +1,4 @@
+import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { Pipette, SlidersHorizontal } from 'lucide-react'
 import { useRef } from 'react'
 import { Button } from '@/components/ui/button'
@@ -29,6 +30,13 @@ const FIELD_KEYS = Object.keys(
 ) as (keyof ConfigCardFieldVisibility)[]
 
 export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardViewSettingsProps) {
+  const { isEnabled } = useFeatureModules()
+  const downloadsEnabled = isEnabled('qr_downloads')
+  const visibleFields = FIELD_KEYS.filter((key) => {
+    if (key === 'downloadButtons') return downloadsEnabled
+    if (key === 'trafficLink') return isEnabled('traffic_sync')
+    return true
+  })
   const colorInputRef = useRef<HTMLInputElement>(null)
   const customColor = normalizeHexColor(prefs.customButtonColor) ?? DEFAULT_CUSTOM_BUTTON_COLOR
 
@@ -71,7 +79,14 @@ export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardVi
           <SlidersHorizontal size={16} />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" aria-label="Настройки карточек" className="w-72 p-3">
+      <PopoverContent align="end" aria-label="Настройки карточек" className="rx-settings w-72 p-3">
+        <div className="rx-heading">
+          <SlidersHorizontal size={17} aria-hidden />
+          Настройки карточек
+          <button type="button" onClick={() => onChange(DEFAULT_CONFIG_CARD_VIEW_PREFS)}>
+            Сбросить
+          </button>
+        </div>
         <p className="pb-1.5 text-xs font-medium text-muted-foreground">
           Столбцы
         </p>
@@ -96,8 +111,8 @@ export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardVi
         <p className="pb-1.5 text-xs font-medium text-muted-foreground">
           Показывать
         </p>
-        <div className="mb-3 max-h-48 space-y-2 overflow-y-auto pr-1">
-          {FIELD_KEYS.map((key) => (
+        <div className="rx-visibility">
+          {visibleFields.map((key) => (
             <label
               key={key}
               className="flex cursor-pointer items-center gap-2 text-xs leading-none"
@@ -114,7 +129,7 @@ export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardVi
         <div className="my-2 h-px bg-border" />
 
         <p className="pb-1.5 text-xs font-medium text-muted-foreground">
-          Цвет кнопок
+          {downloadsEnabled ? 'Цвет кнопок' : 'Цвет меток профиля'}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           {ACCENT_OPTIONS.map((option) => {
@@ -203,7 +218,7 @@ export default function ConfigCardViewSettings({ prefs, onChange }: ConfigCardVi
           </div>
         )}
         <p className="mt-2 text-[10px] leading-snug text-muted-foreground">
-          «По умолчанию» — цвет панели. Остальные и свой цвет меняют кнопку «Подключить» на карточках.
+          {downloadsEnabled ? 'Цвет применяется к кнопке «Подключить».' : 'Цвет применяется к меткам AntiZapret и VPN.'}
         </p>
       </PopoverContent>
     </Popover>

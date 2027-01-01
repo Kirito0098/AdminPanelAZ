@@ -214,7 +214,7 @@ export default function TrafficClientDetails({
     setSessionsError(null)
     let cancelled = false
     setSessions(null)
-    void getTrafficClientSessions(row.common_name)
+    void getTrafficClientSessions(row.common_name, row.protocol_type)
       .then((value) => {
         if (!cancelled) setSessions(value)
       })

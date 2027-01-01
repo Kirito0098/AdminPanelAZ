@@ -1,3 +1,4 @@
+import DeleteImpact from '@/components/users/DeleteImpact'
 import { SettingsDesk, SettingsTitle } from '@/components/settings/SettingsDesk'
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { Lock, Settings } from 'lucide-react'
@@ -6,6 +7,7 @@ import {
   ApiError,
   changePassword,
   createUser,
+  previewUserDelete,
   deleteProvisionedUser,
   getSettings,
   getUsers,
@@ -19,6 +21,7 @@ import { DOCS } from '@/lib/docsUrls'
 import { PANEL_USER_DELETE_CONFIG_WARNING, panelUserDeleteResultMessage } from '@/lib/panelUserDelete'
 import { newPasswordError } from '@/lib/passwordPolicy'
 import BackupTab from '@/components/settings/BackupTab'
+import AlertHub from '@/components/settings/AlertHub'
 import BellNotifyMatrix from '@/components/settings/BellNotifyMatrix'
 import ConfigDeliveryTab from '@/components/settings/ConfigDeliveryTab'
 import FeatureTogglesTab from '@/components/settings/FeatureTogglesTab'
@@ -156,20 +159,27 @@ export default function SettingsPage() {
     }
   }
 
-  const handleDeleteUser = (id: number, name: string) => {
+  const handleDeleteUser = async (id: number, name: string) => {
+    let plan
+    try {
+      plan=await previewUserDelete([id])
+    } catch (error) {
+      notifyError(error instanceof Error ? error.message : 'Не удалось проверить профили')
+      return
+    }
     confirm({
       title: 'Удалить пользователя?',
       description: (
         <>
           Учётная запись «<strong>{name}</strong>» будет удалена без возможности восстановления.{' '}
-          {PANEL_USER_DELETE_CONFIG_WARNING}
+          {PANEL_USER_DELETE_CONFIG_WARNING}<DeleteImpact plan={plan}/>
         </>
       ),
       confirmLabel: 'Удалить',
       destructive: true,
       onConfirm: async () => {
         try {
-          const result = await deleteProvisionedUser(id)
+          const result = await deleteProvisionedUser(id,true,plan.revision)
           setUsers(await getUsers())
           success(panelUserDeleteResultMessage(result?.message, name))
         } catch (err) {
@@ -308,9 +318,9 @@ export default function SettingsPage() {
       case 'backup':
         return <BackupTab />
       case 'monitoring':
-        return <MonitoringTab />
+        return <AlertHub><MonitoringTab /></AlertHub>
       case 'panel_notify':
-        return <BellNotifyMatrix />
+        return <AlertHub><BellNotifyMatrix /></AlertHub>
       case 'modules':
         return <FeatureTogglesTab />
       case 'updates':

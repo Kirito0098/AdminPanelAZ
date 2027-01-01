@@ -914,6 +914,7 @@ class AntiZapretService:
             allowed_antizapret_dns,
             allowed_dns_hint,
             antizapret_dns_options,
+            custom_dns_state,
             read_dns_choice,
             vpn_option_for_choice,
             with_dns_choice,
@@ -946,24 +947,35 @@ class AntiZapretService:
                     f"поддерживает {allowed_dns_hint(allowed)} — выберите DNS заново"
                 )
 
+        extra = custom_dns_state(content)
+        inherited = extra.pop("inherited")
+        custom = extra["custom"]
         return {
+            **extra,
             "supported": applied is not None,
-            "antizapret": str(antizapret),
-            "vpn": str(vpn),
-            "applied_antizapret": None if applied is None else str(applied[0]),
-            "applied_vpn_dns": None if applied is None else str(applied[1]),
+            "antizapret": "custom" if "antizapret" in custom else str(antizapret),
+            "vpn": "custom" if "vpn" in custom else "1" if inherited else str(vpn),
+            "applied_antizapret": "custom" if "antizapret" in custom else None if applied is None else str(applied[0]),
+            "applied_vpn_dns": (
+                "custom" if "vpn" in custom or inherited else None if applied is None else str(applied[1])
+            ),
             "antizapret_options": [{"value": value, "label": label} for value, label in options],
             "vpn_options": [{"value": value, "label": label} for value, label in VPN_DNS_OPTIONS],
             "warnings": warnings,
         }
 
-    def apply_dns_servers(self, *, antizapret: int, vpn: int) -> dict[str, Any]:
+    def apply_dns_servers(
+        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None
+    ) -> dict[str, Any]:
         """Пропатчить kresd.conf, перезапустить резолверы и записать выбор в setup."""
         from app.services.antizapret_settings import read_setup_env_value, setup_file_lock
         from app.services.atomic_file import atomic_write_text
         from app.services.kresd_dns_choice import (
             KresdDnsChoiceError,
+            ResolverChoice,
+            custom_dns_state,
             read_dns_choice,
+            with_custom_dns,
             with_dns_choice,
             with_setup_dns_keys,
         )
@@ -976,7 +988,12 @@ class AntiZapretService:
             )
         previous = conf_path.read_text(encoding="utf-8", errors="replace")
         try:
+            choice = ResolverChoice(antizapret=antizapret, vpn=vpn, custom=custom)
+            # setup.sh only understands numeric presets. VPN_DNS=1 keeps DNS directed to kresd@2.
+            antizapret = 2 if choice.antizapret == "custom" else choice.antizapret
+            vpn = 1 if choice.vpn == "custom" else choice.vpn
             updated = with_dns_choice(previous, antizapret=antizapret, vpn=vpn)
+            updated = with_custom_dns(updated, choice.custom, vpn)
         except KresdDnsChoiceError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
@@ -985,7 +1002,10 @@ class AntiZapretService:
         warnings: list[str] = []
         if updated != previous:
             units = ["kresd@1"]
-            if before is None or after is None or after[1] != before[1]:
+            old_custom, new_custom = custom_dns_state(previous), custom_dns_state(updated)
+            if (before is None or after is None or after[1] != before[1]
+                    or old_custom["custom"].get("vpn") != new_custom["custom"].get("vpn")
+                    or old_custom["inherited"] or new_custom["inherited"]):
                 units.append("kresd@2")
             conf_path.write_text(updated, encoding="utf-8")
             error: str | None = None

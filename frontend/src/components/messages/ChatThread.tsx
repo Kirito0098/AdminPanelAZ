@@ -1,18 +1,9 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Reply, SendHorizontal, Zap } from 'lucide-react'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
+import { FileText, Paperclip, Reply, SendHorizontal, X } from 'lucide-react'
+import CaseTools, { type Support } from './CaseTools'
+import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { ApiError } from '@/api/client'
-import {
-  getMessageAttachment,
-  getUserMessages,
-  markMessagesRead,
-  sendUserMessage,
-} from '@/api/messages'
+import { getMessageAttachment, getUserMessages, markMessagesRead, sendUserMessage } from '@/api/messages'
 import AppDialog from '@/components/shared/AppDialog'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -21,14 +12,11 @@ import { cn } from '@/lib/utils'
 import type { UserMessageItem } from '@/types'
 import './Messages.css'
 
-const REPLIES = [
-  ['Приветствие', 'Здравствуйте! Чем могу помочь?'],
-  ['Подключение', 'Скачайте конфигурацию для вашего устройства. Импортируйте файл в приложение VPN и включите подключение.'],
-  ['Диагностика', 'Уточните модель устройства и пришлите снимок ошибки. Скройте ключи, QR-коды и личные данные.'],
-] as const
-
 async function markLoadedRead(userId: number, items: UserMessageItem[]) {
-  const { marked } = await markMessagesRead(userId, items.map((item) => item.id))
+  const { marked } = await markMessagesRead(
+    userId,
+    items.map((item) => item.id),
+  )
   if (marked > 0) window.dispatchEvent(new Event('messages-read'))
 }
 
@@ -36,6 +24,33 @@ const MESSAGE_MAX_LEN = 4096
 const ADMIN_REPLY_PREFIX = 'Сообщение от администратора:'
 const REPLY_MAX_LEN = MESSAGE_MAX_LEN - ADMIN_REPLY_PREFIX.length - 1
 
+function Attachment({ userId, message }: { userId: number; message: UserMessageItem }) {
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  if (!message.attachment_mime || /^image\/(jpeg|png|gif|webp)$/i.test(message.attachment_mime)) {
+    return <MessageAttachment userId={userId} messageId={message.id} />
+  }
+
+  const name = message.attachment_name || 'Вложение'
+  async function download() {
+    setBusy(true)
+    setFailed(false)
+    try {
+      triggerFileDownload(await getMessageAttachment(userId, message.id), name)
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <button type="button" className="case-file" disabled={busy} onClick={() => void download()}>
+      <FileText size={16} className="shrink-0" />
+      {failed ? 'Не удалось скачать. Повторить · ' : busy ? 'Загрузка · ' : ''}
+      {name}
+    </button>
+  )
+}
 
 function MessageAttachment({ userId, messageId }: { userId: number; messageId: number }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -47,7 +62,9 @@ function MessageAttachment({ userId, messageId }: { userId: number; messageId: n
   const mounted = useRef(false)
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+    }
   }, [])
 
   const load = useCallback(
@@ -105,11 +122,7 @@ function MessageAttachment({ userId, messageId }: { userId: number; messageId: n
           disabled={loading}
           className="text-[10px] text-primary underline underline-offset-2 disabled:opacity-60"
         >
-          {failed
-            ? 'Не удалось загрузить фото — повторить'
-            : loading
-              ? 'Загрузка фото…'
-              : 'Показать фото'}
+          {failed ? 'Не удалось загрузить фото — повторить' : loading ? 'Загрузка фото…' : 'Показать фото'}
         </button>
       </div>
     )
@@ -120,7 +133,7 @@ function MessageAttachment({ userId, messageId }: { userId: number; messageId: n
       <button
         type="button"
         onClick={() => setPreviewOpen(true)}
-        className="mt-2 block cursor-zoom-in"
+        className="case-image mt-2 block cursor-zoom-in"
         aria-label="Открыть фото"
       >
         <img
@@ -154,12 +167,13 @@ const drafts = new Map<number, string>()
 
 interface ChatThreadProps {
   userId: number
+  support?: Support
   onSent?: () => void
   onRead?: () => void
 }
 
 /** Лента диалога с абонентом: история и поле ответа (Enter — отправить). */
-export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) {
+export default function ChatThread({ userId, support, onSent, onRead }: ChatThreadProps) {
   const [messages, setMessages] = useState<UserMessageItem[]>([])
   const [draft, setDraftState] = useState(() => drafts.get(userId) ?? '')
   const setDraft = useCallback(
@@ -170,6 +184,8 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     },
     [userId],
   )
+  const [quote, setQuote] = useState<UserMessageItem>()
+  const [file, setFile] = useState<File>()
   const [hasOlder, setHasOlder] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -180,7 +196,6 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
   const replyRef = useRef<HTMLTextAreaElement>(null)
   const prepend = useRef<{ first: number; height: number } | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
-  const [insertError, setInsertError] = useState<string | null>(null)
   const loadTokenRef = useRef(0)
   const conversationRef = useRef(0)
   const loadingRef = useRef(true)
@@ -211,12 +226,13 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     const token = ++loadTokenRef.current
     // Смена диалога не должна показывать сообщения предыдущего абонента.
     setMessages([])
+    setQuote(undefined)
+    setFile(undefined)
     setBusy(false)
     setLoadingOlder(false)
     setHasOlder(false)
     setWarning(null)
     setSendError(null)
-    setInsertError(null)
     prepend.current = null
     setDraftState(drafts.get(userId) ?? '')
     setError(null)
@@ -263,8 +279,7 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
       if (token !== loadTokenRef.current) return
       setError(null)
       const prev = messagesRef.current
-      const same =
-        prev.length >= next.length && prev[prev.length - 1]?.id === next[next.length - 1]?.id
+      const same = prev.length >= next.length && prev[prev.length - 1]?.id === next[next.length - 1]?.id
       if (same) return
       applyLoaded(next)
       await markLoadedRead(userId, next)
@@ -330,27 +345,28 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
     }
   }, [firstMessageId])
 
-  const insertText = (text: string, before = false) => {
-    const next = before ? text + draft : [draft, text].filter(Boolean).join('\n')
+  const insertText = (text: string) => {
+    const next = [draft, text].filter(Boolean).join('\n')
     if (next.length > REPLY_MAX_LEN) {
-      setInsertError('Сократите черновик, чтобы вставить текст.')
-      return
+      return false
     }
-    setInsertError(null)
     setDraft(next)
-    replyRef.current?.focus()
+    requestAnimationFrame(() => replyRef.current?.focus())
+    return true
   }
 
   const submit = async () => {
     const text = draft.trim()
-    if (!text || busy) return
+    if ((!text && !file) || busy) return
     const conversation = conversationRef.current
     setBusy(true)
     setSendError(null)
-    setInsertError(null)
     setWarning(null)
     try {
-      const result = await sendUserMessage(userId, text)
+      const result =
+        file || quote
+          ? await sendUserMessage(userId, text, { file, reply_to_id: quote?.id })
+          : await sendUserMessage(userId, text)
       if (conversation !== conversationRef.current) {
         if (drafts.get(userId) === draft) drafts.delete(userId)
         return
@@ -359,6 +375,8 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
         prev.some((message) => message.id === result.message.id) ? prev : [...prev, result.message],
       )
       setDraft('')
+      setFile(undefined)
+      setQuote(undefined)
       if (!result.delivered) setWarning(result.warning ?? 'Сообщение не доставлено')
       onSentRef.current?.()
     } catch (err) {
@@ -407,25 +425,24 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
               )}
               <div className={cn('flex', message.direction === 'out' ? 'justify-end' : 'justify-start')}>
                 <div className={cn('mail-bubble', message.direction === 'out' && 'sent')}>
-                  {message.text && (
-                    <button
-                      type="button"
-                      className="mail-quote"
-                      disabled={busy}
-                      title="Вставить цитату в ответ"
-                      aria-label="Цитировать сообщение"
-                      onClick={() => {
-                        const text = message.text.length > 240 ? message.text.slice(0, 240) + '…' : message.text
-                        insertText('«' + text + '»\n', true)
-                      }}
-                    >
-                      <Reply size={15} />
-                    </button>
+                  <button
+                    type="button"
+                    className="case-reply"
+                    disabled={busy}
+                    title="Ответить"
+                    aria-label="Ответить на сообщение"
+                    onClick={() => {
+                      setQuote(message)
+                      replyRef.current?.focus()
+                    }}
+                  >
+                    <Reply size={15} />
+                  </button>
+                  {message.reply_text && <blockquote>{message.reply_text}</blockquote>}
+                  {message.text && !(message.attachment_url && message.text === message.attachment_name) && (
+                    <p className="whitespace-pre-wrap break-words">{message.text}</p>
                   )}
-                  <p className="whitespace-pre-wrap break-words">{message.text}</p>
-                  {message.attachment_url && (
-                    <MessageAttachment userId={userId} messageId={message.id} />
-                  )}
+                  {message.attachment_url && <Attachment userId={userId} message={message} />}
                   <p className="mt-1 text-[10px] tabular-nums opacity-70">
                     {message.direction === 'out' && <span>Админ · </span>}
                     {formatTime(message.created_at, { hour: '2-digit', minute: '2-digit' })}
@@ -436,47 +453,59 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
           )
         })}
       </div>
-      {warning && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{warning}</p>}
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      {sendError && <p role="alert" className="text-destructive-text">{sendError}</p>}
-      {insertError && <p role="status" className="text-muted-foreground">{insertError}</p>}
+      {warning && (
+        <p role="status" className="text-xs text-amber-700 dark:text-amber-400">
+          {warning}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      {sendError && (
+        <p role="alert" className="text-destructive-text">
+          {sendError}
+        </p>
+      )}
       <div className="mail-compose flex flex-col gap-1">
-        <div className="mail-tip">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button type="button" className="mail-template" disabled={busy}>
-                <Zap size={15} /> Шаблоны
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="start"
-              className="w-[min(320px,85vw)]"
-              onCloseAutoFocus={(event) => {
-                event.preventDefault()
-                replyRef.current?.focus()
-              }}
+        {quote && (
+          <div className="case-pending">
+            <Reply size={15} />
+            <span>{quote.text || quote.attachment_name || 'Вложение'}</span>
+            <button
+              type="button"
+              aria-label="Отменить ответ"
+              disabled={busy}
+              onClick={() => setQuote(undefined)}
             >
-              {REPLIES.map(([label, text]) => (
-                <DropdownMenuItem
-                  key={label}
-                  className="flex-col items-start gap-1 px-3 py-2"
-                  onSelect={() => insertText(text)}
-                >
-                  <strong className="font-medium">{label}</strong>
-                  <span className="text-xs text-muted-foreground">{text}</span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <span>Shift + Enter · новая строка</span>
-        </div>
+              <X size={15} />
+            </button>
+          </div>
+        )}
+        {file && (
+          <div className="case-pending">
+            <Paperclip size={15} />
+            <span>{file.name}</span>
+            <button type="button" aria-label="Убрать файл" disabled={busy} onClick={() => setFile(undefined)}>
+              <X size={15} />
+            </button>
+          </div>
+        )}
+        <CaseTools
+          key={userId}
+          userId={userId}
+          support={support}
+          busy={busy}
+          attach={setFile}
+          insert={insertText}
+        />
         <div className="flex items-end gap-2">
           <Textarea
             ref={replyRef}
             disabled={busy}
             value={draft}
             onChange={(event) => {
-              setInsertError(null)
               setSendError(null)
               setDraft(event.target.value)
             }}
@@ -496,11 +525,14 @@ export default function ChatThread({ userId, onSent, onRead }: ChatThreadProps) 
             type="button"
             className="shrink-0"
             onClick={() => void submit()}
-            disabled={busy || !draft.trim()}
+            disabled={busy || (!draft.trim() && !file)}
           >
             <SendHorizontal size={17} aria-hidden />
             <span>{busy ? 'Отправка…' : sendError ? 'Повторить' : 'Отправить'}</span>
           </Button>
+        </div>
+        <div className="mail-tip">
+          <span>Shift + Enter · новая строка</span>
         </div>
         {draft.length > 3800 && (
           <p className="text-right text-[10px] tabular-nums text-muted-foreground">

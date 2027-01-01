@@ -1,6 +1,8 @@
 import { FormEvent, useEffect, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { Save, Shield, User, UserPlus, Users } from 'lucide-react'
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
+import UserHistorySection from '@/components/users/UserHistorySection'
 import PanelAccountList from './PanelAccountList'
 import { ApiError, updateUser } from '@/api/client'
 import AppDialog from '@/components/shared/AppDialog'
@@ -296,106 +298,118 @@ export default function UsersTab({
             </div>
           )}
 
-          <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
-            <Label>Роль</Label>
-            <div className="flex flex-wrap gap-2">
-              {ROLE_OPTIONS.map(({ id, icon: Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setDraftRole(id)}
-                  aria-pressed={draftRole === id}
+          <Tabs defaultValue="main" key={activeEditor?.id}>
+            <TabsList className="h-auto flex flex-wrap">
+              <TabsTrigger value="main">Основное</TabsTrigger>
+              <TabsTrigger value="security">Безопасность</TabsTrigger>
+              <TabsTrigger value="history">История</TabsTrigger>
+            </TabsList>
+            <TabsContent value="main" className="space-y-4">
+              <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
+                <Label>Роль</Label>
+                <div className="flex flex-wrap gap-2">
+                  {ROLE_OPTIONS.map(({ id, icon: Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setDraftRole(id)}
+                      aria-pressed={draftRole === id}
+                      disabled={savingUser}
+                      className={cn(
+                        'inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-all',
+                        draftRole === id
+                          ? 'border-primary/40 bg-primary/10 text-primary ring-1 ring-primary/20'
+                          : 'hover:border-muted-foreground/30 hover:bg-muted/50',
+                      )}
+                    >
+                      <Icon size={14} />
+                      {ROLE_LABELS[id]}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">{ROLE_HINTS[draftRole]}</p>
+                {activeEditor && draftRole !== activeEditor.role && (
+                  <p className="text-xs text-primary">
+                    {draftRole === 'admin'
+                      ? 'Будет предоставлен полный доступ к управлению панелью.'
+                      : activeEditor.id === currentUserId
+                        ? 'Вы лишитесь доступа к настройкам администратора.'
+                        : 'Права администратора будут сняты.'}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-3">
+                <Label htmlFor="editTelegramId">Telegram ID</Label>
+                <Input
+                  id="editTelegramId"
                   disabled={savingUser}
-                  className={cn(
-                    'inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-all',
-                    draftRole === id
-                      ? 'border-primary/40 bg-primary/10 text-primary ring-1 ring-primary/20'
-                      : 'hover:border-muted-foreground/30 hover:bg-muted/50',
-                  )}
-                >
-                  <Icon size={14} />
-                  {ROLE_LABELS[id]}
-                </button>
-              ))}
-            </div>
-            <p className="text-xs leading-relaxed text-muted-foreground">{ROLE_HINTS[draftRole]}</p>
-            {activeEditor && draftRole !== activeEditor.role && (
-              <p className="text-xs text-primary">
-                {draftRole === 'admin'
-                  ? 'Будет предоставлен полный доступ к управлению панелью.'
-                  : activeEditor.id === currentUserId
-                    ? 'Вы лишитесь доступа к настройкам администратора.'
-                    : 'Права администратора будут сняты.'}
-              </p>
-            )}
-          </div>
+                  value={draftTelegramId}
+                  onChange={(e) => setDraftTelegramId(e.target.value)}
+                  placeholder="123456789"
+                  className="font-mono"
+                />
+                <p className="text-xs text-muted-foreground">
+                  Пусто — снять привязку. Один ID нельзя назначить двум пользователям.
+                </p>
+              </div>
 
-          <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-3">
-            <Label htmlFor="editTelegramId">Telegram ID</Label>
-            <Input
-              id="editTelegramId"
-              disabled={savingUser}
-              value={draftTelegramId}
-              onChange={(e) => setDraftTelegramId(e.target.value)}
-              placeholder="123456789"
-              className="font-mono"
-            />
-            <p className="text-xs text-muted-foreground">
-              Пусто — снять привязку. Один ID нельзя назначить двум пользователям.
-            </p>
-          </div>
-
-          <ToggleRow
-            id="editActive"
-            label="Активность"
-            description={
-              activeEditor?.id === currentUserId
-                ? 'Свою учётную запись отключить нельзя — попросите другого администратора.'
-                : 'Выкл. — учётная запись отключена, активные сессии завершаются.'
-            }
-            checked={draftActive}
-            disabled={savingUser || activeEditor?.id === currentUserId}
-            onCheckedChange={setDraftActive}
-          />
-
-          <ToggleRow
-            id="editPanelLogin"
-            label="Вход в панель"
-            description="Выкл. — войти в панель под этим логином нельзя."
-            checked={draftPanelLogin}
-            disabled={savingUser || activeEditor?.id === currentUserId}
-            onCheckedChange={(next) => {
-              setDraftPanelLogin(next)
-              if (!next) setDraftPassword('')
-            }}
-          />
-
-          {activeEditor?.id === currentUserId ? (
-            <p className="rounded-lg border border-dashed border-border/70 bg-muted/10 p-3 text-xs text-muted-foreground">
-              Свой пароль меняется в «Моём профиле» — с вводом текущего пароля.
-            </p>
-          ) : draftPanelLogin ? (
-            <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-3">
-              <Label htmlFor="editPassword">Сброс пароля</Label>
-              <Input
-                id="editPassword"
-                disabled={savingUser}
-                type="password"
-                value={draftPassword}
-                onChange={(e) => setDraftPassword(e.target.value)}
-                placeholder="Новый пароль"
-                autoComplete="new-password"
-                className="h-9"
+              <ToggleRow
+                id="editActive"
+                label="Активность"
+                description={
+                  activeEditor?.id === currentUserId
+                    ? 'Свою учётную запись отключить нельзя — попросите другого администратора.'
+                    : 'Выкл. — учётная запись отключена, активные сессии завершаются.'
+                }
+                checked={draftActive}
+                disabled={savingUser || activeEditor?.id === currentUserId}
+                onCheckedChange={setDraftActive}
               />
-              <p className="text-xs text-muted-foreground">
-                Оставьте пустым, чтобы не менять пароль. {PASSWORD_POLICY_HINT}
-              </p>
-            </div>
-          ) : (
-            <p className="rounded-lg border border-dashed border-border/70 bg-muted/10 p-3 text-xs text-muted-foreground">
-              Вход в панель выключен — пароль не нужен. Включите вход, чтобы задать новый.
-            </p>
-          )}
+
+              <ToggleRow
+                id="editPanelLogin"
+                label="Вход в панель"
+                description="Выкл. — войти в панель под этим логином нельзя."
+                checked={draftPanelLogin}
+                disabled={savingUser || activeEditor?.id === currentUserId}
+                onCheckedChange={(next) => {
+                  setDraftPanelLogin(next)
+                  if (!next) setDraftPassword('')
+                }}
+              />
+            </TabsContent>
+            <TabsContent value="security" className="space-y-4">
+              <p>Двухфакторная аутентификация · {activeEditor?.totp_enabled ? 'Включена' : 'Выключена'}</p>
+              {activeEditor?.id === currentUserId ? (
+                <p className="rounded-lg border border-dashed border-border/70 bg-muted/10 p-3 text-xs text-muted-foreground">
+                  Свой пароль меняется в «Моём профиле» — с вводом текущего пароля.
+                </p>
+              ) : draftPanelLogin ? (
+                <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-3">
+                  <Label htmlFor="editPassword">Сброс пароля</Label>
+                  <Input
+                    id="editPassword"
+                    disabled={savingUser}
+                    type="password"
+                    value={draftPassword}
+                    onChange={(e) => setDraftPassword(e.target.value)}
+                    placeholder="Новый пароль"
+                    autoComplete="new-password"
+                    className="h-9"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Оставьте пустым, чтобы не менять пароль. {PASSWORD_POLICY_HINT}
+                  </p>
+                </div>
+              ) : (
+                <p className="rounded-lg border border-dashed border-border/70 bg-muted/10 p-3 text-xs text-muted-foreground">
+                  Вход в панель выключен — пароль не нужен. Включите вход, чтобы задать новый.
+                </p>
+              )}
+            </TabsContent>
+            <TabsContent value="history">{activeEditor && <UserHistorySection userId={activeEditor.id} />}</TabsContent>
+          </Tabs>
         </div>
       </AppDialog>
     </div>

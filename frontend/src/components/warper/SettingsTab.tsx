@@ -1,3 +1,4 @@
+import { parseWarpSubnet, warpSubnetOverlap } from './utils'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Cloud,
@@ -108,7 +109,6 @@ function readOutbound(mode: Record<string, unknown>): Record<string, unknown> | 
 
 const MTU_MIN = 1280
 const MTU_MAX = 1500
-const CIDR_RE = /^(\d{1,3})(\.\d{1,3}){3}\/\d{1,2}$/
 
 function linkError(value: string, schemes: string[]): string | null {
   if (!value.trim()) return null
@@ -207,8 +207,9 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
     mtu.trim() && (!Number.isInteger(mtuNumber) || mtuNumber < MTU_MIN || mtuNumber > MTU_MAX)
       ? `MTU должен быть целым числом от ${MTU_MIN} до ${MTU_MAX}`
       : null
+  const overlap = warpSubnetOverlap(subnet, savedSubnet, subnets)
   const subnetError =
-    subnet.trim() && !CIDR_RE.test(subnet.trim()) ? `Укажите подсеть в формате ${DEFAULT_FAKE_SUBNET}` : null
+    subnet.trim() && !parseWarpSubnet(subnet) ? `Укажите подсеть в формате ${DEFAULT_FAKE_SUBNET}` : null
   const slaveLinkError = linkError(slaveLink, ['ss'])
   const slavePortError = slavePort.trim() && !isValidPort(slavePort) ? 'Порт 1–65535' : null
   const vlessError = linkError(vlessLink, ['vless'])
@@ -508,7 +509,7 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
 
   function saveSubnet() {
     const value = subnet.trim()
-    if (!value || subnetError || !subnetDirty) return
+    if (!value || overlap || subnetError || !subnetDirty) return
     confirm({
       title: `Сменить fake-подсеть на ${value}?`,
       description:
@@ -1008,11 +1009,19 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
                   aria-invalid={Boolean(subnetError)}
                   onChange={(e) => setSubnet(e.target.value)}
                 />
-                <Button disabled={controlsDisabled || !subnetDirty || Boolean(subnetError)} onClick={saveSubnet}>
+                <Button
+                  disabled={controlsDisabled || !subnetDirty || Boolean(subnetError || overlap)}
+                  onClick={saveSubnet}
+                >
                   Сохранить
                 </Button>
               </div>
               <FieldError message={subnetError} />
+              {subnetDirty && overlap && (
+                <p role="alert" className="text-sm text-destructive">
+                  Пересечение с {overlap} на узле. Выберите другую подсеть.
+                </p>
+              )}
               <p className="text-xs text-muted-foreground">
                 По умолчанию {DEFAULT_FAKE_SUBNET}. Не используйте 198.18.0.0/15 (занят AntiZapret) и 172.16.0.0/12 (пул
                 Docker). После смены подсети клиентам нужно переподключиться.

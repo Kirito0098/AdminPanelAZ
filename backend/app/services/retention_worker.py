@@ -38,7 +38,10 @@ def _purge_once() -> None:
     try:
         counts = run_retention_purge(db)
         if counts.get("total", 0) > 0:
+            from app.services.action_log import log_action
+
             logger.info("Retention purge removed rows: %s", counts)
+            log_action(db, action="storage_auto", details=f"Удалено записей · {counts['total']}")
         rollup_old_samples(db)
     finally:
         db.close()

@@ -1,4 +1,5 @@
 import './RelayOperations.css'
+import { useRef, useState } from 'react'
 import { Activity, Server } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import RunbookTab from '@/components/settings/RunbookTab'
@@ -13,15 +14,17 @@ export default function DiagnosticsTabs() {
   const { isEnabled } = useFeatureModules()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  if (!isEnabled('system_updates'))
-    return (
-      <div className="ro-ops">
-        <RunbookTab />
-      </div>
-    )
+  const verification = useRef<() => Promise<void>>(null)
+  const [busy, setBusy] = useState(false)
+  const [applying, setApplying] = useState(false)
+  const [visited, setVisited] = useState(false)
+  const runbook = <RunbookTab verification={verification} setBusy={setBusy} />
+  if (!isEnabled('system_updates')) return <div className="ro-ops">{runbook}</div>
 
   const tab = searchParams.get('tab') === 'server' ? 'server' : 'run'
-  const setTab = (value: string) =>
+  const setTab = (value: string) => {
+    if (busy || applying) return
+    setVisited(true)
     setSearchParams(
       (prev) => {
         const params = new URLSearchParams(prev)
@@ -31,24 +34,34 @@ export default function DiagnosticsTabs() {
       },
       { replace: true },
     )
-
+  }
   return (
     <Tabs value={tab} onValueChange={setTab} className="ro-ops space-y-4">
       <TabsList className="ro-picks">
-        <TabsTrigger value="run" className={TRIGGER_CLASS}>
+        <TabsTrigger disabled={busy || applying} value="run" className={TRIGGER_CLASS}>
           <Activity size={16} aria-hidden />
-          Проверки
+          Проверка работы
         </TabsTrigger>
-        <TabsTrigger value="server" className={TRIGGER_CLASS}>
+        <TabsTrigger disabled={busy || applying} value="server" className={TRIGGER_CLASS}>
           <Server size={16} aria-hidden />
           Настройки сервера
         </TabsTrigger>
       </TabsList>
-      <TabsContent value="run" className="mt-0 focus-visible:outline-none">
-        <RunbookTab />
+      <TabsContent forceMount hidden={tab !== 'run'} value="run" className="mt-0 focus-visible:outline-none">
+        {runbook}
       </TabsContent>
-      <TabsContent value="server" className="mt-0 focus-visible:outline-none">
-        <ServerConfigTab />
+      <TabsContent forceMount hidden={tab !== 'server'} value="server" className="mt-0 focus-visible:outline-none">
+        {(visited || tab === 'server') && (
+          <ServerConfigTab
+            applying={applying}
+            setApplying={setApplying}
+            busy={busy}
+            verify={() => {
+              setTab('run')
+              void verification.current?.()
+            }}
+          />
+        )}
       </TabsContent>
     </Tabs>
   )

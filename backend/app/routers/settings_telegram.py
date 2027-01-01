@@ -42,7 +42,7 @@ from app.services.telegram_transport import (
     mark_relay_node_failed,
     relay_node_ineligible_reason,
 )
-from app.services import telegram_settings_service
+from app.services import telegram_preview, telegram_settings_service
 from app.services.admin_action_context import actor_from_request, audit_admin_action
 
 router = APIRouter(tags=["maintenance"])
@@ -467,3 +467,26 @@ def update_telegram_relay(
         response.webhook_error = webhook_warning
     response.relay_check = checks
     return response
+
+@router.get("/settings/admin-notify/history")
+def telegram_delivery_log(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return telegram_preview.history(db)
+
+
+@router.post("/settings/admin-notify/preview")
+def telegram_notify_preview(
+    payload: AdminNotifyEventTestRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)
+):
+    return telegram_preview.preview(db, admin, payload.event)
+
+
+@router.post("/settings/admin-notify/test-self")
+def telegram_notify_test_self(
+    payload: AdminNotifyEventTestRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)
+):
+    return telegram_preview.preview(db, admin, payload.event, send=True)
+
+
+@router.post("/settings/telegram/diagnostics")
+def telegram_diagnostics(request: Request, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return telegram_preview.diagnostics(db, _telegram_settings_response(db, request), _check_relay_node)

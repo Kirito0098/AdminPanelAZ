@@ -7,11 +7,13 @@ from datetime import datetime, timezone
 from html import escape
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import func
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
-from app.models import User, UserMessage, UserMessageCard
+from app.models import MessageThreadNote, MessageThreadState, User, UserMessage, UserMessageCard
 from app.services.app_setting_store import _get_setting
 from app.services.telegram import send_tg_message_result
 
@@ -64,6 +66,9 @@ def record_inbound(
         telegram_message_id=telegram_message_id,
         attachment_file_id=attachment_file_id,
     )
+    db.query(MessageThreadState).filter(
+        MessageThreadState.user_id == user.id, MessageThreadState.status.in_([2, 3])
+    ).update({MessageThreadState.status: 0}, synchronize_session="fetch")
     db.add(message)
     try:
         db.commit()
@@ -99,11 +104,42 @@ def deliver_to_user(db: Session, *, user: User, text: str) -> tuple[bool, str | 
     return False, f"Telegram вернул ошибку {code}"
 
 
+def reply_excerpt(db: Session, user_id: int, reply_to_id: int | None) -> str | None:
+    if reply_to_id is None:
+        return None
+    target = db.get(UserMessage, reply_to_id)
+    if not target or target.user_id != user_id:
+        raise HTTPException(404, "Сообщение не найдено")
+    return target.text[:300] or "Вложение"
+
+
+def set_thread_status(db: Session, user_id: int, status: int) -> None:
+    if db.get(User, user_id) is None:
+        raise HTTPException(404, "Абонент не найден")
+    stmt = insert(MessageThreadState).values(user_id=user_id, status=status)
+    db.execute(stmt.on_conflict_do_update(index_elements=["user_id"], set_={"status": status}))
+    db.commit()
+
+
+def add_note(db: Session, user_id: int, author: str, text: str) -> MessageThreadNote:
+    if db.get(User, user_id) is None:
+        raise HTTPException(404, "Абонент не найден")
+    note = MessageThreadNote(user_id=user_id, author=author, text=text.strip(), created_at=_now())
+    db.add(note)
+    db.commit()
+    db.refresh(note)
+    return note
+
+
+def list_notes(db: Session, user_id: int) -> list[MessageThreadNote]:
+    return db.query(MessageThreadNote).filter_by(user_id=user_id).order_by(MessageThreadNote.id.desc()).all()
+
+
 def send_admin_reply(
-    db: Session, *, user: User, admin: User, text: str
+    db: Session, *, user: User, admin: User, text: str, reply_text: str | None = None
 ) -> tuple[UserMessage, bool, str | None]:
     message = UserMessage(
-        user_id=user.id, direction=DIRECTION_OUT, admin_id=admin.id, text=text
+        user_id=user.id, direction=DIRECTION_OUT, admin_id=admin.id, text=text, reply_text=reply_text
     )
     db.add(message)
     # An answer means the thread was read; otherwise the next messages arrive without a Telegram alert.
@@ -119,7 +155,7 @@ def list_messages(
     query = db.query(UserMessage).filter(UserMessage.user_id == user_id)
     if before_id is not None:
         query = query.filter(UserMessage.id < before_id)
-    rows = query.order_by(UserMessage.id.desc()).limit(limit).all()
+    rows = query.options(selectinload(UserMessage.attachment)).order_by(UserMessage.id.desc()).limit(limit).all()
     return list(reversed(rows))
 
 
@@ -129,6 +165,7 @@ def list_threads(
     query: str | None = None,
     unread_only: bool = False,
     awaiting_reply: bool = False,
+    status: int | None = None,
     limit: int = 50,
     offset: int = 0,
     before_last_message_id: int | None = None,
@@ -154,12 +191,15 @@ def list_threads(
         .subquery()
     )
     rows = (
-        db.query(User, UserMessage, unread.c.unread_count)
+        db.query(User, UserMessage, unread.c.unread_count, func.coalesce(MessageThreadState.status, 0))
+        .outerjoin(MessageThreadState, MessageThreadState.user_id == User.id)
         .join(last_ids, last_ids.c.user_id == User.id)
         .join(UserMessage, UserMessage.id == last_ids.c.last_id)
         .outerjoin(unread, unread.c.user_id == User.id)
         .order_by(UserMessage.id.desc())
     )
+    if status is not None:
+        rows = rows.filter(func.coalesce(MessageThreadState.status, 0) == status)
     if query:
         rows = rows.filter(User.username.ilike(f"%{query}%"))
     if awaiting_reply:
@@ -173,12 +213,13 @@ def list_threads(
             "user_id": user.id,
             "username": user.username,
             "last_text": message.text,
+            "status": thread_status,
             "last_at": message.created_at,
             "last_direction": message.direction,
             "last_message_id": message.id,
             "unread_count": int(unread_count or 0),
         }
-        for user, message, unread_count in rows.offset(offset).limit(limit).all()
+        for user, message, unread_count, thread_status in rows.offset(offset).limit(limit).all()
     ]
 
 

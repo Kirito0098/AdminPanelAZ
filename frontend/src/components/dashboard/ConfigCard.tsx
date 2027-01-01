@@ -1,3 +1,6 @@
+import './ConfigCard.css'
+import ClientDiagnosis from './ClientDiagnosis'
+import { DeviceIcon, deviceName } from './ClientDevice'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -63,6 +66,7 @@ type ActionKey = 'download' | 'block' | 'unblock' | 'delete' | 'portal-copy'
 type ProfileFile = VpnConfig['profile_files'][number]
 
 interface ConfigCardProps {
+  activeNodeId?: number | null
   config: VpnConfig
   /** Протокол, по которому считаются статус, трафик и подключение. */
   tab: ProtocolTab
@@ -81,7 +85,7 @@ interface ConfigCardProps {
   /** Подпись периода трафика, когда у клиента нет своего лимита. */
   trafficPeriodLabel?: string
   onSelectChange?: (checked: boolean) => void
-  onOpenDetails: () => void
+  onOpenDetails: (page?: 'profile') => void
   onCopyName: () => void
   onCopyPortalLink?: () => void
   onDownload: (path: string, filename: string) => void
@@ -215,6 +219,7 @@ function FooterIcon({ children, loading }: { children: ReactNode; loading?: bool
 const FOOTER_ICON_CLASS = 'h-9 w-9 text-muted-foreground hover:text-foreground max-md:h-11 max-md:w-11'
 
 export default function ConfigCard({
+  activeNodeId,
   config,
   tab,
   fileTabs,
@@ -310,6 +315,8 @@ export default function ConfigCard({
   return (
     <article
       aria-label={config.client_name}
+      data-client-layout={row ? 'list' : 'grid'}
+      data-traffic={fields.metaTraffic ? 'on' : 'off'}
       className={cn(
         'group/card flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card transition-[border-color,box-shadow] duration-200',
         'hover:border-foreground/25 hover:shadow-lg hover:shadow-black/10',
@@ -318,25 +325,29 @@ export default function ConfigCard({
       )}
     >
       <div className={cn('flex min-w-0 flex-1 flex-col gap-3.5 p-4', row && 'xl:grid xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1.4fr)_minmax(0,1fr)] xl:items-center xl:gap-6 xl:py-3')}>
-        <div className="min-w-0">
+        <div className="client-card-heading min-w-0">
           <div className="flex items-start gap-3">
-            <span
-              className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border', tile.className)}
-              aria-hidden
+            <button
+              type="button"
+              className={cn('rd-tile', tile.className)}
+              title={(deviceName(config) || protocolText) + ' · Профиль устройства'}
+              aria-label={'Устройство ' + config.client_name + ' · ' + (deviceName(config) || 'не указано')}
+              onClick={() => onOpenDetails('profile')}
             >
-              <TileIcon size={19} strokeWidth={1.75} />
-            </span>
+              <DeviceIcon config={config} fallback={TileIcon} />
+            </button>
             <div className="min-w-0 flex-1">
               <button
                 type="button"
-                onClick={onOpenDetails}
+                onClick={() => onOpenDetails()}
                 title={`Открыть «${config.client_name}»`}
                 className="block max-w-full truncate rounded-sm text-left text-[15px] font-semibold leading-5 transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {config.client_name}
               </button>
               <p className="truncate text-xs leading-5 text-muted-foreground">
-                {protocolText}
+                {config.os && <>{config.os} · </>}{protocolText}
+                {isAdmin && <ClientDiagnosis config={config} policy={policy} isOnline={isOnline} localIp={localIp} tab={tab} />}
                 {owner ? (
                   <>
                     {' · '}
@@ -377,8 +388,8 @@ export default function ConfigCard({
               )}
               {fields.tags &&
                 config.tags?.map((tag) => (
-                  <Badge key={tag.id} variant="outline" className="h-5 px-1.5 text-[10px] font-medium">
-                    {tag.name}
+                  <Badge key={tag.id} variant="outline" className="h-5 max-w-full px-1.5 text-[10px] font-medium">
+                    <span className="truncate" title={tag.name}>{tag.name}</span>
                   </Badge>
                 ))}
               {config.expires_at && (
@@ -479,7 +490,7 @@ export default function ConfigCard({
           row && 'xl:border-l xl:border-t-0 xl:bg-transparent xl:py-3',
         )}
       >
-        {fields.downloadButtons &&
+        {isEnabled('qr_downloads') && fields.downloadButtons &&
           (downloadCount > 1 ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -540,7 +551,7 @@ export default function ConfigCard({
           {fields.trafficLink && showTrafficLink && (
             <Button asChild variant="ghost" size="icon" className={FOOTER_ICON_CLASS} title="Статистика трафика">
               <Link
-                to={`/monitoring?tab=traffic&client=${encodeURIComponent(config.client_name)}`}
+                to={`/monitoring?tab=traffic&client=${encodeURIComponent(config.client_name)}&protocol=${config.vpn_type}${activeNodeId == null ? '' : `&node=${activeNodeId}`}`}
                 aria-label={`Статистика трафика ${config.client_name}`}
               >
                 <BarChart3 size={16} />
@@ -581,7 +592,7 @@ export default function ConfigCard({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56 [&>[role=menuitem]]:max-md:min-h-[44px]">
-              <DropdownMenuItem onClick={onOpenDetails}>
+              <DropdownMenuItem onClick={() => onOpenDetails()}>
                 <Settings2 /> Все действия
               </DropdownMenuItem>
               <DropdownMenuItem onClick={onCopyName}>

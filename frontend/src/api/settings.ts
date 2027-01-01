@@ -300,3 +300,17 @@ export async function updateUserGraceSettings(graceMonths: number) {
     body: JSON.stringify({ grace_months: graceMonths }),
   })
 }
+
+
+export interface StorageReport {
+  at: string
+  disk_total: number
+  disk_free: number
+  database: number | null
+  groups: {key: string; days: number; total: number; eligible: number; series: Record<string, number>}[]
+  history: {id: number; at: string; actor: string | null; action: string; details: string}[]
+}
+
+export const getStorageReport = () => apiFetch<StorageReport>('/settings/storage')
+export const cleanupStorage = (at: string, selection: Record<string, number>) =>
+  apiFetch<{removed: number}>('/settings/storage/cleanup', { method: 'POST', body: JSON.stringify({ at, selection }) })

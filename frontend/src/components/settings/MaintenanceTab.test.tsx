@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
   getNodes: vi.fn(async () => [] as Node[]),
   getPendingServerReboots: vi.fn(async () => ({ items: [] })),
   getRetentionSettings: vi.fn(),
+  getMaintenanceHistory: vi.fn(async () => []),
+  getStorageReport: vi.fn(async () => null),
   recreateProfiles: vi.fn(),
   restartService: vi.fn(),
   runDoall: vi.fn(),
@@ -95,7 +97,11 @@ describe('MaintenanceTab pending reboots', () => {
 
     await waitFor(() => expect(api.getPendingServerReboots).toHaveBeenCalledTimes(1))
     const calls = interval.mock.mock.calls
-    const pollCall = calls[calls.length - 1] as [() => void, number, { enabled?: boolean }]
+    const pollCall = [...calls].reverse().find(([callback, , opts]) => opts?.onBecomeVisible === callback) as [
+      () => void,
+      number,
+      { enabled?: boolean },
+    ]
     expect(pollCall[2]?.enabled).toBe(true)
 
     await act(async () => {
@@ -139,6 +145,7 @@ describe('MaintenanceTab retention', () => {
       </MemoryRouter>,
     )
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Хранение и очистка' }))
     const toggle = await screen.findByLabelText('Автоочистка по расписанию')
     fireEvent.click(toggle)
 
@@ -154,6 +161,7 @@ describe('MaintenanceTab retention', () => {
         <MaintenanceTab settings={null} />
       </MemoryRouter>,
     )
+    fireEvent.click(await screen.findByRole('button', { name: 'Хранение и очистка' }))
     const toggle = await screen.findByLabelText('Автоочистка по расписанию')
 
     fireEvent.change(await screen.findByLabelText('Трафик, дн.'), { target: { value: '7' } })
@@ -184,6 +192,7 @@ describe('MaintenanceTab retention', () => {
       </MemoryRouter>,
     )
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Хранение и очистка' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Экономия (трафик 14д)' }))
 
     const sessions = (await screen.findByLabelText('Сессии VPN, дн.')) as HTMLInputElement

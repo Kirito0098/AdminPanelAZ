@@ -19,6 +19,8 @@ from app.database import SessionLocal, get_db
 from app.models import User
 from app.schemas import Awg2ObfuscationApply, Awg2RoutesRefresh
 from app.services.action_log import log_action
+from app.services.awg2_traffic import hourly_traffic
+from app.services.feature_guards import get_feature_service
 from app.services.async_iter import iterate_in_thread
 from app.services.awg2 import Awg2ClientNotFoundError, Awg2NotInstalledError
 from app.services.config_apply_queue import enqueue_ha_awg2_sync
@@ -117,6 +119,13 @@ def awg2_status(db: Session = Depends(get_db), _: User = Depends(require_admin))
     except Awg2NotInstalledError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return {**data, **_node_meta(node)}
+
+
+@router.get("/traffic")
+def awg2_traffic(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    if not get_feature_service().is_enabled("traffic_sync"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Сбор трафика отключён")
+    return hourly_traffic(db, get_active_node(db).id)
 
 
 @router.post("/clients/routes/refresh")

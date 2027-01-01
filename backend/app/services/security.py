@@ -88,6 +88,16 @@ def _split_allowed_ips(raw_entries: list[str]) -> tuple[list[str], list[str]]:
     return valid, invalid
 
 
+def allowed_ip_notes(db: Session, addresses: list[str]) -> dict[str, str]:
+    try:
+        notes = json.loads(_get(db, "security_allowed_ip_notes", "{}"))
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(notes, dict):
+        return {}
+    return {ip: notes[ip] for ip in addresses if isinstance(notes.get(ip), str) and notes[ip]}
+
+
 def _stored_allowed_ips(db: Session) -> list[str]:
     raw = _get(db, "security_allowed_ips", "")
     return [ip.strip() for ip in raw.split(",") if ip.strip()]
@@ -213,6 +223,13 @@ class SecurityService:
             _set(db, "security_ip_restriction", "true" if payload["ip_restriction_enabled"] else "false")
         if "allowed_ips" in payload:
             _set(db, "security_allowed_ips", ",".join(payload["allowed_ips"]))
+        if "allowed_ip_notes" in payload or "allowed_ips" in payload:
+            addresses = payload["allowed_ips"] if "allowed_ips" in payload else _stored_allowed_ips(db)
+            notes = payload.get("allowed_ip_notes")
+            if notes is None:
+                notes = allowed_ip_notes(db, addresses)
+            filtered = {ip: notes[ip].strip() for ip in addresses if notes.get(ip, "").strip()}
+            _set(db, "security_allowed_ip_notes", json.dumps(filtered, ensure_ascii=False))
         if "block_scanners" in payload:
             _set(db, "security_block_scanners", "true" if payload["block_scanners"] else "false")
         if "scanner_max_attempts" in payload:

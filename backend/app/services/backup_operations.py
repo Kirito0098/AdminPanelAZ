@@ -255,6 +255,8 @@ def _create_backup_with_optional_telegram(
     send_to_telegram: bool,
     panel_caption_prefix: str,
     az_caption_prefix: str,
+    comment: str = "",
+    pinned: bool = False,
 ) -> dict:
     manager = _get_backup_manager()
     retention = int(_get_setting(db, "backup_retention", "5") or "5")
@@ -282,6 +284,7 @@ def _create_backup_with_optional_telegram(
         retention=retention,
         awg2_archive=awg2_archive,
         node=source,
+        **({"comment": comment, "pinned": pinned} if comment or pinned else {}),
     )
 
     send_tg = send_to_telegram or _get_setting(db, "backup_telegram_enabled", "false") == "true"
@@ -401,6 +404,7 @@ def create_backup(
         include_antizapret_backup=payload.include_antizapret_backup,
         include_awg2_backup=payload.include_awg2_backup,
         send_to_telegram=payload.send_to_telegram,
+        **({"comment": payload.comment, "pinned": payload.pinned} if payload.comment or payload.pinned else {}),
         panel_caption_prefix="Бэкап AdminPanelAZ",
         az_caption_prefix="Бэкап AntiZapret",
     )

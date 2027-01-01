@@ -14,6 +14,7 @@ from app.schemas import (
     MonitorSettingsResponse,
     MonitorSettingsUpdate,
     RetentionSettingsResponse,
+    StorageCleanupRequest,
     RetentionSettingsUpdate,
     SelfServiceLimitsResponse,
     SelfServiceLimitsUpdate,
@@ -285,6 +286,27 @@ def update_monitor_settings(
     )
 
 
+@router.get("/maintenance/history")
+def get_maintenance_history(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    from app.services.admin_maintenance_operations import maintenance_history
+
+    return maintenance_history(db)
+
+
+@router.get("/storage")
+def storage_overview(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    from app.services.retention import storage_report
+
+    return storage_report(db)
+
+
+@router.post("/storage/cleanup")
+def storage_cleanup(payload: StorageCleanupRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    from app.services.retention import cleanup_storage
+
+    return {"removed": cleanup_storage(db, payload.selection, payload.at, admin)}
+
+
 @router.get("/retention", response_model=RetentionSettingsResponse)
 def get_retention_settings(_: User = Depends(require_admin)):
     adopt_env_file_settings(RETENTION_ENV_PREFIXES, ENV_FILE)
@@ -341,6 +363,9 @@ def update_retention_settings(
         settings_key="settings_retention_update",
         client_timezone=get_client_timezone_from_request(request),
     )
+    from app.services.action_log import log_action
+
+    log_action(db, action="storage_policy", username=admin.username, user_id=admin.id, details="Сроки и автоочистка")
     updated = load_app_config()
     return RetentionSettingsResponse(
         enabled=updated.retention_enabled,

@@ -1,0 +1,70 @@
+.vm .vm-warning,.vm-dialog .vm-warning{color:hsl(var(--foreground));border-left:2px solid hsl(var(--primary));padding-left:10px;font-size:13px}
+.vm-pending>div{flex:1 1 300px}
+.vm-pending small{display:block;margin-top:6px}
+.vm-pending{scroll-margin-block:86px 16px}
+.vm-running{display:flex;align-items:center;gap:8px;color:var(--hot);font-size:13px}
+.vm .vm-action{display:flex;align-items:center;justify-content:space-between;gap:18px}
+.vm .vm-action:not(:first-child){border-top:var(--line);padding-top:16px}
+.vm .vm-action>div,.vm-grid button{display:grid;gap:5px}
+.vm-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.vm-grid button{border:var(--line);border-radius:11px;padding:14px;text-align:left;background:hsl(var(--background));align-content:start;overflow-wrap:anywhere}
+.vm-grid button:hover{border-color:hsl(var(--muted-foreground))}
+.vm-grid button[aria-pressed=true]{border-color:var(--hot);background:hsl(var(--primary)/.07)}
+.vm-grid button[aria-pressed=true] b,.vm-pending h2,.vm-entry [data-state=running]{color:var(--hot)}
+.vm-grid span,.vm-entry span{font-size:13px}
+.vm-grid span[data-online=true],.vm-entry [data-state=done]{color:hsl(155 70% 36%)}
+.dark .vm-grid span[data-online=true],.dark .vm-entry [data-state=done]{color:hsl(151 60% 62%)}
+.vm-grid span[data-online=false],.vm-entry [data-state=error]{color:hsl(var(--destructive))}
+.vm-entry{display:grid;grid-template-columns:72px 1fr 2fr auto;align-items:center;gap:10px;padding:12px 0;border-top:var(--line);overflow-wrap:anywhere}
+.vm-entry:last-child{padding-bottom:0}
+.vm-entry small{display:block}
+.vm .vm-pending{padding:12px 16px;border:1px solid hsl(var(--primary)/.45);border-radius:12px;background:hsl(var(--primary)/.06)}
+.vm-dialog p:has(svg){display:flex;align-items:start;gap:8px}
+.vm-dialog svg{flex-shrink:0}
+.vm-dialog label{display:block}
+.vm-dialog input{margin:8px 0}
+.vm-dialog small{font-size:13px;color:hsl(var(--muted-foreground))}
+.vm-dialog>div button{white-space:normal;height:auto;min-height:40px}
+@container(max-width:760px){
+ .vm-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .vm .vm-action{display:grid;gap:12px}
+ .vm-entry{grid-template-columns:1fr auto;gap:6px}
+ .vm-entry div{grid-column:1/-1}
+ .vm-entry span{grid-row:1;grid-column:2}
+ .vm-entry b{grid-row:2;grid-column:1/-1}
+}
+@container(max-width:520px){
+ .vm-grid{grid-template-columns:1fr}
+ .vm button{min-height:44px}
+ .vm-pending button{width:100%}
+}
+@media(max-width:640px){.vm-dialog>div button{min-height:44px}.vm-dialog input{font-size:16px}}
+
+.vm-summary,.vm-plan,.vm-filters,.vm-copy{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.vm-summary{gap:8px 18px;font-size:13px}
+.vm-summary small{margin-left:auto}
+.vm-summary a,.vm-link,.vm-details a{color:var(--hot);width:fit-content;font-size:13px}
+.vm .vm-summary a:not(.vm-risk){color:inherit}
+.vm-link:hover,.vm-summary a:hover,.vm-details a:hover{text-decoration:underline}
+.vm-filters select{border:var(--line);border-radius:8px;padding:8px 12px;background:hsl(var(--background));max-width:100%;font-size:13px}
+.vm-plan label{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;min-width:0}
+.vm-plan input{width:auto;min-width:0;max-width:100%}
+.vm-dialog .vm-copy{display:flex;flex-wrap:nowrap;cursor:pointer}
+.vm-copy input{accent-color:hsl(var(--primary));width:18px;height:18px;flex:none}
+.vm-log summary{list-style:none;cursor:pointer}
+.vm-log summary span{display:flex;align-items:center;gap:6px}
+.vm-log[open] svg{transform:rotate(180deg)}
+.vm-log[open] summary,.vm-log summary:hover{color:var(--hot)}
+.vm-details{display:grid;gap:6px;padding:10px 12px;margin:6px 0 12px;border-left:2px solid var(--hot);overflow-wrap:anywhere;font-size:13px}
+.vm-details button{justify-self:start}
+.vm-dialog small{display:block}
+.vm .vm-summary a.vm-risk{flex-basis:100%}
+.vm-log .vm-details{min-width:0}
+.vm .vm-link{min-height:32px}
+@container(max-width:620px){
+ .vm-summary small{margin-left:0;width:100%}
+ .vm-filters select{flex:auto;min-height:44px}
+ .vm-plan .st-picks{display:grid;grid-template-columns:1fr 1fr;width:100%}
+ .vm-plan .st-picks button{padding-inline:3px}
+ .vm-plan label,.vm-plan input{width:100%}
+}

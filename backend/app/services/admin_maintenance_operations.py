@@ -122,6 +122,7 @@ def run_doall(db: Session, actor: AdminActor):
         _callable,
         created_by_username=actor.username,
         queued_message="Запуск doall поставлен в очередь",
+        subject_key=f"node:{node_id}:lists",
     )
     audit_admin_action(db, actor, "settings_run_doall", "action=doall")
     return background_task_service.build_accepted_payload(task, "Скрипт doall запущен в фоне.")
@@ -160,7 +161,7 @@ def restart_service(
     except Exception:  # noqa: BLE001 - closing read tx before the node call must not break restart
         db.rollback()
     output = adapter.restart_service(payload.service_name)
-    audit_admin_action(db, actor, "settings_restart_service", f"service={payload.service_name}")
+    audit_admin_action(db, actor, "settings_restart_service", f"service={payload.service_name} node_id={node_id}")
     notify_admin_settings_change(
         db,
         actor,
@@ -372,3 +373,33 @@ def update_monitor_settings(
         cooldown_minutes=updated.monitor_cooldown_minutes,
         sustained_seconds=updated.monitor_sustained_seconds,
     )
+
+
+def maintenance_history(db: Session) -> list[dict]:
+    from app.models import BackgroundTask, Node, ServerRebootRecord, UserActionLog
+
+    names = dict(db.query(Node.id, Node.name).all())
+    rows = []
+    tasks = db.query(
+        BackgroundTask.id, BackgroundTask.created_at, BackgroundTask.status, BackgroundTask.created_by_username,
+        BackgroundTask.subject_key, BackgroundTask.task_type, BackgroundTask.finished_at, BackgroundTask.message,
+    ).filter(BackgroundTask.task_type.in_(("run_doall", "recreate_profiles"))).order_by(
+        BackgroundTask.created_at.desc()
+    ).limit(100)
+    for task in tasks:
+        parts = (task.subject_key or "").split(":")
+        node_id = int(parts[1]) if len(parts) > 1 and parts[0] == "node" and parts[1].isdigit() else None
+        rows.append(dict(id=task.id, kind=task.task_type, node=names.get(node_id), actor=task.created_by_username,
+                         at=task.created_at, finished=task.finished_at, state=task.status, detail=task.message))
+    for job in db.query(ServerRebootRecord).order_by(ServerRebootRecord.created_at.desc()).limit(100):
+        rows.append(dict(id=job.id, kind="reboot", node=job.node_name, actor=job.scheduled_by, at=job.created_at,
+                         due=job.execute_at, state=job.status))
+    logs = db.query(UserActionLog).filter(UserActionLog.action == "settings_restart_service").order_by(
+        UserActionLog.created_at.desc()
+    ).limit(100)
+    for log in logs:
+        fields = dict(piece.split("=", 1) for piece in (log.details or "").split() if "=" in piece)
+        node_id = fields.get("node_id", "")
+        rows.append(dict(id=str(log.id), kind="service", node=names.get(int(node_id)) if node_id.isdigit() else None,
+                         actor=log.username, at=log.created_at, state="completed", detail=fields.get("service")))
+    return sorted(rows, key=lambda row: row["at"], reverse=True)[:100]

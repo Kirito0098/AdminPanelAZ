@@ -168,3 +168,37 @@ def test_apply_rolls_back_when_kresd_fails(service, monkeypatch):
     assert exc.value.status_code == 400
     assert (service.knot_resolver_dir / "kresd.conf").read_text(encoding="utf-8") == KRESD_CONF
     assert (service.base_path / "setup").read_text(encoding="utf-8") == SETUP
+
+
+def test_custom_dns_round_trip_and_revert(service):
+    path = service.knot_resolver_dir / "kresd.conf"
+    original = KRESD_CONF + (
+        "\tpolicy.add(policy.all(upstream(antizapret_dns)))\n"
+        "\tpolicy.add(policy.all(upstream(vpn_dns)))\n"
+        "\tpolicy.add(policy.all(upstream(proxy_dns)))\n"
+    )
+    path.write_text(original)
+    custom = {"antizapret": ["192.0.2.1", "2001:db8::1"]}
+    result = service.apply_dns_servers(antizapret="custom", vpn=1, custom=custom)
+    assert result["custom_supported"] and result["custom"] == custom
+    assert (result["antizapret"], result["vpn"], result["applied_vpn_dns"]) == ("custom", "1", "custom")
+    assert path.read_text().count("policy.FORWARD({'192.0.2.1', '2001:db8::1'})") == 2
+    result = service.apply_dns_servers(antizapret="custom", vpn="custom", custom={**custom, "vpn": ["192.0.2.2"]})
+    assert result["custom"]["vpn"] == ["192.0.2.2"] and result["vpn"] == "custom"
+    assert "kresd@2" in result["restarted"]
+    assert path.read_text().count("policy.FORWARD({'192.0.2.2'})") == 1
+    service.apply_dns_servers(antizapret=1, vpn=2)
+    assert path.read_text() == original
+
+
+@pytest.mark.parametrize("values", [[], ["192.0.2.9'"], ["::"], ["fe80::1%eth0"], ["2001:db8::1", "2001:db8::01"]])
+def test_custom_dns_rejects_bad_addresses(values):
+    with pytest.raises(ValueError):
+        choice.ResolverChoice(antizapret="custom", vpn=1, custom={"antizapret": values})
+
+
+def test_custom_dns_requires_supported_resolver(service):
+    with pytest.raises(HTTPException) as exc:
+        service.apply_dns_servers(antizapret=2, vpn="custom", custom={"vpn": ["192.0.2.1"]})
+    assert exc.value.status_code == 409
+    assert (service.knot_resolver_dir / "kresd.conf").read_text() == KRESD_CONF

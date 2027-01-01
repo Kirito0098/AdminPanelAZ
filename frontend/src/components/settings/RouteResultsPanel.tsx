@@ -292,7 +292,7 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
         }}
         title={ROUTER_META[previewKey ?? '']?.label || previewFilename || 'Файл маршрутов'}
         description={previewFilename ? `Файл: ${previewFilename}` : undefined}
-        className="max-w-4xl w-[min(90vw,56rem)]"
+        className="vd-preview"
         contentClassName="max-h-[85vh] overflow-y-auto"
         footer={
           <>
@@ -318,7 +318,7 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
           <Textarea
             value={previewContent}
             readOnly
-            className="min-h-[24rem] max-h-[50vh] resize-y font-mono text-xs"
+            className="min-h-[12rem] max-h-[45vh] resize-y font-mono text-xs"
           />
         )}
       </AppDialog>

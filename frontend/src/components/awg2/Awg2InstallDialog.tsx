@@ -12,13 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useNotifications } from '@/context/NotificationContext'
 import { AWG2_PRESETS, AWG2_TEMPLATES } from './utils'
 
@@ -30,11 +24,7 @@ export function appendLogLine(lines: string[], line: string, max = AWG2_MAX_LOG_
   return [...lines.slice(lines.length - max + 1), line]
 }
 
-export function isStreamStalled(
-  lastEventAt: number,
-  now: number,
-  timeoutMs = AWG2_STALL_TIMEOUT_MS,
-): boolean {
+export function isStreamStalled(lastEventAt: number, now: number, timeoutMs = AWG2_STALL_TIMEOUT_MS): boolean {
   return now - lastEventAt >= timeoutMs
 }
 
@@ -165,7 +155,7 @@ export default function Awg2InstallDialog({
       </Button>
 
       <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent className="max-w-3xl">
+        <DialogContent data-aw-dialog="">
           <DialogHeader>
             <DialogTitle>{mode === 'install' ? 'Установить AWG 2.0 из панели' : 'Обновить слой AWG 2.0'}</DialogTitle>
             <DialogDescription>
@@ -177,8 +167,8 @@ export default function Awg2InstallDialog({
 
           <div className="space-y-4">
             <SettingsAlert variant="warning" title="Только через SSH">
-              Перезагрузка узла и базовая установка AntiZapret остаются только в SSH.
-              Панель не запускает базовую установку.
+              Перезагрузка узла и базовая установка AntiZapret остаются только в SSH. Панель не запускает базовую
+              установку.
             </SettingsAlert>
 
             {mode === 'install' && (
@@ -218,8 +208,8 @@ export default function Awg2InstallDialog({
 
             {stalled && (
               <SettingsAlert variant="warning" title="Поток молчит">
-                Последние 90 с событий нет — вероятно, агент завис. Операция на узле
-                продолжается. Прервите просмотр и проверьте узел вручную.
+                Последние 90 с событий нет — вероятно, агент завис. Операция на узле продолжается. Прервите просмотр и
+                проверьте узел вручную.
               </SettingsAlert>
             )}
 
@@ -242,7 +232,7 @@ export default function Awg2InstallDialog({
                   <span className="text-xs text-destructive">Код завершения: {finished.returnCode ?? '—'}</span>
                 )}
               </div>
-              <pre className="min-h-48 max-h-80 overflow-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
+              <pre className="aw-log overflow-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
                 {logLines.length > 0
                   ? logLines.join('\n')
                   : running
@@ -252,7 +242,7 @@ export default function Awg2InstallDialog({
             </div>
           </div>
 
-          <DialogFooter>
+          <DialogFooter className="aw-foot">
             {stalled && (
               <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                 Прервать просмотр

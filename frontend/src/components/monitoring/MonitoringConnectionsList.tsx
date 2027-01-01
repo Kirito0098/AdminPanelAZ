@@ -1,3 +1,4 @@
+import ConnectionDiagnosis from './ConnectionDiagnosis'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -466,11 +467,14 @@ function ConnectionCard({
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
-          <Link to={trafficHref(row)}
+          <div className="flex items-center gap-1">
+            <Link to={trafficHref(row)} state={{ fromMonitoring: true }}
             className="block break-words text-base font-semibold text-primary [overflow-wrap:anywhere] hover:underline"
           >
             {row.clientName}
           </Link>
+            <ConnectionDiagnosis name={row.clientName} nodeId={row.nodeId} protocol={row.protocol} />
+          </div>
           <p className="font-mono text-sm text-muted-foreground">{row.vpnIp}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -739,12 +743,15 @@ export default function MonitoringConnectionsList({
 
                   <TableCell>
                     <div className="min-w-0 space-y-1">
-                      <Link to={trafficHref(row)}
+                      <div className="flex items-center gap-1">
+            <Link to={trafficHref(row)} state={{ fromMonitoring: true }}
                         className="block truncate text-sm font-semibold text-primary hover:underline lg:whitespace-normal lg:overflow-visible lg:break-words"
                         title={row.clientName}
                       >
                         {row.clientName}
                       </Link>
+            <ConnectionDiagnosis name={row.clientName} nodeId={row.nodeId} protocol={row.protocol} />
+          </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {showNodeColumn && <NodeCell row={row}/>}
                         {row.interfaceName && (

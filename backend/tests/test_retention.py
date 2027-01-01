@@ -174,3 +174,23 @@ def test_retention_purges_stale_and_orphan_telegram_widgets(db, monkeypatch):
     assert db.get(TelegramWidget, ids[6]) is None
     assert db.get(TelegramWidget, ids[8]) is None
     assert db.get(TelegramWidget, ids[10]) is None
+
+
+def test_storage_cleanup_rolls_back_changed_selection(db, monkeypatch):
+    from fastapi import HTTPException
+    from app.models import UserActionLog
+
+    _retention_settings(monkeypatch)
+    actor = _user(1, "operator", "7654", UserRole.admin)
+    db.add_all([actor, UserActionLog(action="old", created_at=datetime.utcnow() - timedelta(days=400)),
+                UserActionLog(action="new")])
+    db.commit()
+    report = retention.storage_report(db)
+    logs = next(group for group in report["groups"] if group["key"] == "actions")
+    assert logs["eligible"] == 1
+    with pytest.raises(HTTPException) as conflict:
+        retention.cleanup_storage(db, {"actions": 1, "nodes": 2}, report["at"], actor)
+    assert conflict.value.status_code == 409
+    assert db.query(UserActionLog).count() == 2
+    assert retention.cleanup_storage(db, {"actions": 1}, report["at"], actor) == 1
+    assert {row.action for row in db.query(UserActionLog)} == {"new", "storage_cleanup"}

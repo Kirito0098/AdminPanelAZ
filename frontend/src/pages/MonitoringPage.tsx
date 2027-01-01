@@ -1,7 +1,7 @@
 import './MonitoringPage.css'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Navigate, useLocation } from 'react-router-dom'
+import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import {
   Activity,
   ChevronRight,
@@ -23,6 +23,7 @@ import {
   getConnectionHistory,
   getMonitoring,
   getNocIncidents,
+  type IncidentTicket,
   getResourceHistory,
   openMonitoringStream,
   openvpnDisconnect,
@@ -255,6 +256,7 @@ export default function MonitoringPage() {
   const { activeNode, nodes, loading: nodeLoading, nodesLoading, activate } = useNode()
   const { isEnabled, loading: modulesLoading } = useFeatureModules()
   const location = useLocation()
+  const navigate = useNavigate()
   const awg2Enabled = isEnabled('awg2')
   const logsDashboardEnabled = isEnabled('logs_dashboard')
   const trafficSyncEnabled = isEnabled('traffic_sync')
@@ -308,6 +310,7 @@ export default function MonitoringPage() {
   )
   const [overviewState, setOverviewState] = useState<{ key: string; data: MonitoringOverview } | null>(null)
   const [incidents, setIncidents] = useState<NocIncidentItem[]>([])
+  const [tickets, setTickets] = useState<Record<string, IncidentTicket>>({})
   const [incidentsFailed, setIncidentsFailed] = useState(false)
   const [connectionHistoryPeriod, setConnectionHistoryPeriod] = useState<'1h' | '6h' | '24h'>('1h')
   const [connectionHistoryState, setConnectionHistoryState] = useState<{
@@ -390,6 +393,7 @@ export default function MonitoringPage() {
     const sameNode = incidentsNodeIdRef.current === nodeId
     if (!sameNode) {
       setIncidents([])
+      setTickets({})
       setIncidentsFailed(false)
     }
     if (incidentsInFlightRef.current && sameNode) return incidentsInFlightRef.current
@@ -399,11 +403,12 @@ export default function MonitoringPage() {
     }
     lastIncidentsAtRef.current = now
     incidentsNodeIdRef.current = nodeId
-    const request: Promise<void> = getNocIncidents(20)
+    const request: Promise<void> = getNocIncidents(100)
       .then(
         (resp) => {
           if (incidentsInFlightRef.current !== request || activeNodeIdRef.current !== nodeId) return
           setIncidents(resp.items)
+          setTickets(resp.tickets ?? {})
           setIncidentsFailed(false)
         },
         () => {
@@ -416,6 +421,10 @@ export default function MonitoringPage() {
     incidentsInFlightRef.current = request
     return request
   }, [])
+
+  useEffect(() => {
+    if (isAdmin && logsDashboardEnabled && !nodeLoading && !nocActive) void refreshIncidents()
+  }, [activeNode?.id, isAdmin, logsDashboardEnabled, nocActive, nodeLoading, refreshIncidents])
 
   const requests = useLatestRequest(overviewKey)
   const connectionHistoryRequests = useLatestRequest(connectionHistoryKey)
@@ -1045,6 +1054,18 @@ export default function MonitoringPage() {
         }
       />
 
+      {location.state?.fromMonitoring && <button className="rounded-lg border px-3 py-2 text-sm" onClick={() => navigate(-1)}>
+        ← Вернуться
+      </button>}
+      {isAdmin && logsDashboardEnabled && incidentsNodeIdRef.current === activeNode?.id && (
+        <NocIncidentFeed
+          key={activeNode?.id}
+          items={incidents}
+          tickets={tickets}
+          failed={incidentsFailed}
+          refresh={() => void refreshIncidents({ force: true })}
+        />
+      )}
       <Tabs value={tab} onValueChange={(next) => setTab(next as MonitoringTab)} className="space-y-4">
         {availableTabs.length > 1 && (
           <TabsList className="watch-nav" aria-label="Разделы наблюдения">
@@ -1123,9 +1144,6 @@ export default function MonitoringPage() {
               </SettingsAlert>
             )}
 
-            {incidentsNodeIdRef.current === activeNode?.id && (
-              <NocIncidentFeed key={activeNode?.id} items={incidents} failed={incidentsFailed} />
-            )}
             <InlineProgressBar active={refreshing} label="Обновление данных мониторинга..." />
 
             {liveLoading && !data && !loadError ? (
@@ -1825,6 +1843,7 @@ export default function MonitoringPage() {
                           />
                         ) : (
                           <ServiceMatrix
+                            allowLogs={actionLogsEnabled}
                             services={data.services}
                             allowRestart={!isFederated && !haReplicaReadonly}
                             onRestart={handleRestartService}
@@ -1843,7 +1862,7 @@ export default function MonitoringPage() {
         {availableTabs.includes('traffic') && (
           <TabsContent value="traffic" className="space-y-4">
             <Suspense fallback={<Spinner label="Загрузка статистики трафика..." className="py-16" />}>
-              <TrafficPage />
+              <TrafficPage key={location.search} />
             </Suspense>
           </TabsContent>
         )}
@@ -1897,7 +1916,7 @@ export default function MonitoringPage() {
         {availableTabs.includes('logs') && (
           <TabsContent value="logs" className="space-y-4">
             <Suspense fallback={<Spinner label="Загрузка журналов..." className="py-16" />}>
-              <LogsPage />
+              <LogsPage key={location.search} />
             </Suspense>
           </TabsContent>
         )}

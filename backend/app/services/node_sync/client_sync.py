@@ -313,14 +313,20 @@ def _run_ha_client_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
             return {"ok": True, "op": op, "skipped_first_sync": True}
 
         if op == "create":
-            config = db.get(VpnConfig, int(payload["primary_config_id"]))
-            if not config:
-                raise RuntimeError("Конфиг для HA create не найден")
+            # A delete can overtake a queued create. SQLite may also reuse its row id.
+            query = db.query(VpnConfig).filter_by(
+                id=int(payload["primary_config_id"]), node_id=group.primary_node_id
+            )
+            if "client_name" in payload and "vpn_type" in payload:
+                query = query.filter_by(client_name=payload["client_name"], vpn_type=VpnType(payload["vpn_type"]))
+            config = query.one_or_none()
+            if config is None:
+                return {"ok": True, "op": op, "skipped_deleted": True}
             if is_auto_sync_enabled(group):
                 result = replicate_client_create(db, group, config)
             else:
                 crypto = replicate_primary_crypto_to_replicas(db, group, config)
-                link_primary_config_to_group(db, group, config)
+                # Manual mode links before enqueue. The row can disappear during the network copy.
                 result = {
                     "replicated": crypto.get("successes") or [],
                     "errors": crypto.get("errors") or [],

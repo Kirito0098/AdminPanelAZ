@@ -1,3 +1,4 @@
+import OpenVpnComparisonPanel from './OpenVpnComparisonPanel'
 import { useCallback, useEffect, useState } from 'react'
 import {
   ApiError,
@@ -469,6 +470,8 @@ export default function OpenVpnTuningCard({
         </div>
       </div>
       <div hidden={tab !== 2}>
+        <OpenVpnComparisonPanel key={activeNodeId} id={activeNodeId} disabled={controlsDisabled}
+          dirty={serverDirty || profileDirty} reload={load} track={trackHaTask} lock={setSaving} />
         <div className="ov-grid">
           <div className="ov-stack">
             <section className="ov-card">

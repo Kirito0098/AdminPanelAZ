@@ -80,7 +80,7 @@ interface NotificationCenterValue {
   retryStream: () => void
   loadMore: () => Promise<void>
   markAllRead: (allEnabled?: boolean) => Promise<void>
-  setState: (id: number, patch: NotificationStatePatch) => Promise<void>
+  setState: (id: number, patch: NotificationStatePatch, onSaved?: (state: NotificationItem['state']) => void) => Promise<void>
   refetchAll: () => Promise<void>
   /** Лента на экране: пока она закрыта, её запросы не идут. Возвращает функцию закрытия. */
   openFeed: () => () => void
@@ -629,10 +629,11 @@ export function NotificationCenterProvider({ children }: { children: React.React
   )
 
   const setState = useCallback(
-    async (id: number, patch: NotificationStatePatch) => {
+    async (id: number, patch: NotificationStatePatch, onSaved?: (state: NotificationItem['state']) => void) => {
       if (!isAdmin) return
       try {
-        await setNotificationState(id, patch)
+        const result = await setNotificationState(id, patch)
+        if (onSaved) onSaved(result.state)
         // Повторное откладывание снова разрешает тост, даже если он уже был для этого id.
         if (
           typeof patch.snoozed_until === 'string' &&

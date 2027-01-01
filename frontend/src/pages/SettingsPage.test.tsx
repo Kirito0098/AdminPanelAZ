@@ -22,6 +22,7 @@ const api = vi.hoisted(() => ({
 }))
 
 const usersApi = vi.hoisted(() => ({
+  previewUserDelete: vi.fn(async () => ({revision:'abc',remove:2,transfer:0,nodes:1,planned:0})),
   deleteProvisionedUser: vi.fn(async () => ({
     message: 'Пользователь и его конфиги на серверах удалены',
   })),
@@ -98,7 +99,7 @@ describe('SettingsPage: удаление пользователя панели',
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Удалить' }))
 
-    await waitFor(() => expect(usersApi.deleteProvisionedUser).toHaveBeenCalledWith(2))
+    await waitFor(() => expect(usersApi.deleteProvisionedUser).toHaveBeenCalledWith(2,true,'abc'))
     await waitFor(() =>
       expect(notif.success).toHaveBeenCalledWith(
         'Пользователь и его конфиги на серверах удалены',

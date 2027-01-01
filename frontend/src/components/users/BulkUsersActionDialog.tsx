@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Users } from 'lucide-react'
-import { ApiError } from '@/api/client'
+import DeleteImpact from './DeleteImpact'
+import { previewUserDelete, type UserDeletePreview, ApiError } from '@/api/client'
 import { bulkUsers } from '@/api/users'
 import AppDialog from '@/components/shared/AppDialog'
 import { Button } from '@/components/ui/button'
@@ -57,10 +58,30 @@ export default function BulkUsersActionDialog({ open, onOpenChange, targets, onD
     wasOpen.current = open
   }, [open, targets])
 
+  const [preview, setPreview] = useState<{ key: string; plan?: UserDeletePreview } | null>(null)
+  const key = open && action === 'delete' ? targetIds.join(',') : ''
+  const plan = preview?.key === key ? preview.plan : undefined
+  useEffect(() => {
+    let cancelled = false
+    setPreview(null)
+    setDeletePhrase('')
+    if (key)
+      void previewUserDelete(key.split(',').map(Number)).then(
+        (data) => {
+          if (!cancelled) setPreview({ key, plan: data })
+        },
+        () => {
+          if (!cancelled) setPreview({ key })
+        },
+      )
+    return () => {
+      cancelled = true
+    }
+  }, [key])
   const badDays = action === 'extend' && (!/^[0-9]+$/.test(days) || Number(days) < 1 || Number(days) > 3650)
   const limitParse = parseTrafficLimitGb(limitGb)
   const limitInvalid = action === 'set_traffic_limit' && limitParse.kind === 'invalid'
-  const deleteBlocked = action === 'delete' && (result !== null || deletePhrase.trim() !== DELETE_PHRASE)
+  const deleteBlocked = action === 'delete' && (!plan || result !== null || deletePhrase.trim() !== DELETE_PHRASE)
 
   const buildRequest = (): BulkUsersRequest => {
     const base: BulkUsersRequest = { action, user_ids: targetIds }
@@ -75,6 +96,7 @@ export default function BulkUsersActionDialog({ open, onOpenChange, targets, onD
       base.traffic_limit_bytes = limitParse.kind === 'bytes' ? limitParse.bytes : null
     }
     if (action === 'delete') {
+      base.delete_revision = plan?.revision
       base.confirm_count = targetIds.length
       base.confirm_phrase = deletePhrase.trim()
     }
@@ -196,10 +218,17 @@ export default function BulkUsersActionDialog({ open, onOpenChange, targets, onD
               <div className="space-y-2">
                 <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
                   Будут удалены учётные записи. Выбрано {targetIds.length}{' '}
-                  {pluralRu(targetIds.length, ['абонент', 'абонента', 'абонентов'])}.
-                  Без плана панель удалит конфиги абонента с узлов. При наличии плана удалит конфиги по плану,
-                  а остальные передаст вам заблокированными.
+                  {pluralRu(targetIds.length, ['абонент', 'абонента', 'абонентов'])}. Без плана панель удалит конфиги
+                  абонента с узлов. При наличии плана удалит конфиги по плану, а остальные передаст вам
+                  заблокированными.
                 </p>
+                {plan ? (
+                  <DeleteImpact plan={plan} />
+                ) : (
+                  <p role="status">
+                    {preview ? 'Не удалось проверить профили. Выберите действие заново.' : 'Проверяем профили…'}
+                  </p>
+                )}
                 <Label htmlFor="bulkDeletePhrase">Введите «{DELETE_PHRASE}» для подтверждения</Label>
                 <Input
                   id="bulkDeletePhrase"

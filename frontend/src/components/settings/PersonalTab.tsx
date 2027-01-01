@@ -15,6 +15,7 @@ import TwoFactorTab from '@/components/settings/TwoFactorTab'
 import PasskeysTab from '@/components/settings/PasskeysTab'
 import PersonalTelegramCard from '@/components/settings/PersonalTelegramCard'
 import NocScheduleCard from '@/components/settings/NocScheduleCard'
+import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import AppDialog from '@/components/shared/AppDialog'
 import './personal.css'
 import { Button } from '@/components/ui/button'
@@ -60,6 +61,7 @@ export default function PersonalTab({
   const [submitting, setSubmitting] = useState(false)
   const [showNewPwd, setShowNewPwd] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [confirmCodes, setConfirmCodes] = useState(false)
   const [codes, setCodes] = useState(false)
   const [totp, setTotp] = useState(user?.totp_enabled)
   const [count, setCount] = useState<number | null>(null)
@@ -86,9 +88,10 @@ export default function PersonalTab({
       icon: Fingerprint,
     },
   ] as const
-  const close = () => {
+  const close = (confirmed = false) => {
     if (submitting || busy) return
-    if (codes && !window.confirm('Резервные коды сохранены? После закрытия они больше не будут видны.')) return
+    if (codes && !confirmed) return setConfirmCodes(true)
+    setConfirmCodes(false)
     if (mode === 'password') {
       onCurrentPwdChange('')
       onNewPwdChange('')
@@ -176,6 +179,9 @@ export default function PersonalTab({
       </section>
       {user?.role === 'admin' && <NocScheduleCard />}
       {isEnabled('telegram') && user && <PersonalTelegramCard />}
+      <ConfirmDialog open={confirmCodes} onOpenChange={setConfirmCodes}
+        title="Резервные коды сохранены?" description="После закрытия вы не сможете снова увидеть эти коды."
+        confirmLabel="Коды сохранены" cancelLabel="Вернуться к кодам" onConfirm={() => close(true)} />
       {mode && (
         <AppDialog
           open

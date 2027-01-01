@@ -1,6 +1,15 @@
 import { useEffect } from 'react'
 
-const QUESTION = 'Есть несохранённые изменения. Уйти без сохранения?'
+let accepted: HTMLAnchorElement | null = null
+
+export function replayNavigation(link: HTMLAnchorElement) {
+  accepted = link
+  try {
+    link.click()
+  } finally {
+    accepted = null
+  }
+}
 
 /**
  * Спрашивает перед уходом со страницы с несохранёнными правками: ссылки панели, перезагрузка, закрытие вкладки.
@@ -18,9 +27,10 @@ export function useUnsavedGuard(dirty: boolean): void {
       // На чужой адрес уводит сам браузер: спросит beforeunload.
       if (url.origin !== window.location.origin) return
       if (url.pathname === window.location.pathname && url.search === window.location.search) return
-      if (window.confirm(QUESTION)) return
+      if (link === accepted) return
       event.preventDefault()
-      event.stopPropagation()
+      event.stopImmediatePropagation()
+      document.dispatchEvent(new CustomEvent('panel:unsaved', { detail: link }))
     }
     window.addEventListener('beforeunload', onBeforeUnload)
     document.addEventListener('click', onClick, true)

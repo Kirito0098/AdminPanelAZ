@@ -20,8 +20,44 @@ export async function getMonitoring(
   return apiFetch<MonitoringOverview>(`/monitoring/overview?${params}`)
 }
 
+export interface IncidentTicket {
+  id: number
+  title: string
+  detail: string | null
+  kind: string
+  href: string | null
+  opened_at: string
+  resolved_at: string | null
+  assignee: string | null
+  version: number
+  reviewed: boolean
+}
+
+export interface IncidentDetails extends IncidentTicket {
+  admins: string[]
+  history: {at: string; actor: string | null; message: string}[]
+}
+
+export type IncidentAction = 'assign' | 'claim' | 'resolve' | 'reopen' | 'comment' | 'review' | 'unreview'
+
+export function getIncidentHistory(q: string, state: string, offset: number) {
+  const params = new URLSearchParams({ q, state, offset: String(offset) })
+  return apiFetch<{ items: IncidentTicket[]; total: number }>(`/monitoring/incidents/history?${params}`)
+}
+
+export function getIncident(id: number) {
+  return apiFetch<IncidentDetails>(`/monitoring/incidents/${id}`)
+}
+
+export function changeIncident(row: IncidentTicket, action: IncidentAction, text = '') {
+  return apiFetch<IncidentDetails>(`/monitoring/incidents/${row.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ version: row.version, action, text }),
+  })
+}
+
 export async function getNocIncidents(limit = 20) {
-  return apiFetch<NocIncidentsResponse>(`/monitoring/incidents?limit=${limit}`)
+  return apiFetch<NocIncidentsResponse & {tickets?: Record<string, IncidentTicket>}>(`/monitoring/incidents?limit=${limit}`)
 }
 
 export async function getConnectionHistory(

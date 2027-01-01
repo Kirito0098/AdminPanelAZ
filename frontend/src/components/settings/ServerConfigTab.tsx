@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ClipboardCheck, RefreshCw, Wrench } from 'lucide-react'
 import { ApiError, applyServerConfig, getServerConfigPreview } from '@/api/client'
 import SettingsAlert from '@/components/settings/SettingsAlert'
-import { SettingsToolbar } from '@/components/settings/SettingsChrome'
+import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import {
   SettingsCard as Card,
   SettingsCardContent as CardContent,
@@ -74,7 +74,11 @@ function ItemDetail({ detail }: { detail: ServerConfigDetail }) {
       {diff ? (
         <div className="overflow-x-auto rounded-lg border bg-muted/40 px-3 py-2 font-mono text-xs leading-relaxed">
           <DetailLines sign="−" lines={detail.removed} className="whitespace-pre text-destructive" />
-          <DetailLines sign="+" lines={detail.added} className="whitespace-pre text-emerald-600 dark:text-emerald-400" />
+          <DetailLines
+            sign="+"
+            lines={detail.added}
+            className="whitespace-pre text-emerald-600 dark:text-emerald-400"
+          />
         </div>
       ) : null}
       {detail.info.length ? (
@@ -94,7 +98,15 @@ function ItemDetail({ detail }: { detail: ServerConfigDetail }) {
   )
 }
 
-function Section({ title, items, details = {} }: { title: string; items: string[]; details?: Record<string, ServerConfigDetail> }) {
+function Section({
+  title,
+  items,
+  details = {},
+}: {
+  title: string
+  items: string[]
+  details?: Record<string, ServerConfigDetail>
+}) {
   if (!items.length) return null
   return (
     <section className="space-y-1.5">
@@ -159,9 +171,10 @@ function NginxImpactCard({ impact, nginxSelected }: { impact: NginxImpact; nginx
   const hasStatusVhost = vhosts.some((vhost) => vhost.role === 'statusopenvpn')
   const changing = nginxSelected ? vhosts.filter((vhost) => vhost.will_change) : []
   const kept = nginxSelected ? vhosts.filter((vhost) => !vhost.will_change) : vhosts
-  const snippetRiskNote = snippetMode && nginxSelected
-    ? 'Панель подключена сюда snippet\'ом — обновление nginx может перезаписать vhost вместе с настройками StatusOpenVPN.'
-    : undefined
+  const snippetRiskNote =
+    snippetMode && nginxSelected
+      ? "Панель подключена сюда snippet'ом — обновление nginx может перезаписать vhost вместе с настройками StatusOpenVPN."
+      : undefined
   const panelHost = impact.panel_vhost || impact.panel_domain
 
   return (
@@ -179,8 +192,7 @@ function NginxImpactCard({ impact, nginxSelected }: { impact: NginxImpact; nginx
         <div className="space-y-1">
           {panelHost ? (
             <p>
-              Панель:{' '}
-              <span className="font-mono text-xs text-foreground">{panelHost}</span>
+              Панель: <span className="font-mono text-xs text-foreground">{panelHost}</span>
               {snippetMode ? ' (snippet)' : ''}
             </p>
           ) : null}
@@ -239,9 +251,7 @@ function NginxImpactCard({ impact, nginxSelected }: { impact: NginxImpact; nginx
           </section>
         ) : null}
 
-        {nginxSelected && !changing.length && !foreign.length ? (
-          <p>Изменений в nginx нет.</p>
-        ) : null}
+        {nginxSelected && !changing.length && !foreign.length ? <p>Изменений в nginx нет.</p> : null}
 
         {!nginxSelected && !changing.length ? (
           <p>Nginx не выбран — его vhost'ы и общие файлы останутся как есть.</p>
@@ -255,7 +265,9 @@ function NginxImpactCard({ impact, nginxSelected }: { impact: NginxImpact; nginx
                 <VhostLine
                   key={`keep-${vhost.host}`}
                   vhost={vhost}
-                  riskNote={vhost.role === 'statusopenvpn' || vhost.host === impact.panel_vhost ? snippetRiskNote : undefined}
+                  riskNote={
+                    vhost.role === 'statusopenvpn' || vhost.host === impact.panel_vhost ? snippetRiskNote : undefined
+                  }
                 />
               ))}
               {!hasStatusVhost && status?.in_nginx ? <StatusOpenVpnLine status={status} /> : null}
@@ -281,14 +293,25 @@ function NginxImpactCard({ impact, nginxSelected }: { impact: NginxImpact; nginx
   )
 }
 
-export default function ServerConfigTab() {
+export default function ServerConfigTab({
+  applying,
+  setApplying,
+  busy,
+  verify,
+}: {
+  applying: boolean
+  setApplying: (value: boolean) => void
+  busy: boolean
+  verify: () => void
+}) {
+  const readonly = useHaReplicaReadonly()
   const { success, error: notifyError } = useNotifications()
   const { trackBackgroundTask } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
   const [preview, setPreview] = useState<ServerConfigPreview | null>(null)
   const [loadError, setLoadError] = useState('')
   const [loading, setLoading] = useState(true)
-  const [applying, setApplying] = useState(false)
+  const disabled = busy || applying || loading || readonly || !!loadError
   const [rows, setRows] = useState<ServerConfigRow[]>([])
   const [selectedKeys, setSelectedKeys] = useState<string[] | null>(null)
   const [appliedSubset, setAppliedSubset] = useState(false)
@@ -298,7 +321,9 @@ export default function ServerConfigTab() {
     setLoadError('')
     try {
       setPreview(await getServerConfigPreview())
+      setSelectedKeys(null)
     } catch (err) {
+      setPreview(null)
       setLoadError(err instanceof ApiError ? err.message : 'Не удалось проверить сервер')
     } finally {
       setLoading(false)
@@ -326,7 +351,7 @@ export default function ServerConfigTab() {
     setRows(resultRows)
     if (ok) success(message)
     else notifyError(message)
-    if (ok) setSelectedKeys(null)
+    if (resultRows.some((row) => row.status === 'ok')) verify()
     void load()
   }
 
@@ -335,7 +360,7 @@ export default function ServerConfigTab() {
   }
 
   const handleApply = () => {
-    if (!selected.length) return
+    if (disabled || !selected.length) return
     const subset = steps.some((step) => step.available && !selected.includes(step.key))
     confirm({
       title: 'Обновить настройки сервера?',
@@ -367,7 +392,9 @@ export default function ServerConfigTab() {
           const resp = await applyServerConfig(selected)
           trackBackgroundTask(resp.task_id, {
             onComplete: (task) => {
-              const result = task.result as { success?: boolean; message?: string; rows?: ServerConfigRow[] } | undefined
+              const result = task.result as
+                | { success?: boolean; message?: string; rows?: ServerConfigRow[] }
+                | undefined
               finish(result?.rows ?? [], Boolean(result?.success), result?.message || 'Настройки сервера обновлены')
             },
             onError: (_task, message) => finish([], false, message || 'Не удалось обновить настройки сервера'),
@@ -384,35 +411,32 @@ export default function ServerConfigTab() {
   const sections = preview?.sections
 
   return (
-    <div className="space-y-4">
+    <div className="st sv dx">
       <ConfirmDialogHost dialogProps={dialogProps} />
-      <SettingsToolbar
-        title="Настройки сервера"
-        meta="То, что обновление через панель не меняет: nginx, системные пакеты, команда adminpanelaz, службы"
-        actions={
-          <>
-            {preview && !loading ? (
-              <Badge variant={pending ? 'warning' : 'success'}>{pending ? `Нужно обновить: ${pending}` : 'Всё актуально'}</Badge>
-            ) : null}
-            <Button variant="outline" size="sm" className="gap-2" onClick={() => void load()} disabled={loading || applying}>
-              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+      <section>
+        <div className="st-line">
+          <h2>
+            <Wrench />
+            Настройки сервера
+          </h2>
+          <div className="dx-tools">
+            {preview && !loading && (
+              <Badge variant={pending ? 'warning' : 'success'}>
+                {pending ? 'Нужно обновить · ' + pending : 'Всё актуально'}
+              </Badge>
+            )}
+            <Button variant="outline" onClick={() => void load()} disabled={loading || applying || busy}>
+              <RefreshCw className={loading ? 'animate-spin' : ''} />
               Проверить снова
             </Button>
-            {pending > 0 ? (
-              <Button
-                size="sm"
-                className="gap-2"
-                onClick={handleApply}
-                disabled={loading || applying || selected.length === 0}
-              >
-                <Wrench size={14} />
-                {applying ? 'Применяем…' : 'Применить'}
-              </Button>
-            ) : null}
-          </>
-        }
-      />
-
+          </div>
+        </div>
+        <small>
+          Здесь настраиваются nginx, системные пакеты, команда adminpanelaz и службы. Обновление панели не меняет эти
+          настройки.
+        </small>
+        {readonly && <small>Резервная панель · доступен только просмотр.</small>}
+      </section>
       {appliedSubset && pending > 0 ? (
         <SettingsAlert variant="info" title="Применены не все шаги">
           Применены только отмеченные шаги; невыбранные изменения остались.
@@ -452,20 +476,28 @@ export default function ServerConfigTab() {
         </SettingsAlert>
       ) : null}
 
-      {preview && steps.length ? (
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                <Wrench size={16} aria-hidden />
-              </span>
-              Что обновить
-            </CardTitle>
-            <CardDescription>
-              Отметьте шаги, которые нужно применить. Невыбранные изменения останутся как есть.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
+      <div className="st-grid">
+        {preview && steps.length ? (
+          <section>
+            <div className="st-line">
+              <h2>
+                <Wrench />
+                Что обновить · {selected.length} из {steps.filter((s) => s.available).length}
+              </h2>
+              <div className="dx-tools">
+                <Button variant="outline" disabled={disabled} onClick={() => setSelectedKeys(defaults)}>
+                  По умолчанию
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={disabled || !selected.length}
+                  onClick={() => setSelectedKeys([])}
+                >
+                  Снять выбор
+                </Button>
+              </div>
+            </div>
+            <small>Применятся только отмеченные шаги. После изменений панель повторит диагностику.</small>
             {nginxRisk ? (
               <SettingsAlert
                 variant={nginxSelected ? 'danger' : 'warning'}
@@ -485,45 +517,46 @@ export default function ServerConfigTab() {
             ) : null}
 
             <ul className="space-y-2">
-              {steps.filter((step) => step.available).map((step) => (
-                <li key={step.key}>
-                  <label className="flex items-start gap-3 rounded-lg border border-border/70 bg-muted/15 p-3">
-                    <Checkbox
-                      checked={selected.includes(step.key)}
-                      disabled={applying}
-                      onCheckedChange={(next) => toggleStep(step.key, next)}
-                      aria-label={step.label}
-                      className="mt-0.5"
-                    />
-                    <span className="min-w-0 space-y-0.5">
-                      <span className="block text-sm font-medium">{step.label}</span>
-                    </span>
-                  </label>
-                </li>
-              ))}
+              {steps
+                .filter((step) => step.available)
+                .map((step) => (
+                  <li key={step.key}>
+                    <label className="dx-step st-divider">
+                      <Checkbox
+                        checked={selected.includes(step.key)}
+                        disabled={disabled}
+                        onCheckedChange={(next) => toggleStep(step.key, next)}
+                        aria-label={step.label}
+                        className="mt-0.5"
+                      />
+                      <span className="min-w-0 space-y-0.5">
+                        <span className="block text-sm font-medium">{step.label}</span>
+                      </span>
+                    </label>
+                  </li>
+                ))}
             </ul>
 
             {selected.length === 0 ? (
               <p className="text-xs text-muted-foreground">Отметьте хотя бы один шаг, чтобы применить изменения.</p>
             ) : null}
-          </CardContent>
-        </Card>
-      ) : null}
+            {pending > 0 && (
+              <div className="st-foot">
+                <small>Выбрано шагов · {selected.length}</small>
+                <Button disabled={disabled || !selected.length} onClick={handleApply}>
+                  {applying ? 'Применяем…' : 'Применить'}
+                </Button>
+              </div>
+            )}
+          </section>
+        ) : null}
 
-      {impact ? <NginxImpactCard impact={impact} nginxSelected={nginxSelected} /> : null}
-
-      {sections ? (
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2.5">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                <Wrench size={16} aria-hidden />
-              </span>
+        {sections ? (
+          <section>
+            <h2>
+              <ClipboardCheck />
               План изменений
-            </CardTitle>
-            <CardDescription>Что добавится, изменится и останется как есть</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-5">
+            </h2>
             {pending === 0 ? (
               <p className="rounded-lg border border-dashed border-border/80 px-3 py-3 text-sm text-muted-foreground">
                 Всё, что можно обновить отсюда, уже в актуальном состоянии.
@@ -542,9 +575,10 @@ export default function ServerConfigTab() {
                 <Section title="Как это повлияет" items={sections.effect} />
               </>
             ) : null}
-          </CardContent>
-        </Card>
-      ) : null}
+          </section>
+        ) : null}
+      </div>
+      {impact ? <NginxImpactCard impact={impact} nginxSelected={nginxSelected} /> : null}
     </div>
   )
 }

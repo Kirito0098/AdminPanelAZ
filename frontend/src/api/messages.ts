@@ -14,6 +14,7 @@ export async function getMessageThreads(
   params: {
     q?: string
     unread?: boolean
+    status?: number
     limit?: number
     offset?: number
     beforeLastMessageId?: number
@@ -22,6 +23,7 @@ export async function getMessageThreads(
   return apiFetch<MessageThread[]>(
     `/messages/threads${query({
       q: params.q,
+      status: params.status,
       unread: params.unread ? 1 : undefined,
       limit: params.limit,
       offset: params.offset,
@@ -54,10 +56,40 @@ export async function getUserUnreadCount(userId: number) {
   return apiFetch<{ count: number }>(`/messages/${userId}/unread`)
 }
 
-export async function sendUserMessage(userId: number, text: string) {
+export interface MessageNote {
+  id: number
+  text: string
+  author: string
+  created_at: string
+}
+
+export function listMessageNotes(userId: number) {
+  return apiFetch<MessageNote[]>(`/messages/${userId}/notes`)
+}
+
+export function addMessageNote(userId: number, text: string) {
+  return apiFetch<MessageNote>(`/messages/${userId}/notes`, { method: 'POST', body: JSON.stringify({ text }) })
+}
+
+export function setMessageStatus(userId: number, status: number) {
+  return apiFetch<{ status: number }>(`/messages/${userId}/status`, { method: 'PATCH', body: JSON.stringify({ status }) })
+}
+
+export async function sendUserMessage(
+  userId: number,
+  text: string,
+  extra: { reply_to_id?: number; file?: File } = {},
+) {
+  if (extra.file) {
+    const body = new FormData()
+    body.append('file', extra.file)
+    body.append('text', text)
+    if (extra.reply_to_id != null) body.append('reply_to_id', String(extra.reply_to_id))
+    return apiFetch<SendMessageResult>(`/messages/${userId}/file`, { method: 'POST', body })
+  }
   return apiFetch<SendMessageResult>(`/messages/${userId}`, {
     method: 'POST',
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, reply_to_id: extra.reply_to_id }),
   })
 }
 

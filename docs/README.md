@@ -25,12 +25,12 @@
 | Наблюдение | [monitoring.md](monitoring.md), [traffic-monitoring.md](traffic-monitoring.md), [logs.md](logs.md), [server-monitor.md](server-monitor.md) | Только админ; вкладка «Трафик» — все |
 | Сеть → Узлы | [uzly.md](uzly.md) | Только админ |
 | Сеть → Прокси | [proxy-nodes.md](proxy-nodes.md) | Только админ (модуль `proxy_nodes`) |
-| Сеть → Маршрутизация | [routing-cidr.md](routing-cidr.md) | Только админ |
+| Сеть → Маршрутизация · провайдеры и снимки GitHub | [routing-cidr.md](routing-cidr.md) | Только админ |
 | Протоколы → AntiZapret | [antizapret-config.md](antizapret-config.md) | Только админ |
 | Протоколы → OpenVPN | [antizapret-config.md](antizapret-config.md#openvpn-профили-логи-и-состояние-установки) | Только админ |
 | Протоколы → AZ-WARP | [warper.md](warper.md) | Только админ |
 | Протоколы → AWG 2.0 | [awg2.md](awg2.md) | Админ (страница); пользователи — свои конфиги на Клиентах |
-| Система → Telegram | [Telegram.md](Telegram.md) | Только админ |
+| Система → Telegram · диагностика и история доставки | [Telegram.md](Telegram.md) | Только админ |
 | Система → Редактор файлов | [edit-files.md](edit-files.md) | Только админ |
 | SSH-транспорт узлов | [node-ssh-transport.md](node-ssh-transport.md) | Только админ (модуль `node_ssh_transport`) |
 | proxy_agent (установка на RU) | [proxy-agent.md](proxy-agent.md) | Только админ |

@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { RefreshCw, Wifi, WifiOff } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -6,6 +7,7 @@ import type { MonitoringService } from '@/types'
 
 interface ServiceMatrixProps {
   services: MonitoringService[]
+  allowLogs?: boolean
   allowRestart?: boolean
   onRestart?: (serviceName: string) => void
   restartingName?: string | null
@@ -26,6 +28,7 @@ function serviceStatusLabel(status: string) {
 
 export default function ServiceMatrix({
   services,
+  allowLogs = false,
   allowRestart = false,
   onRestart,
   restartingName = null,
@@ -53,6 +56,15 @@ export default function ServiceMatrix({
             <Badge variant={s.active ? 'success' : 'destructive'} className="mt-1">
               {serviceStatusLabel(s.status)}
             </Badge>
+            {!s.active && allowLogs && (
+              <Link
+                to={`/monitoring?tab=logs&log=actions&signal=${encodeURIComponent(s.name)}`}
+                state={{ fromMonitoring: true }}
+                className="mt-1 block text-xs text-primary hover:underline"
+              >
+                Открыть журнал
+              </Link>
+            )}
           </div>
           {allowRestart && onRestart && (
             <Button

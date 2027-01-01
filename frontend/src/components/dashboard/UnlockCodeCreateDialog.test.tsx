@@ -44,9 +44,16 @@ describe('UnlockCodeCreateDialog', () => {
 
     renderDialog()
 
-    const expires = await screen.findByLabelText('Срок жизни кода')
-    fireEvent.change(expires, { target: { value: '2020-01-01' } })
-    fireEvent.submit(expires.closest('form') as HTMLFormElement)
+    const expires = document.getElementById('unlock-code-expires')!
+    fireEvent.click(expires)
+    fireEvent.click(document.querySelector('[data-calendar-focus]')!)
+    // Дата могла истечь, пока форма оставалась открытой.
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3 * 86400000)
+    try {
+      fireEvent.submit(expires.closest('form') as HTMLFormElement)
+    } finally {
+      now.mockRestore()
+    }
 
     await waitFor(() => expect(api.notifyError).toHaveBeenCalled())
     expect(api.createUnlockCode).not.toHaveBeenCalled()

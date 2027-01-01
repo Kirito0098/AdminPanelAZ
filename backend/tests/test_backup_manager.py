@@ -499,3 +499,21 @@ def test_restore_on_another_server_keeps_its_own_address_and_brings_certificates
     assert (new / "mtls" / "ca.crt").read_text(encoding="utf-8") == "own"
     assert (new / "ddns.env").read_text(encoding="utf-8") == "TOKEN=own\n"
     assert result["warnings"]
+
+
+def test_pinned_archive_stays_outside_rotation(tmp_path):
+    import pytest
+    from fastapi import HTTPException
+
+    mgr = _manager(tmp_path)
+    name = mgr.create_backup(pinned=True, comment="keep")["file_name"]
+    mgr.create_backup(retention=1)
+    mgr.create_backup(retention=1)
+    assert len(mgr.list_backups()) == 2
+    assert next(item for item in mgr.list_backups() if item["file_name"] == name)["comment"] == "keep"
+    with pytest.raises(HTTPException) as error:
+        mgr.delete_backup(name)
+    assert error.value.status_code == 409
+    mgr.label_archive(name, "", False)
+    mgr.delete_backup(name)
+    assert len(mgr.list_backups()) == 1

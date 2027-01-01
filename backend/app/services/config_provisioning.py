@@ -155,6 +155,8 @@ def provision_config(
     cert_expire_days: int | None = None,
     ttl: int | None = None,
     description: str | None = None,
+    device: str | None = None,
+    os: str | None = None,
     node_clients: set[str] | None = None,
     finish_node: bool = True,
 ) -> tuple[VpnConfig, str | None, str | None]:
@@ -223,6 +225,8 @@ def provision_config(
         cert_expire_days=resolved_cert_days,
         expires_at=awg2_expires_at,
         description=description,
+        device=device,
+        os=os,
     )
     refresh_config_cert_expiry(config, adapter)
     purge_traffic_history_for_reused_name(db, node_id=node.id, client_name=client_name)

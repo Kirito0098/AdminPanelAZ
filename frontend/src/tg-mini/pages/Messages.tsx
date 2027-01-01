@@ -1,6 +1,8 @@
 import { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronLeft, Loader2, MessagesSquare, Search, Send, X } from 'lucide-react'
+import { ChevronLeft, Download, Loader2, Paperclip, MessagesSquare, Search, Send, X } from 'lucide-react'
 import { ApiError } from '@/api/client'
+import { getMessageAttachment } from '@/api/messages'
+import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { Button } from '@/components/ui/button'
 import '../styles/conversation.css'
 import { Input } from '@/components/ui/input'
@@ -30,6 +32,48 @@ const POLL_MS = 7_000
 
 function errorText(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.message : fallback
+}
+
+function ChatAttachment({ message }: { message: UserMessageItem }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [image, setImage] = useState<Blob>()
+  const [preview, setPreview] = useState('')
+  const name = message.attachment_name || 'Фото.jpg'
+  useEffect(() => {
+    if (!image) return
+    const url = URL.createObjectURL(image)
+    setPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [image])
+
+  async function open() {
+    // The subscriber feed has no user_id. Never send a bearer token to a server-provided URL.
+    const ids = message.attachment_url?.match(/\/messages\/(\d+)\/(\d+)\/attachment$/)
+    setBusy(true)
+    setError('')
+    try {
+      if (!ids || Number(ids[2]) !== message.id) throw new Error()
+      const blob = image || await getMessageAttachment(Number(ids[1]), message.id)
+      if (!image && /^image\/(png|jpeg|webp|gif)$/.test(blob.type)) setImage(blob)
+      else triggerFileDownload(blob, name)
+    } catch (err) {
+      setError(errorText(err, 'Не удалось открыть вложение. Попробуйте ещё раз.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mini-chat-file">
+      {preview && <img src={preview} alt={name} />}
+      <button type="button" disabled={busy} onClick={() => void open()}>
+        {busy ? <Loader2 className="animate-spin" /> : preview ? <Download /> : <Paperclip />}
+        <span>{preview ? 'Скачать ' : ''}{name}</span>
+      </button>
+      {error && <p role="alert">{error}</p>}
+    </div>
+  )
 }
 
 // A polling page overlaps the loaded tail. Keep messages pushed out of that page.
@@ -224,7 +268,11 @@ function ChatFeed({
                 data-incoming={!own && !(userId && message.read_by_admin_at) ? message.id : undefined}
                 className={cn('tg-mini-chat-row', own && 'is-own')}>
                 <div className={cn('tg-mini-chat-bubble', own && 'is-own')}>
-                  <p className="tg-mini-chat-text">{message.text}</p>
+                  {message.reply_text && <blockquote className="mini-chat-quote">{message.reply_text}</blockquote>}
+                  {message.attachment_url && <ChatAttachment message={message} />}
+                  {message.text && message.text !== message.attachment_name && (
+                    <p className="tg-mini-chat-text">{message.text}</p>
+                  )}
                   <p className="tg-mini-chat-time">
                     {formatDateTime(message.created_at, {
                       day: '2-digit',

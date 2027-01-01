@@ -18,6 +18,7 @@ const api = vi.hoisted(() => {
 })
 
 const usersApi = vi.hoisted(() => ({
+  previewUserDelete: vi.fn(async () => ({revision:'abc',remove:2,transfer:0,nodes:1,planned:0})),
   approveRequest: vi.fn(),
   createProvisionedUser: vi.fn(),
   createUserFromExisting: vi.fn(),
@@ -283,7 +284,7 @@ describe('UsersPage: деструктив из списка подтвержда
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Удалить' }))
 
-    await waitFor(() => expect(usersApi.deleteProvisionedUser).toHaveBeenCalledWith(1, true))
+    await waitFor(() => expect(usersApi.deleteProvisionedUser).toHaveBeenCalledWith(1, true,'abc'))
   })
 
   it('сброс трафика называет последствие, «Отмена» ничего не сбрасывает', async () => {

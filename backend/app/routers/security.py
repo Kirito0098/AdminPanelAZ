@@ -1,3 +1,5 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -75,6 +77,7 @@ def _maybe_save_portal_domain(db: Session, portal_host: str, panel_domain: str, 
 class SecuritySettingsUpdate(BaseModel):
     ip_restriction_enabled: bool | None = None
     allowed_ips: list[str] | None = None
+    allowed_ip_notes: dict[str, Annotated[str, Field(max_length=100)]] | None = None
     whitelist_firewall: bool | None = None
     block_scanners: bool | None = None
     scanner_max_attempts: int | None = Field(default=None, ge=1, le=20)

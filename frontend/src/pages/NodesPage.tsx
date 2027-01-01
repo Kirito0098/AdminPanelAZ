@@ -1,4 +1,5 @@
 import '@/components/nodes/infrastructure.css'
+import '@/components/nodes/node-tools.css'
 import { FleetNav, FleetOverview, RouteCheck } from '@/components/nodes/Fleet'
 import { Topology } from '@/components/nodes/Topology'
 import FleetHistory from '@/components/nodes/FleetHistory'
@@ -221,6 +222,8 @@ function Infrastructure() {
   // Узлы обычно уже есть в общем контексте: индикатор нужен, только когда показать нечего.
   const [loading, setLoading] = useState(() => nodes.length === 0)
   const [nodesError, setNodesError] = useState<string | null>(null)
+  const [preview, setPreview] = useState(false)
+  const resumeGroup = useRef<(() => void) | null>(null)
   const [showDialog, setShowDialog] = useState(false)
   const [editing, setEditing] = useState<Node | null>(null)
   const [name, setName] = useState('')
@@ -397,6 +400,9 @@ function Infrastructure() {
   }
 
   const closeDialog = () => {
+    setPreview(false)
+    resumeGroup.current?.()
+    resumeGroup.current = null
     setShowDialog(false)
     resetDialogForm()
   }
@@ -477,6 +483,10 @@ function Infrastructure() {
       }
     }
 
+    if (!preview) {
+      setPreview(true)
+      return
+    }
     setSubmitting(true)
     try {
       const isProxyForm = (editing && isProxyNode(editing)) || (!editing && proxyNodesEnabled && nodeKind === 'proxy')
@@ -1203,6 +1213,10 @@ function Infrastructure() {
       )}
       <div className="fl-settings" hidden={view !== 'ha'}>
         <NodeSyncGroupSection
+          onAddNode={(resume) => {
+            resumeGroup.current = resume
+            openCreate()
+          }}
           nodes={nodes}
           initialGroups={syncGroups}
           groupsLoaded={syncGroupsLoaded}
@@ -1608,14 +1622,20 @@ function Infrastructure() {
       >
         <DialogContent
           className={cn(
-            'gap-0 overflow-hidden p-0 sm:max-w-lg',
+            'nx-node flex flex-col gap-0 overflow-hidden p-0 sm:max-w-lg',
             !editing && createTransport === 'ssh' && 'sm:max-w-xl',
           )}
         >
           <DialogHeader className="space-y-1 border-b border-border/60 px-6 py-4">
             <DialogTitle className="flex items-center gap-2">
               {editing ? <Pencil size={18} /> : <Plus size={18} />}
-              {editing ? 'Редактировать узел' : 'Добавить узел'}
+              {nodeKind === 'proxy'
+                ? editing
+                  ? 'Изменить прокси'
+                  : 'Добавить прокси'
+                : editing
+                  ? 'Изменить VPN-узел'
+                  : 'Добавить VPN-узел'}
             </DialogTitle>
             <DialogDescription>
               {editing
@@ -1630,8 +1650,40 @@ function Infrastructure() {
             </DialogDescription>
           </DialogHeader>
 
-          <form noValidate onSubmit={handleSubmit} className="flex max-h-[min(80vh,720px)] flex-col">
-            <div className="space-y-5 overflow-y-auto px-6 py-4">
+          <form noValidate onSubmit={handleSubmit} className="flex min-h-0 flex-col">
+            <div className="fl-step px-6 py-3" role="status">
+              <strong>{preview ? '2 из 2 · Проверка параметров' : '1 из 2 · Параметры узла'}</strong>
+            </div>
+            {preview && (
+              <div className="fl-preview overflow-y-auto">
+                <div className="nx-summary">
+                  <b>
+                    {name.trim()} · {nodeKind === 'proxy' ? 'Прокси' : 'VPN'}
+                  </b>
+                  {editing && editing.name !== name.trim() && <p>Прежнее имя · {editing.name}</p>}
+                  {editing && !editing.is_local && (editing.host !== host || editing.port !== port) && (
+                    <p>
+                      Было · {editing.host}:{editing.port}
+                    </p>
+                  )}
+                  {editing && nodeKind === 'vpn' && <p>Имя в портале · {portalLabel.trim() || name.trim()}</p>}
+                  {nodeKind === 'proxy' && (
+                    <p>
+                      Привязка ·{' '}
+                      {proxyLinkSelectorOptions(nodes, syncGroups).find((opt) => opt.key === linkSelectorValue)
+                        ?.label || 'нет'}
+                    </p>
+                  )}
+                  <p>
+                    {editing?.is_local
+                      ? 'Локальный сервер'
+                      : host.trim() + ':' + port + ' · ' + (editing?.transport || createTransport).toUpperCase()}
+                  </p>
+                  {editing && !editing.is_local && <p>{apiKey ? 'Ключ будет заменён' : 'Ключ сохранится'}</p>}
+                </div>
+              </div>
+            )}
+            <div hidden={preview} className="nx-fields space-y-5 overflow-y-auto px-6 py-4">
               {!editing && (
                 <div className={cn('grid gap-3', proxyNodesEnabled ? 'sm:grid-cols-2' : 'grid-cols-1')}>
                   {proxyNodesEnabled && (
@@ -1941,12 +1993,19 @@ function Infrastructure() {
               <Button type="button" variant="outline" onClick={closeDialog} disabled={submitting}>
                 Отмена
               </Button>
+              {preview && (
+                <Button type="button" variant="outline" onClick={() => setPreview(false)} disabled={submitting}>
+                  Назад
+                </Button>
+              )}
               <Button type="submit" disabled={submitting}>
                 {submitting ? (
                   <>
                     <Loader2 size={16} className="animate-spin" />
                     Сохранение...
                   </>
+                ) : !preview ? (
+                  'Проверить'
                 ) : editing ? (
                   'Сохранить'
                 ) : (

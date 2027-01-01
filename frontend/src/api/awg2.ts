@@ -84,3 +84,13 @@ export async function refreshAwg2ClientRoutes(payload: { dry_run?: boolean }) {
 export function downloadAwg2Backup() {
   return apiFetchResponse('/awg2/backup', { method: 'POST' })
 }
+
+export interface Awg2TunnelTraffic {
+  received: number[]
+  sent: number[]
+  online: number
+}
+
+export function getAwg2Traffic() {
+  return apiFetch<{node_id:number,start:string,vpn:Awg2TunnelTraffic,antizapret:Awg2TunnelTraffic}>('/awg2/traffic')
+}

@@ -168,7 +168,12 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
   const [settings, setSettings] = useState<SecuritySettings | null>(null)
   // Набранные лимиты живут отдельно от ответа сервера: переключатели рядом его заменяют.
   const [limitsDraft, setLimitsDraft] = useState<Partial<SecuritySettings>>({})
-  const [allowedIps, setAllowedIps] = useState('')
+  const [addressList, setAddressList] = useState<string[]>([])
+  const [pendingIp, setPendingIp] = useState('')
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  const [scope, setScope] = useState('all')
+  const [units, setUnits] = useState<Record<string, number>>({})
+  const allowedIps = [...addressList, pendingIp].join(', ')
   const [bans, setBans] = useState<ScannerBan[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -219,7 +224,9 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
     try {
       const s = await getSecuritySettings()
       setSettings(s)
-      setAllowedIps(s.allowed_ips.join(', '))
+      setAddressList([...new Set(s.allowed_ips)])
+      setNotes(s.allowed_ip_notes ?? {})
+      setPendingIp('')
       const [b, ipInfo, activeSessions, hooks, audit] = await Promise.allSettled([
         getScannerBans(),
         getClientIp(),
@@ -281,7 +288,16 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
   }, [load])
 
   const ipRestrictionActive = settings?.ip_restriction_enabled ?? false
-  const allowlistParse = parseAllowlistInput(allowedIps)
+  const pending = parseAllowlistInput(pendingIp)
+  const allowlistParse = { entries: [...new Set([...addressList, ...pending.entries])], invalid: pending.invalid }
+  const collect = () => {
+    if (!pending.entries.length || pending.invalid.length || saving) return
+    setAddressList(allowlistParse.entries)
+    setPendingIp('')
+  }
+  const notesChanged = allowlistParse.entries.some(
+    (ip) => (notes[ip] ?? '').trim() !== (settings?.allowed_ip_notes?.[ip] ?? ''),
+  )
   const allowlistError = allowlistSaveError(allowlistParse, ipRestrictionActive)
 
   const loadBans = async () => {
@@ -350,11 +366,16 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
     try {
       const updated = await updateSecuritySettings({
         ...patch,
+        ...(patch.allowed_ips && notesChanged
+          ? { allowed_ip_notes: Object.fromEntries(patch.allowed_ips.map((ip) => [ip, notes[ip]?.trim() || ''])) }
+          : {}),
         ...(confirmOwnLockout ? { confirm_own_lockout: true } : {}),
       })
       setSettings(updated)
-      if (patch.allowed_ips) {
-        setAllowedIps(updated.allowed_ips.join(', '))
+      if (patch.allowed_ips || patch.allowed_ip_notes) {
+        setAddressList([...new Set(updated.allowed_ips)])
+        setPendingIp('')
+        setNotes(updated.allowed_ip_notes ?? {})
       }
       if (Object.keys(limitsDraft).some((key) => key in patch)) setLimitsDraft({})
       success('Настройки безопасности сохранены')
@@ -409,7 +430,12 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
       notifyError(allowlistError)
       return
     }
-    const patch = part === 'protection' ? limitsDraft : { allowed_ips: allowlistParse.entries }
+    const patch =
+      part === 'protection'
+        ? limitsDraft
+        : notesChanged && sameJson(allowlistParse.entries, settings.allowed_ips)
+          ? { allowed_ip_notes: Object.fromEntries(addressList.map((ip) => [ip, notes[ip]?.trim() || ''])) }
+          : { allowed_ips: allowlistParse.entries }
     void persistSettings({ settings, allowedIps }, patch)
   }
 
@@ -437,7 +463,7 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
       saveWithSettingsPatch({ ip_restriction_enabled: false })
       return
     }
-    const parsed = parseAllowlistInput(allowedIps)
+    const parsed = allowlistParse
     const issue = allowlistSaveError(parsed, true)
     if (issue) {
       notifyError(issue)
@@ -492,7 +518,8 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
       auditSyslogHost !== savedAudit.syslog_host ||
       Boolean(auditSecret) ||
       !sameJson(auditStream, savedAudit))
-  const addressesChanged = !!settings && allowedIps.trim() !== settings.allowed_ips.join(', ')
+  const addressesChanged =
+    !!settings && (!!pendingIp.trim() || notesChanged || addressList.join(', ') !== settings.allowed_ips.join(', '))
   const thresholdsChanged = (Object.keys(limitsDraft) as (keyof SecuritySettings)[]).some(
     (key) => limitsDraft[key] !== settings?.[key],
   )
@@ -604,11 +631,67 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
   if (!settings) return null
 
   const term = query.trim().toLowerCase()
-  const matchingSessions = sessions.filter((session) =>
-    [session.username, session.remote_addr, session.user_agent].join(' ').toLowerCase().includes(term),
+  const me = sessions.find((x) => x.is_current)?.username
+  const others = sessions.filter((x) => me && x.username === me && !x.is_current)
+  const matchingSessions = sessions.filter(
+    (session) =>
+      (scope === 'all' ||
+        (scope === 'mine'
+          ? session.username === me
+          : /android|iphone|mobile/i.test(session.user_agent ?? '') === (scope === 'mobile'))) &&
+      [session.username, session.remote_addr, session.user_agent].join(' ').toLowerCase().includes(term),
   )
   const matchingBans = bans.filter((ban) => ban.ip.toLowerCase().includes(term))
   const form = { ...settings, ...limitsDraft }
+  const timeControl = (
+    key: 'scanner_ban_seconds' | 'scanner_window_seconds' | 'ip_blocked_dwell_seconds',
+    id: string,
+    title: string,
+    min: number,
+    max: number,
+  ) => {
+    const unit = units[key] ?? 1
+    const scale = unit === 1 ? 'сек' : unit === 60 ? 'мин' : 'ч'
+    return (
+      <div className="space-y-1.5">
+        <Label htmlFor={id} className="text-xs">
+          {title}, {scale}
+        </Label>
+        <div className="sc-time">
+          <Input
+            id={id}
+            type="number"
+            step="any"
+            min={min / unit}
+            max={max / unit}
+            disabled={saving}
+            value={form[key] / unit}
+            onChange={(event) =>
+              setLimitsDraft({ ...limitsDraft, [key]: Math.round(Number(event.target.value) * unit) })
+            }
+          />
+          <select
+            aria-label={'Единица · ' + title}
+            value={unit}
+            onChange={(event) => setUnits({ ...units, [key]: Number(event.target.value) })}
+          >
+            <option value={1}>сек</option>
+            <option value={60}>мин</option>
+            <option value={3600}>ч</option>
+          </select>
+        </div>
+        <small>
+          От {formatRemainingSeconds(min)} до {formatRemainingSeconds(max)}
+        </small>
+      </div>
+    )
+  }
+  const valid = (value: number, min: number, max: number) => Number.isInteger(value) && value >= min && value <= max
+  const invalidThreshold =
+    !valid(form.scanner_max_attempts, 1, 20) ||
+    !valid(form.scanner_ban_seconds, 60, 86400) ||
+    !valid(form.scanner_window_seconds, 10, 3600) ||
+    !valid(form.ip_blocked_dwell_seconds, 30, 3600)
 
   return (
     <div className="space-y-4">
@@ -631,11 +714,7 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
               Ваш IP <b>{clientIp || 'не определён'}</b>
             </span>
             {clientIp && !allowlistParse.entries.includes(clientIp) && (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => setAllowedIps([allowedIps.trim(), clientIp].filter(Boolean).join(', '))}
-              >
+              <button type="button" disabled={saving} onClick={() => setAddressList([...addressList, clientIp])}>
                 Добавить мой IP
               </button>
             )}
@@ -660,18 +739,55 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
 
                 <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-4">
                   <Label htmlFor="allowed-ips">Разрешённые адреса</Label>
-                  <Input
-                    id="allowed-ips"
-                    disabled={saving}
-                    value={allowedIps}
-                    onChange={(e) => setAllowedIps(e.target.value)}
-                    placeholder="192.168.1.0/24, 10.0.0.1"
-                    className="w-full font-mono text-sm"
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Несколько адресов через запятую, пробел или с новой строки. Подсеть:{' '}
-                    <code className="text-foreground">192.168.1.0/24</code> — вся домашняя сеть.
-                  </p>
+                  {addressList.map((ip) => (
+                    <div key={ip} className="sc-entry">
+                      <div>
+                        <code>{ip}</code>
+                        {ip === clientIp && <Badge variant="secondary">Ваш IP</Badge>}
+                      </div>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        disabled={saving}
+                        aria-label={'Комментарий ' + ip}
+                        placeholder="Комментарий"
+                        value={notes[ip] ?? ''}
+                        onChange={(e) => setNotes({ ...notes, [ip]: e.target.value })}
+                      />
+                      <Button
+                        disabled={saving}
+                        size="sm"
+                        variant="ghost"
+                        aria-label={'Удалить ' + ip}
+                        onClick={() => setAddressList(addressList.filter((x) => x !== ip))}
+                      >
+                        <X size={15} />
+                      </Button>
+                    </div>
+                  ))}
+                  <div className="sc-add">
+                    <Input
+                      id="allowed-ips"
+                      disabled={saving}
+                      value={pendingIp}
+                      onChange={(e) => setPendingIp(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          collect()
+                        }
+                      }}
+                      placeholder="IP или подсеть"
+                    />
+                    <Button
+                      variant="outline"
+                      disabled={saving || !pending.entries.length || !!pending.invalid.length}
+                      onClick={collect}
+                    >
+                      Добавить
+                    </Button>
+                  </div>
+                  <small>Можно вставить несколько адресов через запятую или пробел.</small>
                   {allowlistError ? (
                     <p className="text-xs text-destructive">{allowlistError}</p>
                   ) : (
@@ -703,19 +819,30 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
                       disabled={saving || !settings.whitelist_firewall_applicable || !settings.firewall_tools_ready}
                       onCheckedChange={(checked) => saveWithSettingsPatch({ whitelist_firewall: checked })}
                     />
-
-                    <div className="flex flex-col-reverse gap-2 border-t border-border/70 pt-3 sm:flex-row sm:justify-end">
-                      <Button
-                        onClick={save}
-                        disabled={saving || !addressesChanged || Boolean(allowlistError)}
-                        className="w-full sm:w-auto"
-                      >
-                        <Save size={16} />
-                        {saving ? 'Сохранение...' : 'Сохранить'}
-                      </Button>
-                    </div>
                   </>
                 )}
+                <div className="sc-actions">
+                  {addressesChanged && (
+                    <>
+                      <small>Есть изменения</small>
+                      <Button
+                        variant="outline"
+                        disabled={saving}
+                        onClick={() => {
+                          setNotes(settings.allowed_ip_notes ?? {})
+                          setAddressList([...new Set(settings.allowed_ips)])
+                          setPendingIp('')
+                        }}
+                      >
+                        Отменить
+                      </Button>
+                    </>
+                  )}
+                  <Button onClick={save} disabled={saving || !addressesChanged || Boolean(allowlistError)}>
+                    <Save size={16} />
+                    Сохранить
+                  </Button>
+                </div>
               </CardContent>
             </Card>
 
@@ -865,6 +992,39 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
               </div>
 
               {settings.block_scanners && (
+                <div className="sc-presets">
+                  Режим защиты
+                  {(
+                    [
+                      ['Мягкий', 12, 60, 600],
+                      ['Обычный', 8, 60, 1800],
+                      ['Строгий', 4, 120, 3600],
+                    ] as const
+                  ).map(([label, scanner_max_attempts, scanner_window_seconds, scanner_ban_seconds]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      disabled={saving}
+                      aria-pressed={
+                        form.scanner_max_attempts === scanner_max_attempts &&
+                        form.scanner_window_seconds === scanner_window_seconds &&
+                        form.scanner_ban_seconds === scanner_ban_seconds
+                      }
+                      onClick={() =>
+                        setLimitsDraft((prev) => ({
+                          ...prev,
+                          scanner_max_attempts,
+                          scanner_window_seconds,
+                          scanner_ban_seconds,
+                        }))
+                      }
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {settings.block_scanners && (
                 <div className="grid grid-cols-1 gap-3 rounded-lg border border-border/70 bg-muted/20 p-4 sm:grid-cols-2 md:grid-cols-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="scanner-max" className="text-xs">
@@ -883,68 +1043,35 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
                     />
                     <p className="text-[11px] text-muted-foreground">До блокировки</p>
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="scanner-ban" className="text-xs">
-                      Блокировка, сек
-                    </Label>
-                    <Input
-                      id="scanner-ban"
-                      type="number"
-                      disabled={saving}
-                      min={60}
-                      max={86400}
-                      value={form.scanner_ban_seconds}
-                      onChange={(e) =>
-                        setLimitsDraft((prev) => ({ ...prev, scanner_ban_seconds: Number(e.target.value) }))
-                      }
-                    />
-                    <p className="text-[11px] text-muted-foreground">
-                      {formatRemainingSeconds(form.scanner_ban_seconds)}
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="scanner-window" className="text-xs">
-                      Окно, сек
-                    </Label>
-                    <Input
-                      id="scanner-window"
-                      type="number"
-                      disabled={saving}
-                      min={10}
-                      max={3600}
-                      value={form.scanner_window_seconds}
-                      onChange={(e) =>
-                        setLimitsDraft((prev) => ({ ...prev, scanner_window_seconds: Number(e.target.value) }))
-                      }
-                    />
-                    <p className="text-[11px] text-muted-foreground">Период подсчёта</p>
-                  </div>
+                  {timeControl('scanner_ban_seconds', 'scanner-ban', 'Блокировка', 60, 86400)}
+                  {timeControl('scanner_window_seconds', 'scanner-window', 'Окно', 10, 3600)}
                 </div>
               )}
 
               {settings.block_ip_blocked_dwell && settings.ip_restriction_enabled && (
                 <div className="max-w-sm space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-4">
-                  <Label htmlFor="dwell-seconds" className="text-xs">
-                    Макс. время на странице блокировки, сек
-                  </Label>
-                  <Input
-                    id="dwell-seconds"
-                    type="number"
-                    disabled={saving}
-                    min={30}
-                    max={3600}
-                    value={form.ip_blocked_dwell_seconds}
-                    onChange={(e) =>
-                      setLimitsDraft((prev) => ({ ...prev, ip_blocked_dwell_seconds: Number(e.target.value) }))
-                    }
-                  />
-                  <p className="text-[11px] text-muted-foreground">Сколько можно «висеть» на странице отказа</p>
+                  {timeControl(
+                    'ip_blocked_dwell_seconds',
+                    'dwell-seconds',
+                    'Макс. время на странице блокировки',
+                    30,
+                    3600,
+                  )}
                 </div>
               )}
 
               {scannerDetailsVisible && (
                 <div className="flex flex-col-reverse gap-2 border-t border-border/70 pt-3 sm:flex-row sm:justify-end">
-                  <Button onClick={save} disabled={saving || !thresholdsChanged} className="w-full sm:w-auto">
+                  {thresholdsChanged && (
+                    <Button variant="outline" disabled={saving} onClick={() => setLimitsDraft({})}>
+                      Отменить
+                    </Button>
+                  )}
+                  <Button
+                    onClick={save}
+                    disabled={saving || !thresholdsChanged || invalidThreshold || !!allowlistError}
+                    className="w-full sm:w-auto"
+                  >
                     <Save size={16} />
                     {saving ? 'Сохранение...' : 'Сохранить'}
                   </Button>
@@ -970,6 +1097,14 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
+            <select aria-label="Фильтр сеансов" value={scope} onChange={(e) => setScope(e.target.value)}>
+              <option value="all">Все сеансы</option>
+              <option value="mine" disabled={!me}>
+                Мои
+              </option>
+              <option value="mobile">Мобильные</option>
+              <option value="desktop">Компьютеры</option>
+            </select>
             <button
               type="button"
               disabled={refreshing}
@@ -984,6 +1119,39 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
             >
               {refreshing ? 'Обновление…' : 'Обновить'}
             </button>
+            {others.length > 0 && (
+              <Button
+                variant="outline"
+                disabled={!!revokingSession || !!sessionsError}
+                onClick={() =>
+                  confirm({
+                    title: 'Завершить остальные сеансы?',
+                    description:
+                      'Аккаунт ' +
+                      me +
+                      ' · сеансов для отключения: ' +
+                      others.length +
+                      '. Этот сеанс и другие пользователи останутся в сети.',
+                    confirmLabel: 'Завершить сеансы',
+                    destructive: true,
+                    onConfirm: async () => {
+                      setRevokingSession('others')
+                      try {
+                        for (const session of others) await revokeActiveWebSession(session.session_id)
+                        success('Остальные сеансы завершены')
+                      } catch {
+                        notifyError('Не все сеансы удалось завершить')
+                      } finally {
+                        await loadSessions()
+                        setRevokingSession(null)
+                      }
+                    },
+                  })
+                }
+              >
+                Завершить остальные сеансы
+              </Button>
+            )}
           </div>
 
           <div className="sc-pair">
@@ -1024,7 +1192,7 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
                             size="sm"
                             variant="outline"
                             className="gap-1.5"
-                            disabled={revokingSession === s.session_id}
+                            disabled={!!revokingSession}
                             onClick={() => confirmRevokeSession(s)}
                           >
                             <LogOut size={14} />

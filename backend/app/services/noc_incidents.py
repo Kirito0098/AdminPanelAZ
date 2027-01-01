@@ -8,7 +8,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
 from app.models import AlertRule, AlertRuleMetric, CidrDbRefreshLog, Node, NodeStatus
-from app.schemas import MonitoringNodeSummary, NocIncidentItem, NocIncidentsResponse
+from app.schemas import MonitoringNodeSummary, NocIncidentItem
+from app.services.monitoring_journal import Feed, client_signals, reconcile
 from app.services.alert_rules import format_rule_condition
 from app.services.monitoring_overview import _build_node_summary, _collect_nodes_monitoring_data
 from app.services.node_manager import _resolve_active_node, is_vpn_node, node_metadata_dict
@@ -58,16 +59,19 @@ def _alert_severity(metric: AlertRuleMetric | str) -> str:
     return "warning"
 
 
-def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse:
+def build_noc_incidents(db: Session, *, limit: int = 20) -> Feed:
     limit = max(1, min(100, int(limit)))
     now = _utcnow()
     items: list[NocIncidentItem] = []
+    recovered: set[str] = set()
 
     rules_checked = get_settings().alert_rules_enabled and get_feature_service().is_enabled("alert_rules")
     alert_since = now - timedelta(days=_ALERT_WINDOW_DAYS)
     for rule in db.query(AlertRule).order_by(AlertRule.last_triggered_at.desc()).all():
         triggered = _as_naive_utc(rule.last_triggered_at)
         active = rules_checked and rule.enabled and rule.active_since is not None
+        if rules_checked and rule.enabled and not active:
+            recovered.add(f"alert:{rule.id}")
         if not active and (triggered is None or triggered < alert_since):
             continue
         items.append(
@@ -105,6 +109,10 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
         status = node.status.value
         summary = summary_by_id.get(node.id)
         error = summary.error if summary else None
+        if status == NodeStatus.online.value and summary and not error:
+            recovered.update((f"node_offline:{node.id}", f"node_error:{node.id}"))
+            if summary.health_level == "ok":
+                recovered.add(f"node_unhealthy:{node.id}")
         if status != NodeStatus.online.value:
             unknown = status == NodeStatus.unknown.value
             items.append(
@@ -152,6 +160,7 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
         if active_payload is not None:
             for service in active_payload["services"]:
                 if service.active:
+                    recovered.add(f"service_down:{active.id}:{service.name}")
                     continue
                 name = service.name or "unknown"
                 items.append(
@@ -198,6 +207,11 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
             )
         )
 
+    if get_feature_service().is_enabled("traffic_sync"):
+        anomalies, observed = client_signals(db, now, nodes)
+        items.extend(anomalies)
+        recovered.update(observed)
+
     # What is broken now comes first, then the newest.
     items.sort(key=lambda item: (not item.resolved, item.at or now), reverse=True)
-    return NocIncidentsResponse(items=items[:limit], generated_at=now)
+    return reconcile(db, items, recovered, now, limit)

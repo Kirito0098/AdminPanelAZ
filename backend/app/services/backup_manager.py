@@ -190,6 +190,8 @@ class BackupManager:
             metadata = self._read_metadata(path)
             result.append({
                 "file_name": path.name,
+                "comment": str(metadata.get("comment") or "")[:120],
+                "pinned": metadata.get("pinned") is True,
                 "size_bytes": stat.st_size,
                 "created_at": metadata.get("created_at")
                 or datetime.fromtimestamp(stat.st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -205,6 +207,8 @@ class BackupManager:
         include_configs: bool = False,
         config_contents: dict[str, str] | None = None,
         retention: int = 5,
+        comment: str = "",
+        pinned: bool = False,
         awg2_archive: bytes | None = None,
         node: dict | None = None,
     ) -> dict:
@@ -235,6 +239,8 @@ class BackupManager:
             raise
 
         metadata = {
+            "comment": comment.strip(),
+            "pinned": pinned,
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "components": components,
             "summary": ",".join(summary_parts),
@@ -731,8 +737,18 @@ class BackupManager:
     def restore_backup(self, file_name: str) -> dict:
         return self.apply_restore_payload(self.load_restore_payload(file_name))
 
+    def label_archive(self, file_name: str, comment: str, pinned: bool) -> None:
+        path = self._resolve_archive(file_name)
+        metadata = self._read_metadata(path)
+        if not metadata:
+            raise HTTPException(409, "Нет описания архива. Проверьте целостность копии")
+        metadata.update(comment=comment.strip(), pinned=pinned)
+        atomic_write_bytes(backup_meta_path(path), json.dumps(metadata, ensure_ascii=False).encode("utf-8"))
+
     def delete_backup(self, file_name: str) -> None:
         archive_path = self._resolve_archive(file_name)
+        if self._read_metadata(archive_path).get("pinned") is True:
+            raise HTTPException(409, "Сначала открепите архив")
         archive_path.unlink(missing_ok=True)
         backup_meta_path(archive_path).unlink(missing_ok=True)
         archive_path.with_suffix(".json").unlink(missing_ok=True)
@@ -874,7 +890,8 @@ class BackupManager:
         for pattern in (self.ARCHIVE_SUFFIX, self.ENCRYPTED_ARCHIVE_SUFFIX):
             for name in glob.glob(str(self.backup_root / f"*{pattern}")):
                 try:
-                    dated.append((os.path.getmtime(name), name))
+                    if self._read_metadata(Path(name)).get("pinned") is not True:
+                        dated.append((os.path.getmtime(name), name))
                 except OSError:
                     continue
         dated.sort(reverse=True)
@@ -888,8 +905,10 @@ class BackupManager:
         ]
         for old in doomed:
             try:
-                os.remove(old)
                 old_path = Path(old)
+                if self._read_metadata(old_path).get("pinned") is True:
+                    continue
+                os.remove(old)
                 backup_meta_path(old_path).unlink(missing_ok=True)
                 old_path.with_suffix(".json").unlink(missing_ok=True)
             except OSError as exc:
