@@ -413,7 +413,7 @@ export default function UserConfigsSection({ userId, card, onRefresh, onDirtyCha
           if (!open) setFilePick(null)
         }}
       >
-        <DialogContent className="max-w-md">
+        <DialogContent className="ru-profile-files max-w-md">
           <DialogHeader>
             <DialogTitle>Скачать профиль</DialogTitle>
             <DialogDescription>
@@ -425,7 +425,7 @@ export default function UserConfigsSection({ userId, card, onRefresh, onDirtyCha
               <div key={file.path} className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium">{fileLabel(file)}</p>
-                  <p className="truncate text-[11px] text-muted-foreground">{fileDisplayName(file)}</p>
+                  <p className="break-all text-[11px] text-muted-foreground">{fileDisplayName(file)}</p>
                 </div>
                 <Button type="button" size="sm" variant="outline" onClick={() => void pickFile(file)}>
                   <Download size={14} />

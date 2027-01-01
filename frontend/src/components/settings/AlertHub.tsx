@@ -24,6 +24,7 @@ import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { formatDateTime, parseTimestamp } from '@/lib/datetime'
 import type { AdminNotifySettings } from '@/types'
 import NocScheduleCard from './NocScheduleCard'
+import DeliverySchedule from './DeliverySchedule'
 import './monitoring.css'
 import './alertHub.css'
 
@@ -447,7 +448,10 @@ export default function AlertHub({ children }: { children: ReactNode }) {
         ))}
       </nav>
       {tab === 'schedule' ? (
-        <Schedule />
+        <>
+          <DeliverySchedule />
+          <Schedule />
+        </>
       ) : tab === 'history' ? (
         <section>
           <div className="ah-line">

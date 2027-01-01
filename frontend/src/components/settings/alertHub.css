@@ -123,3 +123,10 @@ html:not(.dark) .ah [data-result=skip]{color:#895000}
 .ah-dialog .ah-line b{text-align:right}
 .ah .ah-schedule .pf-fields{display:grid;gap:10px}
 @container(max-width:850px){.ah .ah-event summary{grid-template-columns:14px 1fr 1fr}.ah .ah-summary a b{font-size:16px}}
+.rnotify.ah .ah-schedule section>label:has(select) {
+ display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0
+}
+.rnotify.ah .ah-schedule .ah-line:has(>[role=switch]),
+.rnotify.ah section>.ah-line:has(>[role=switch]) {
+ display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center
+}

@@ -255,7 +255,7 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
             label="Имена конфигов"
             value={
               quota == null
-                ? `${configCount} / общий`
+                ? String(configCount)
                 : `${configCount} / ${quota === 0 ? '∞' : quota}`
             }
             hint={quota == null ? 'общий лимит панели' : quota === 0 ? 'без лимита' : 'лимит имён'}

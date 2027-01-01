@@ -1,4 +1,5 @@
 import MaintenanceHistory from './MaintenanceHistory'
+import GeoIpPanel from './GeoIpPanel'
 import StorageDesk from './StorageDesk'
 import './RelayOperations.css'
 import { getNodeHaRole } from '@/lib/nodeHa'
@@ -9,8 +10,6 @@ import {
   AlertTriangle,
   Copy,
   FolderOpen,
-  MapPin,
-  RefreshCw,
   RotateCcw,
   Save,
   ServerCrash,
@@ -21,7 +20,6 @@ import {
 import {
   ApiError,
   cancelServerReboot,
-  getGeoIpStatus,
   getNodes,
   getPendingServerReboots,
   getRetentionSettings,
@@ -59,10 +57,9 @@ import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { useProgress } from '@/context/ProgressContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { copyText } from '@/lib/clipboard'
-import { DOCS } from '@/lib/docsUrls'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { cn } from '@/lib/utils'
-import type { AppSettings, GeoIpStatus, Node, RetentionSettings, ServerRebootPendingItem } from '@/types'
+import type { AppSettings, Node, RetentionSettings, ServerRebootPendingItem } from '@/types'
 
 const SERVICES = [
   'openvpn-server@antizapret-udp',
@@ -201,20 +198,6 @@ function MaintenancePart({
   const [purgingPhotos, setPurgingPhotos] = useState(false)
   const [retentionError, setRetentionError] = useState(false)
   const [retentionSaving, setRetentionSaving] = useState(false)
-  const [geoIpStatus, setGeoIpStatus] = useState<GeoIpStatus | null>(null)
-  const [geoIpLoading, setGeoIpLoading] = useState(false)
-
-  const loadGeoIpStatus = useCallback(async () => {
-    setGeoIpLoading(true)
-    try {
-      setGeoIpStatus(await getGeoIpStatus())
-    } catch {
-      setGeoIpStatus(null)
-    } finally {
-      setGeoIpLoading(false)
-    }
-  }, [])
-
   const loadRetention = useCallback(() => {
     setRetentionError(false)
     void getRetentionSettings()
@@ -228,8 +211,7 @@ function MaintenancePart({
   useEffect(() => {
     if (part !== 'storage') return
     loadRetention()
-    void loadGeoIpStatus()
-  }, [part, loadRetention, loadGeoIpStatus])
+  }, [part, loadRetention])
 
   const loadNodes = useCallback(() => {
     setNodesError(false)
@@ -486,7 +468,6 @@ function MaintenancePart({
     }
   }
 
-  const geoLoaded = geoIpStatus?.loaded ?? false
   const activePresetId = retention
     ? RETENTION_PRESETS.find(
         (p) =>
@@ -823,83 +804,7 @@ function MaintenancePart({
               )}
             </section>
           }
-          geo={
-            <>
-              <section>
-                <div className="st-line">
-                  <h2>
-                    <MapPin />
-                    Локальные базы GeoIP
-                  </h2>
-                  <span>
-                    {geoIpLoading
-                      ? 'Проверяем…'
-                      : geoIpStatus
-                        ? geoLoaded
-                          ? 'Локальная база'
-                          : 'Онлайн-сервис'
-                        : 'Нет данных'}
-                  </span>
-                </div>
-                {(['city', 'asn'] as const).map((key) => {
-                  const size = geoIpStatus?.[`${key}_bytes`]
-                  const modified = geoIpStatus?.[`${key}_mtime`]
-                  return (
-                    <div className="st-line st-divider" key={key}>
-                      <div>
-                        <b>GeoLite2 {key === 'city' ? 'City' : 'ASN'}</b>
-                        <small>{key === 'city' ? 'География подключений' : 'Сети и провайдеры'}</small>
-                      </div>
-                      <div>
-                        <b>
-                          {size != null
-                            ? (size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' МБ'
-                            : !geoIpStatus
-                              ? '—'
-                              : geoIpStatus[`${key}_mmdb_exists`]
-                                ? 'На диске'
-                                : 'Нет файла'}
-                        </b>
-                        {modified != null && (
-                          <small>Изменён {new Date(modified * 1000).toLocaleDateString('ru-RU')}</small>
-                        )}
-                      </div>
-                    </div>
-                  )
-                })}
-                <div className="st-line st-divider">
-                  <small>
-                    {!geoIpStatus && !geoIpLoading ? 'Не удалось получить состояние баз' : 'Файлы на сервере панели'}
-                  </small>
-                  <Button variant="outline" disabled={geoIpLoading} onClick={() => void loadGeoIpStatus()}>
-                    <RefreshCw size={16} className={geoIpLoading ? 'animate-spin' : ''} />
-                    Проверить файлы
-                  </Button>
-                </div>
-              </section>
-              <aside>
-                <section>
-                  <h2>
-                    <FolderOpen />
-                    Установка и обновление
-                  </h2>
-                  <small>
-                    Поместите файлы GeoLite2 по указанным путям и перезапустите панель для загрузки новых версий.
-                  </small>
-                  {[geoIpStatus?.city_mmdb_path, geoIpStatus?.asn_mmdb_path].map((path, i) =>
-                    path ? (
-                      <code className="break-all text-xs" key={i}>
-                        {path}
-                      </code>
-                    ) : null,
-                  )}
-                  <a href={DOCS.geoIp} target="_blank" rel="noreferrer" className="text-primary hover:underline">
-                    Инструкция по GeoIP
-                  </a>
-                </section>
-              </aside>
-            </>
-          }
+          geo={<GeoIpPanel locked={haReplicaReadonly} copyPath={copyPath} />}
           photos={
             <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border bg-card/50 p-3">
               <div className="min-w-0">

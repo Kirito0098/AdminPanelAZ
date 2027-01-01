@@ -168,7 +168,14 @@ export default function StorageDesk({
       <div className="st-line">
         <nav className="st-picks" aria-label="Хранение данных">
           {tabs.map((label, i) => (
-            <button key={label} aria-pressed={tab === i} onClick={() => go(i)}>
+            <button
+              key={label}
+              aria-pressed={tab === i}
+              onClick={() => {
+                go(i)
+                if (i === 3) refresh((v) => v + 1)
+              }}
+            >
               {label}
               {i === 1 && dirty ? ' •' : ''}
             </button>

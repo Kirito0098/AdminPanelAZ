@@ -160,6 +160,10 @@ def test_router_endpoints_reject_non_admin(env):
     env.current["id"] = env.ids["normal"]
     endpoints = [
         ("get", "/api/notifications", None),
+        ("get", "/api/notifications/policy", None),
+        ("put", "/api/notifications/policy", {"revision": 0, "policy": {}}),
+        ("post", "/api/notifications/policy/work", {"node_id": 1, "minutes": 10, "reason": "tests"}),
+        ("delete", "/api/notifications/policy/work/1", None),
         ("get", "/api/notifications/preferences", None),
         ("put", "/api/notifications/preferences", {"categories": {}}),
         ("get", "/api/notifications/admins", None),
@@ -359,3 +363,15 @@ def test_state_endpoint_writes_action_log_only_on_success(env):
     assert "hidden=True" in (logs[0].details or "")
     assert "секрет" not in (logs[0].details or "")
     session.close()
+
+
+def test_delivery_policy_revision_and_limits(env):
+    url = "/api/notifications/policy"
+    data = env.client.get(url).json()
+    assert data["revision"] == 0 and not data["policy"]["enabled"]
+    update = {"revision": 0, "policy": {**data["policy"], "enabled": True, "limit": 501}}
+    assert env.client.put(url, json=update).status_code == 422
+    update["policy"]["limit"] = 20
+    assert env.client.put(url, json=update).status_code == 200
+    assert env.client.put(url, json=update).status_code == 409
+    assert env.client.get(url).json()["policy"] == update["policy"]

@@ -11,7 +11,7 @@ import { DOCS } from '@/lib/docsUrls'
 import type { WarperHealthResponse } from '@/types'
 import { cn } from '@/lib/utils'
 import { useState } from 'react'
-import { warperSwitchOffDialog, warperToggleLabel } from './utils'
+import { hasPartialInstallation, warperSwitchOffDialog, warperToggleLabel } from './utils'
 
 interface WarperHeroProps {
   health: WarperHealthResponse | null
@@ -30,7 +30,7 @@ function statusMeta(health: WarperHealthResponse | null) {
   }
   if (!health.installed) {
     return {
-      label: health.missing_components?.length ? 'Неполная установка' : 'Не установлен',
+      label: hasPartialInstallation(health) ? 'Неполная установка' : 'Не установлен',
       variant: 'warning' as const,
       dot: 'bg-amber-500',
     }

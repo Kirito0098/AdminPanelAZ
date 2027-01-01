@@ -271,7 +271,13 @@ div:has(+.rp-modal){backdrop-filter:blur(5px);background:#07070b99}
 @media(max-width:760px){
  .rp-modal{--inset:12px;--rhythm:12px}
  .rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.grid{grid-template-columns:1fr 1fr;row-gap:12px}
- .rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.grid>div:last-child{grid-column:1/-1;border:none;display:flex;align-items:center;gap:8px}
+ .rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.grid>div:last-child{
+  grid-column:1/-1;border:none;display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 8px
+ }
+ .rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.grid>div:last-child p:last-child{
+  grid-column:1/-1;white-space:normal;overflow-wrap:anywhere
+ }
+ .rp-modal .ru-profile .grid>div>p.truncate{white-space:normal;overflow-wrap:anywhere}
  .rp-modal .ru-profile>div>.flex.flex-col>div:first-child>.grid>div:last-child p{margin:0}
  .rp-modal .ru-profile .grid>div>p.uppercase+p{font-size:14px}
  .rp-modal .ru-profile section>header{gap:7px}
@@ -392,3 +398,11 @@ html:not(.dark) :is([data-state-tone=attention],[data-state-tone=expiring]) .ru-
   .ru-tools button { padding: 0 9px; }
   .ru-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 }
+.ru-profile-files[role=dialog] {
+ width:calc(100vw - 24px);max-height:92dvh;overflow-y:auto;overscroll-behavior:contain;
+ grid-template-columns:minmax(0,1fr);gap:16px;padding:20px;border-radius:18px;background:hsl(var(--card))
+}
+.ru-profile-files>div:first-child{text-align:left;padding-right:36px;overflow-wrap:anywhere}
+.ru-profile-files>button.absolute{border-radius:50%;background:hsl(var(--foreground)/.05)}
+.ru-profile-files button{min-height:40px}
+@media(max-width:420px){.ru-profile-files[role=dialog]{padding:16px}}

@@ -1,4 +1,7 @@
 import logging
+from typing import Literal
+
+from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.orm import Session
@@ -7,7 +10,7 @@ from app.auth import require_admin
 from app.database import get_db
 from app.models import User
 from app.schemas import GeoIpStatusResponse, MessageResponse, ServiceRestartRequest
-from app.services import admin_maintenance_operations
+from app.services import admin_maintenance_operations, geoip_updates
 from app.services.admin_action_context import actor_from_request, audit_admin_action
 
 # Shared setting helpers (canonical location: app.services.app_setting_store)
@@ -94,6 +97,42 @@ def geoip_status(_: User = Depends(require_admin)):
     from app.services.ip_geo import get_geoip_status
 
     return get_geoip_status()
+
+
+class GeoIpSchedule(BaseModel):
+    period: Literal[0, 1, 7, 30]
+
+
+class GeoIpUpdateState(GeoIpSchedule):
+    incoming: str
+    next_check: int | None
+    last_check: int | None
+    result: str | None
+    failed: bool = False
+    available: bool = False
+
+
+@router.get("/maintenance/geoip-updates", response_model=GeoIpUpdateState)
+def geoip_updates_status(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return geoip_updates.schedule(db)
+
+
+@router.put("/maintenance/geoip-updates", response_model=GeoIpUpdateState)
+def geoip_updates_schedule(
+    body: GeoIpSchedule, request: Request,
+    db: Session = Depends(get_db), admin: User = Depends(require_admin),
+):
+    return geoip_updates.change_schedule(db, actor_from_request(admin, request), body.period)
+
+
+@router.post("/maintenance/geoip-updates/{operation}", response_model=GeoIpUpdateState)
+def check_geoip_updates(
+    operation: Literal["check", "apply"], request: Request,
+    db: Session = Depends(get_db), admin: User = Depends(require_admin),
+):
+    actor = actor_from_request(admin, request)
+    db.rollback()
+    return geoip_updates.check(db, actor, operation == "apply")
 
 
 # Backward-compatible public names for bot handlers / older imports.

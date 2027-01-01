@@ -107,8 +107,7 @@ export default function NocScheduleCard() {
         <div className="pf-fields">
           {timezoneUnset ? (
             <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-100">
-              Часовой пояс профиля не задан (сейчас {effectiveTimeZone}). Укажите пояс в блоке «Часовой пояс» выше —
-              иначе сводки могут приходить не в ожидаемое локальное время.
+              Для сводок используется часовой пояс {effectiveTimeZone}. Изменить его можно в разделе «Мой профиль».
             </div>
           ) : null}
 

@@ -869,6 +869,7 @@ class AdminNotifyService:
         login_via: str | None = None,
         read_for_author: bool | None = None,
         recipient_user_id: int | None = None,
+        escalation: str | None = None,
     ) -> None:
         # Своё действие автору не показываем новым. По умолчанию — по списку событий,
         # результат фоновой задачи передаёт флаг сам: успех — да, с ошибками — нет.
@@ -877,6 +878,18 @@ class AdminNotifyService:
         )
         notify_db = _short_session_for(db)
         try:
+            from app.services.notification_policy import EVENTS, admit
+
+            if event_type in EVENTS and not escalation:
+                caller_pending = _caller_has_uncommitted_writes(db)
+                try:
+                    if not admit(db if caller_pending else notify_db, event_type, node_id,
+                                 target_name, own=not caller_pending and notify_db is not db):
+                        return
+                except Exception:  # noqa: BLE001 - rule failures must not hide an infrastructure incident
+                    if notify_db is not db:
+                        notify_db.rollback()
+                    self.logger.exception("Operational notification rules unavailable")
             # Bell first — must run even when Telegram is off; never blocks Telegram delivery.
             # Own session: ни коммит, ни rollback колокольчика не трогают транзакцию вызывающего.
             try:
@@ -947,6 +960,8 @@ class AdminNotifyService:
                 if not notify_users:
                     return
 
+                if escalation == "first":
+                    notify_users = [min(notify_users, key=lambda user: (user.id != recipient_user_id, user.id))]
                 explicit_tz = resolve_notify_timezone(client_timezone)
                 timezone_recipients: dict[str | None, list[User]] = {}
                 for user in notify_users:

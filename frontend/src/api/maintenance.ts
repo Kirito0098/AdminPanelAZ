@@ -483,3 +483,28 @@ export interface MaintenanceEvent {
 export function getMaintenanceHistory() {
   return apiFetch<MaintenanceEvent[]>('/settings/maintenance/history')
 }
+
+export interface GeoIpUpdateState {
+  period: number
+  next_check: number | null
+  last_check: number | null
+  incoming: string
+  available: boolean
+  failed: boolean
+  result: string | null
+}
+
+export function getGeoIpUpdates() {
+  return apiFetch<GeoIpUpdateState>('/maintenance/geoip-updates')
+}
+
+export function scheduleGeoIpUpdates(period: number) {
+  return apiFetch<GeoIpUpdateState>('/maintenance/geoip-updates', {
+    method: 'PUT',
+    body: JSON.stringify({period}),
+  })
+}
+
+export function checkGeoIpUpdates(operation: 'check' | 'apply') {
+  return apiFetch<GeoIpUpdateState>(`/maintenance/geoip-updates/${operation}`, {method: 'POST'})
+}

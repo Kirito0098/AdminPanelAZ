@@ -376,3 +376,89 @@ def test_private_preview_only_uses_authenticated_admin_and_history_has_no_chat_i
     history = telegram_preview.history(db)
     assert history[0]["test"] and history[0]["ok"]
     assert "777555" not in str(history)
+
+
+def test_ops_policy_delays_digest_and_cancels_recovered_node(db, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.models import AdminPanelNotification, Node, NodeStatus
+    from app.services import notification_policy as policy
+
+    node = Node(name="lab", host="192.0.2.7", status=NodeStatus.offline)
+    db.add(node)
+    db.commit()
+    # Friday night through Saturday morning in Moscow.
+    now = int(datetime(2026, 12, 11, 22, tzinfo=timezone.utc).timestamp())
+    monkeypatch.setattr(policy, "stamp", lambda: now)
+    plan = policy.Policy(enabled=True, quiet=True, days="week", escalate=True, repeat=1, everyone=5)
+    policy.change(db, policy.Change(policy=plan, revision=0))
+    assert policy.quiet(plan, now)
+    assert not policy.quiet(plan, now + 86400)
+    assert not policy.admit(db, "high_cpu", node.id, None, own=True)
+    assert policy.admit(db, "login_success", None, None, own=True)
+    assert policy.admit(db, "node_offline", node.id, None, own=True)
+    notify = MagicMock()
+    monkeypatch.setattr(admin_notify.admin_notify_service, "send", notify)
+    now += 60
+    policy.tick(db)
+    policy.tick(db)
+    assert notify.call_count == 1
+    assert notify.call_args.kwargs["escalation"] == "first"
+    node.status = NodeStatus.online
+    db.commit()
+    policy.admit(db, "node_online", node.id, None, own=True)
+    now += 8 * 3600
+    policy.tick(db)
+    policy.tick(db)
+    assert notify.call_count == 1
+    assert not policy.status(db)["pending"]
+    assert db.query(AdminPanelNotification).filter_by(event_type="quiet_summary").count() == 1
+
+
+def test_ops_policy_limits_and_maintenance_do_not_hide_security_events(db, monkeypatch):
+    from fastapi import HTTPException
+
+    from app.models import AdminPanelNotification, Node
+    from app.services import notification_policy as policy
+
+    node = Node(name="test", host="192.0.2.12")
+    db.add(node)
+    db.commit()
+    plan = policy.Change(policy=policy.Policy(enabled=True, merge=True, limit=1), revision=0)
+    policy.change(db, plan)
+    with pytest.raises(HTTPException) as changed:
+        policy.change(db, plan)
+    assert changed.value.status_code == 409
+    db.rollback()
+    now = policy.stamp()
+    monkeypatch.setattr(policy, "stamp", lambda: now)
+    monkeypatch.setattr(admin_notify, "can_send_admin_telegram", lambda _: False)
+    policy.start_work(db, policy.Work(node_id=node.id, minutes=1, reason="upgrade"))
+    admin_notify.admin_notify_service.send(db, "node_offline", node_id=node.id)
+    assert not db.query(AdminPanelNotification).count()
+    assert policy.status(db)["work"][0]["count"] == 1
+    now += 61
+    policy.tick(db)
+    assert not policy.status(db)["work"]
+    admin_notify.admin_notify_service.send(db, "node_offline", node_id=node.id)
+    admin_notify.admin_notify_service.send(db, "high_cpu", node_id=node.id)
+    admin_notify.admin_notify_service.send(db, "login_success")
+    assert [n.event_type for n in db.query(AdminPanelNotification).order_by(AdminPanelNotification.id)] == [
+        "maintenance_report",
+        "node_offline",
+        "login_success",
+    ]
+    assert policy.status(db)["history"][0]["reason"] == "limit"
+
+
+def test_escalation_filters_selected_recipient_before_sending(db, monkeypatch):
+    _patch_telegram(monkeypatch)
+    db.add_all([_user(1, "operator"), _user(2, "oncall", telegram_id="1002"),
+                _user(3, "guest", UserRole.user, telegram_id="1003")])
+    db.commit()
+    for stage, chosen, expected in (("first", 2, [2]), ("first", 3, [1]), ("all", 2, [1, 2])):
+        admin_notify.admin_notify_service.send(
+            db, "node_offline", node_id=27, node_name="test", escalation=stage, recipient_user_id=chosen
+        )
+        users = admin_notify.dispatch_admin_notify.call_args.kwargs["recipients"]
+        assert sorted(u.id for u in users) == expected

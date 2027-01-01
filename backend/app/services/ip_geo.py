@@ -25,6 +25,8 @@ _GEO_CACHE_MAX_ENTRIES = 2_000
 _geo_cache: dict[str, tuple[float, dict[str, str | None]]] = {}
 _geo_cache_lock = Lock()
 _local_geo_initialized = False
+_geo_signature = None
+_geo_load_lock = Lock()
 _GEO_NETWORK_PAUSE_SECONDS = 300
 _geo_network_retry_at = 0.0
 
@@ -153,20 +155,30 @@ def _geo_from_api_item(item: dict) -> dict[str, str | None]:
     }
 
 
+def _file_id(path: Path | None):
+    try:
+        info = path.stat() if path else None
+        return (info.st_ino, info.st_mtime_ns) if info else None
+    except OSError:
+        return None
+
+
 def _ensure_local_geo_loaded() -> None:
-    global _local_geo_initialized
-    if _local_geo_initialized:
-        return
+    global _local_geo_initialized, _geo_signature
     from app.services import geoip_local
 
     settings = get_settings()
-    app_root = Path(__file__).resolve().parents[2]
-    geoip_local.try_load_geoip_databases(
-        Path(settings.geoip_city_mmdb_path),
-        Path(settings.geoip_asn_mmdb_path) if settings.geoip_asn_mmdb_path else None,
-        app_root=app_root,
-    )
-    _local_geo_initialized = True
+    city = _resolve_geoip_path(Path(settings.geoip_city_mmdb_path))
+    asn = _resolve_geoip_path(Path(settings.geoip_asn_mmdb_path)) if settings.geoip_asn_mmdb_path else None
+    with _geo_load_lock:
+        signature = (city, _file_id(city), asn, _file_id(asn))
+        if _local_geo_initialized and _geo_signature == signature:
+            return
+        geoip_local.try_load_geoip_databases(city, asn, force=True)
+        _local_geo_initialized = True
+        _geo_signature = signature
+        with _geo_cache_lock:
+            _geo_cache.clear()
 
 
 def is_local_geoip_loaded() -> bool:
@@ -232,6 +244,7 @@ def lookup_ip_geo(ip: str | None, *, allow_network: bool = True) -> dict[str, st
     if not lookup_ip or not _is_public_ip(lookup_ip):
         return _empty_geo()
 
+    _ensure_local_geo_loaded()
     cached = _read_geo_cache(lookup_ip)
     if cached is not None:
         return cached

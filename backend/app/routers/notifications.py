@@ -33,6 +33,7 @@ from app.schemas import (
     NotificationStateUpdate,
     NotificationsListResponse,
 )
+from app.services import notification_policy as policy
 from app.services.action_log import log_action
 from app.services.admin_panel_notifications import (
     _UNSET,
@@ -416,3 +417,31 @@ def notifications_stream(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/policy")
+def get_delivery_policy(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return policy.status(db)
+
+
+@router.put("/policy")
+def set_delivery_policy(body: policy.Change, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    policy.change(db, body)
+    log_action(db, action="notification_policy", user_id=admin.id, username=admin.username,
+               details=f"enabled={body.policy.enabled} quiet={body.policy.quiet} escalation={body.policy.escalate}")
+    return policy.status(db)
+
+
+@router.post("/policy/work")
+def start_work_window(body: policy.Work, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    policy.start_work(db, body)
+    log_action(db, action="notification_work_start", user_id=admin.id, username=admin.username,
+               details=f"node={body.node_id} minutes={body.minutes}")
+    return policy.status(db)
+
+
+@router.delete("/policy/work/{work_id}")
+def end_work_window(work_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    policy.finish_work(db, work_id)
+    log_action(db, action="notification_work_end", user_id=admin.id, username=admin.username,details=f"work={work_id}")
+    return policy.status(db)

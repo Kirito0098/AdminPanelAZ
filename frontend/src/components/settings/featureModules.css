@@ -125,3 +125,19 @@ html:not(.dark) .fm-matrix [data-on=true]{color:#087355}
   .fm-actions{row-gap:0;justify-content:space-between}
   .fm-fold{padding-block:4px}
 }
+.fm-dialog[role=dialog] {
+ border-radius:18px;background:var(--cardbg);overscroll-behavior:contain;
+ grid-template-columns:minmax(0,1fr);scrollbar-width:thin
+}
+.fm-dialog[role=dialog]>div:first-child{text-align:left;padding-right:36px}
+.fm-dialog[role=dialog]>button.absolute{border-radius:50%;background:hsl(var(--foreground)/.05)}
+.fm-dialog[role=dialog].fm-wide{display:flex;flex-direction:column}
+.fm-wide>.fm-matrix{min-height:120px;scrollbar-width:thin;overscroll-behavior:contain}
+.fm-wide>.fm-matrix>div:first-child{z-index:1}
+@media(max-width:570px){
+ .fm-dialog[role=dialog]{padding:16px;gap:12px}
+ .fm-wide>.fm-matrix>div{grid-template-columns:1.9fr repeat(3,minmax(0,1fr));gap:2px}
+ .fm-wide>.fm-matrix>div>*:first-child{hyphens:auto}
+ .fm-wide>.fm-matrix button{padding-inline:0}
+ .fm-dialog[role=dialog]>div:first-child h2{line-height:1.25}
+}

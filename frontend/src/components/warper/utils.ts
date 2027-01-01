@@ -8,6 +8,25 @@ export function formatNodeLabel(health: WarperHealthResponse | null, activeNode:
   return nodeNameWithHost(health, activeNode)
 }
 
+export function hasPartialInstallation(health: WarperHealthResponse | null): boolean {
+  if (!health || health.installed) return false
+  if (health.warper_api || health.warper_bin || health.warper_script) return true
+  const missing = health.missing_components ?? []
+  return missing.length > 0 && !(missing.includes('warper_api') && missing.includes('warper_bin'))
+}
+
+export function formatMissingComponents(health: WarperHealthResponse | null): string | null {
+  const missing = health?.missing_components ?? []
+  if (missing.length === 0) return null
+  const labels: Record<string, string> = {
+    warper_api: 'Python API',
+    warper_bin: 'CLI warper',
+    warper_symlink: 'симлинк /usr/local/bin/warper',
+    warper_bin_broken_symlink: 'битый симлинк warper',
+  }
+  return missing.map((key) => labels[key] ?? key).join(', ')
+}
+
 export function isWarperDisabled(health: WarperHealthResponse | null): boolean {
   return !health?.installed || Boolean(health?.conflict_antizapret_warp)
 }

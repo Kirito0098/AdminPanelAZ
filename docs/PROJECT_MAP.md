@@ -262,7 +262,7 @@
 - `profile_files.py` — конфиги
 
 ### Мониторинг и трафик
-- `monitoring_overview.py`, `ip_geo.py`, `geoip_local.py` — NOC-сводка, GeoIP ([`GeoIP.md`](GeoIP.md))
+- `monitoring_overview.py`, `ip_geo.py`, `geoip_local.py`, `geoip_updates.py`, `GeoIpPanel.tsx` — NOC-сводка, обновление локальных баз GeoIP по расписанию ([`GeoIP.md`](GeoIP.md))
 - `noc_schedule.py`, `noc_report.py`, `noc_report_scheduler.py` — персональное расписание и доставка NOC-сводок в Telegram
 - `admin_panel_notifications.py`, `admin_notify.py`, `admin_notify_settings_text.py`, `notify_backends.py`, `notify_time.py` — колокольчик панели (лента, состояние и SSE-снимок), доставка уведомлений администраторам в Telegram, тексты изменений настроек, часовые пояса получателей
 - `traffic/` — collector, sessions, chart, worker, `rollup.py` (свёртка поминутных сэмплов старше `TRAFFIC_SAMPLE_RAW_DAYS` (7) в 15-минутные; вызывается из `retention_worker`)

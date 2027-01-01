@@ -46,6 +46,7 @@ def try_load_geoip_databases(
     asn_path: Path | None = None,
     *,
     app_root: Path | None = None,
+    force: bool = False,
 ) -> bool:
     """Open MMDB readers when files exist. Returns True if city DB is loaded."""
     global _city_reader, _asn_reader, _loaded_city_path, _loaded_asn_path
@@ -55,7 +56,8 @@ def try_load_geoip_databases(
 
     with _readers_lock:
         if (
-            _city_reader is not None
+            not force
+            and _city_reader is not None
             and _loaded_city_path == str(resolved_city)
             and _loaded_asn_path == (str(resolved_asn) if resolved_asn else None)
         ):
@@ -94,8 +96,10 @@ def is_geoip_db_loaded() -> bool:
 def lookup_geo_local(ip: str) -> dict[str, str | None] | None:
     """Lookup geo from local MMDB. Returns None when city DB is not loaded."""
     with _readers_lock:
-        city_reader = _city_reader
-        asn_reader = _asn_reader
+        return _lookup(ip, _city_reader, _asn_reader)
+
+
+def _lookup(ip: str, city_reader: geoip2.database.Reader | None, asn_reader: geoip2.database.Reader | None) -> dict[str, str | None] | None:
 
     if city_reader is None:
         return None
