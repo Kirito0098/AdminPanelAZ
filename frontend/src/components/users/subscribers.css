@@ -78,7 +78,7 @@
 .ru-person button{border-radius:9px}
 .ru-person .ru-avatar{order:-1}
 .ru-back{font-size:13px;color:var(--dim);margin-bottom:20px}
-.ru-profile{max-width:1150px;margin:auto}
+.ru-profile{width:100%;min-width:0;max-width:1150px;margin-inline:auto}
 .ru-profile>div>div:first-child{background:transparent;padding:0 0 15px;border:0}
 .ru-profile h3.truncate{font-size:24px;letter-spacing:-.04em}
 .ru-profile [data-orientation]>.sticky{padding:0;border:none}
@@ -186,7 +186,9 @@
 
  .ru-profile>div>div:first-child>.grid{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:12px}
  .ru-profile>div>div:first-child>.grid>div{padding:0 12px}
- .ru-profile>div>div:first-child>.grid>div:last-child{border:0;grid-column:1/-1;display:flex;align-items:center;gap:10px}
+ .ru-profile>div>div:first-child>.grid>div:last-child{border:0;grid-column:1/-1;display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 8px}
+ .ru-profile>div>div:first-child>.grid>div:last-child p:last-child{grid-column:1/-1}
+ .ru-profile>div>div:first-child>.grid p.truncate{white-space:normal;overflow-wrap:anywhere}
  .ru-profile>div>div:first-child>.grid>div:last-child p{margin:0}
 }
 

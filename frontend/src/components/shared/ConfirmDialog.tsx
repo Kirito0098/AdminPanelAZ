@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { Loader2 } from 'lucide-react'
 import { PromptMark } from '@/components/shared/RelayOverlays'
@@ -62,6 +62,7 @@ export default function ConfirmDialog({
   children,
   className,
 }: ConfirmDialogProps) {
+  const cancelRef = useRef<HTMLButtonElement>(null)
   const [phraseValue, setPhraseValue] = useState('')
 
   useEffect(() => {
@@ -80,13 +81,21 @@ export default function ConfirmDialog({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
-    if (loading || !phraseOk) return
+    if (loading || confirmHidden || !phraseOk) return
     void onConfirm()
   }
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent data-danger={destructive || undefined} className={cn('rx-confirm max-w-lg', className)}>
+      <DialogContent
+        data-danger={destructive || undefined}
+        className={cn('rx-confirm max-w-lg', className)}
+        onOpenAutoFocus={(event) => {
+          if (!destructive || !cancelRef.current || loading) return
+          event.preventDefault()
+          cancelRef.current.focus({ preventScroll: true })
+        }}
+      >
         <DialogHeader>
           <DialogTitle className={Icon ? 'flex items-center gap-2' : undefined}>
             {Icon ? (
@@ -134,6 +143,7 @@ export default function ConfirmDialog({
             ) : (
               <>
                 <Button
+                  ref={cancelRef}
                   type="button"
                   variant="outline"
                   onClick={() => handleOpenChange(false)}

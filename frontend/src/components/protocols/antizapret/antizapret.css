@@ -684,3 +684,7 @@
 
 .az-report>div button svg{color:inherit}
 @media(max-width:680px){.az-updates{padding:13px;gap:10px;grid-template-columns:1fr 1.15fr}.azu-name,.azu-actions{grid-column:1/-1;grid-row:auto}.azu-actions{justify-content:space-between}.azu-actions button:first-child{flex:1}.azu-time span{font-size:11px}.azu-time strong{font-size:12px}.az-tools button{padding-inline:7px;font-size:12px}.az-tools a{flex:0 1 auto;padding-inline:10px}.azu-dialog[role=dialog]{padding:18px}.azu-dialog li{gap:7px}.azu-dialog time{font-size:11px}}
+
+html:not(.dark) .az-report>div svg,
+html:not(.dark) .az-report>div span{color:hsl(var(--success))}
+html:not(.dark) .az-report>p{color:hsl(var(--destructive))}

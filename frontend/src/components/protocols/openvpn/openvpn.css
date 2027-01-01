@@ -149,7 +149,7 @@
   font-weight: 400;
 }
 .ov-card .ov-ok {
-  color: #2dc995;
+  color: hsl(var(--success));
 }
 .ov-card .ov-warn,
 .ov-card [role='alert'] {

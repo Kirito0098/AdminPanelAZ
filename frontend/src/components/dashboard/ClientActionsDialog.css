@@ -100,3 +100,13 @@
 .ra-head small { color:hsl(var(--muted-foreground)); }
 .ra-command { overflow-wrap:anywhere; }
 @keyframes ra-enter { from { opacity:0; transform:translateY(3px) } to { opacity:1; transform:none } }
+html:not(.dark) .ra-title [data-tone=warning]{color:#8f4d00}
+.ra-title [data-tone=destructive]{color:hsl(var(--destructive-text))}
+@media(max-width:600px){
+ .relay-actions>button.absolute,.relay-prompt>button.absolute{
+  width:40px;height:40px;top:10px;right:10px
+ }
+ .ra-head{padding-right:56px}
+ .ra-head .ra-title h2{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+ .ra-tabs>[role=tablist]{scrollbar-width:thin}
+}

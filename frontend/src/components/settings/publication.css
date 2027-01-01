@@ -116,3 +116,11 @@
 .pd-dialog[role=dialog] {border-radius:18px;background:hsl(var(--card));max-width:min(550px,calc(100vw - 24px))}
 .pd-dialog .pd-journal,.pd [role=tabpanel] {min-width:0}
 @container(max-width:540px){.pd .pd-nav button{padding:7px 5px;font-size:12px}.pd .pd-nav{width:100%}}
+.pd-dialog[role=dialog] {overscroll-behavior:contain;grid-template-columns:minmax(0,1fr)}
+.pd-dialog[role=dialog]>button.absolute {border-radius:50%;background:hsl(var(--foreground)/.05)}
+.pd-dialog[role=dialog]:has(>button.absolute)>h2,
+.pd-dialog[role=dialog]:has(>button.absolute)>div:first-child>h2 {padding-right:40px;line-height:1.25;text-align:left}
+@media(max-width:600px){
+ .pd-dialog[role=dialog]{padding:16px}
+ .pd-dialog[role=dialog] button:not(.absolute){height:auto;min-height:44px;white-space:normal}
+}

@@ -372,3 +372,16 @@ html:not(.dark) .rnotify-status [data-on='true'] {
 .rnotify .rnotify-time .rnotify-number input {
   width: 63px;
 }
+.rnotify-dialog[role=dialog] {
+  grid-template-columns: minmax(0, 1fr);
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.rnotify-dialog[role=dialog]:has(> button.absolute) > div:first-child {
+  text-align: left;
+  padding-right: 40px;
+}
+.rnotify-dialog[role=dialog] > button.absolute {
+  background: hsl(var(--foreground) / .05);
+  border-radius: 50%;
+}

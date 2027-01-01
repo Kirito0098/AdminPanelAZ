@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NodesPage from '@/pages/NodesPage'
-import type { BackgroundTask, Node } from '@/types'
+import { RouteCheck, type RouteReport } from '@/components/nodes/Fleet'
+import type { BackgroundTask, Node, NodeSyncGroup } from '@/types'
 
 const api = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {
@@ -446,4 +447,36 @@ describe('NodesPage: открытый и основной узел', () => {
     expect(nodeCtx.activate).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
+})
+
+it('records a failed HA replica separately from primary health and the last successful sync', async () => {
+  const primary = makeNode({ id: 1, name: 'primary' })
+  const replica = makeNode({ id: 2, name: 'secondary' })
+  const group = {
+    primary_node_id: 1,
+    replica_node_ids: [2],
+    sync_status: 'synced',
+    ready: true,
+    name: 'pair',
+  } as NodeSyncGroup
+  api.checkNodeHealth
+    .mockResolvedValueOnce({ status: 'online', health: {} })
+    .mockResolvedValueOnce({ status: 'offline', health: { last_error: 'qa-failure' } })
+  const report = vi.fn<(report: RouteReport) => void>()
+  render(
+    <RouteCheck
+      groupsKnown
+      nodes={[primary, replica]}
+      groups={[group]}
+      active={primary}
+      close={vi.fn()}
+      refresh={vi.fn()}
+      onReport={report}
+    />,
+  )
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Проверить/ }))
+  await waitFor(() => expect(report).toHaveBeenCalledOnce())
+  const { checks } = report.mock.calls[0][0]
+  expect(checks.map((item) => item.result)).toEqual(['ok', 'error', 'ok'])
+  expect(checks[1].detail).toContain('qa-failure')
 })

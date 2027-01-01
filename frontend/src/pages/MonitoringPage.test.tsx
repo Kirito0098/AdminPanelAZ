@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MonitoringPage from '@/pages/MonitoringPage'
+import IncidentJournal from '@/components/noc/IncidentJournal'
 import type {
   ConnectionHistoryResponse,
   MonitoringOverview,
@@ -33,6 +34,7 @@ const api = vi.hoisted(() => ({
       options?: { bypassCache?: boolean },
     ) => Promise<MonitoringOverview>
   >(),
+  getIncident: vi.fn(),
   getNocIncidents: vi.fn<(limit?: number) => Promise<NocIncidentsResponse>>(),
   getResourceHistory: vi.fn<(period?: '1d' | '7d' | '30d') => Promise<ResourceHistory>>(),
   openMonitoringStream: vi.fn<
@@ -603,4 +605,33 @@ describe('MonitoringPage: фильтры и счётчики подключен�
     ).toBeTruthy()
     expect(screen.queryByText(/2 подключений/)).toBeNull()
   })
+})
+
+it('keeps unsent incident text when the administrator cancels dismissal', async () => {
+  const close = vi.fn()
+  api.getIncident.mockResolvedValueOnce({
+    id: 8, admins: [], history: [], opened_at: '2026-12-17T10:00:00',
+  })
+  // jsdom has a dialog element, but no native modal methods.
+  const proto = HTMLDialogElement.prototype
+  const previous = ['showModal', 'close'].map((key) => Object.getOwnPropertyDescriptor(proto, key))
+  Object.assign(proto, { showModal(this: HTMLDialogElement) { this.open = true }, close(this: HTMLDialogElement) { this.open = false } })
+  try {
+    const view = render(<IncidentJournal initial={8} close={close} refresh={vi.fn()} />)
+    const field = await screen.findByRole('textbox')
+    fireEvent.change(field, { target: { value: 'context for next shift' } })
+    const modal = screen.getByRole('dialog')
+    fireEvent(modal, new Event('cancel', { cancelable: true }))
+    expect(close).not.toHaveBeenCalled()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    fireEvent(modal, new Event('cancel', { cancelable: true }))
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('context for next shift')
+    view.unmount()
+  } finally {
+    for (const [index, key] of ['showModal', 'close'].entries()) {
+      const descriptor = previous[index]
+      if (descriptor) Object.defineProperty(proto, key, descriptor)
+      else Reflect.deleteProperty(proto, key)
+    }
+  }
 })

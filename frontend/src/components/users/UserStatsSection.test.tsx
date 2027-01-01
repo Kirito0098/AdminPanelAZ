@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UserStatsSection from './UserStatsSection'
 
 const api = vi.hoisted(() => ({
+  notifyError: vi.fn(),
   getUserStats: vi.fn(async () => ({
     rows: [
       {
@@ -33,7 +34,7 @@ vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({ isEnabled: () => true }),
 }))
 vi.mock('@/context/NotificationContext', () => ({
-  useNotifications: () => ({ error: vi.fn() }),
+  useNotifications: () => ({ error: api.notifyError }),
 }))
 vi.mock('@/context/NodeContext', () => ({
   useNode: () => ({
@@ -71,7 +72,7 @@ describe('UserStatsSection: имена узлов', () => {
   it('сводка за 30 дней показывает трафик за период, а не за всё время', async () => {
     render(<UserStatsSection userId={7} />)
 
-    const section = (await screen.findByText('Сводка за 30 дней')).closest('section')
+    const section = (await screen.findByRole('button', { pressed: true, name: /^30/ })).closest('section')
     expect(section).toBeTruthy()
     expect(within(section as HTMLElement).getByText(/3,00\s*ГБ/)).toBeTruthy()
     expect(within(section as HTMLElement).getByText(/2,00\s*ГБ/)).toBeTruthy()

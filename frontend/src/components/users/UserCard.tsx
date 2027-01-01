@@ -57,8 +57,8 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
   const { user } = card
   const rootRef = useRef<HTMLDivElement>(null)
   const { isEnabled } = useFeatureModules()
-  // Чат доступен только привязанным абонентам и только при включённом модуле.
-  const chatEnabled = isEnabled('user_messaging') && Boolean(user.telegram_id)
+  // После отвязки Telegram история и внутренние заметки остаются в панели.
+  const chatEnabled = isEnabled('user_messaging') && (user.role === 'user' || Boolean(user.telegram_id))
   const rightsVisible = user.role === 'user'
   const [chatUnread, setChatUnread] = useState(0)
   const [planDirty, setPlanDirty] = useState(false)
@@ -306,7 +306,7 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
                   type="button"
                   size="icon"
                   variant={activeTab === 'chat' ? 'secondary' : 'ghost'}
-                  className="relative h-9 w-9"
+                  className="relative h-9 w-9 shrink-0"
                   aria-pressed={activeTab === 'chat'}
                   aria-label="Переписка с абонентом"
                   title="Переписка с абонентом"
@@ -314,7 +314,7 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
                 >
                   <MessageSquare size={16} />
                   {chatUnread > 0 && (
-                    <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold text-destructive-foreground">
+                    <span className="absolute -right-0.5 -top-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-destructive text-[10px] font-semibold text-destructive-foreground">
                       {chatUnread > 9 ? '9+' : chatUnread}
                     </span>
                   )}
@@ -370,6 +370,11 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
           </TabsContent>
           {chatEnabled && (
             <TabsContent value="chat" className="mt-0">
+              {!user.telegram_id && (
+                <p className="mb-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+                  Telegram не привязан. Сообщения сохранятся в переписке без отправки в Telegram.
+                </p>
+              )}
               <ChatThread userId={user.id} onRead={() => setChatUnread(0)} />
             </TabsContent>
           )}

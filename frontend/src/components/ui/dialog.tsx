@@ -50,7 +50,10 @@ const DialogContent = React.forwardRef<
           className,
         )}
         onOpenAutoFocus={(event) => {
-          returnFocusRef.current = document.activeElement
+          // A menu item disappears when it opens a dialog. Keep its persistent trigger instead.
+          const active = document.activeElement
+          const menuId = active?.closest('[role="menu"]')?.getAttribute('aria-labelledby')
+          returnFocusRef.current = (menuId && document.getElementById(menuId)) || active
           onOpenAutoFocus?.(event)
         }}
         onCloseAutoFocus={(event) => {

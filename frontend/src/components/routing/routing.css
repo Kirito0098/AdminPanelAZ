@@ -401,3 +401,7 @@
 .rt-release-buttons button{gap:7px}
 .rt-release p[role=alert]{color:hsl(var(--destructive));margin-block:12px}
 @media(max-width:700px){.rt-release-buttons button{flex:auto}.rt-versions{gap:16px}}
+
+html:not(.dark) .pc-name [data-kind=cloud]{color:#164d9f}
+html:not(.dark) .pc-name [data-kind=hosting]{color:#6333b4}
+html:not(.dark) .pc-alert,html:not(.dark) .pc-details p{color:#884608}

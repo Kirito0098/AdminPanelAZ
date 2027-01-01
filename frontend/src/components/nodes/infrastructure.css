@@ -217,3 +217,21 @@ button.nt-group svg:last-child{margin-left:auto}
  .fl-page .fl-ha .p-4 {padding:12px}
  .fl-page .fl-ha .p-4.pt-0 {padding-top:0}
 }
+.fi-history-controls{display:flex;gap:8px;flex-wrap:wrap}
+.fi-history-controls select,.fi-history-controls input{border:1px solid var(--edge);background:var(--base);padding:8px 11px;border-radius:9px;min-width:0;max-width:100%;height:auto}
+.fi-history-controls input{flex:1 1 235px}
+.fi-history-row{display:grid;grid-template-columns:125px 1fr 2fr 95px;align-items:start;gap:10px;padding-top:12px;border-top:1px solid var(--edge);overflow-wrap:anywhere}
+.fi-history-row small,.fi-history-row time,.fi-report-line p{display:block;color:hsl(var(--muted-foreground));font-size:13px}
+.fi-history-row button{text-align:left}
+.fi-history-row button:hover small{text-decoration:underline}
+.fi-report-line{padding:12px 0;border-top:1px solid hsl(var(--border));overflow-wrap:anywhere}
+.fi-report-line strong{font-weight:550;display:block;margin-bottom:4px}
+.fi-history-row [data-result=ok],.fi-report-line[data-result=ok] strong{color:hsl(var(--success))}
+.fi-history-row [data-result=error],.fi-report-line[data-result=error] strong{color:hsl(var(--primary))}
+@container(max-width:670px){
+ .fi-history-controls select{flex:1 1 130px}
+ .fi-history-row{grid-template-columns:minmax(0,1fr) auto}
+ .fi-history-row>div{grid-column:1/-1}
+ .fi-history-row>button,.fi-history-row>small{grid-area:1/2/3/3}
+ .fi-history-row>time{grid-area:2/1}
+}

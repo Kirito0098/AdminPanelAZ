@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { FileText, Paperclip, Reply, SendHorizontal, X } from 'lucide-react'
+import { Download, FileText, Paperclip, Reply, SendHorizontal, X } from 'lucide-react'
 import CaseTools, { type Support } from './CaseTools'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { ApiError } from '@/api/client'
@@ -28,7 +28,7 @@ function Attachment({ userId, message }: { userId: number; message: UserMessageI
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   if (!message.attachment_mime || /^image\/(jpeg|png|gif|webp)$/i.test(message.attachment_mime)) {
-    return <MessageAttachment userId={userId} messageId={message.id} />
+    return <MessageAttachment userId={userId} messageId={message.id} name={message.attachment_name} />
   }
 
   const name = message.attachment_name || 'Вложение'
@@ -52,7 +52,7 @@ function Attachment({ userId, message }: { userId: number; message: UserMessageI
   )
 }
 
-function MessageAttachment({ userId, messageId }: { userId: number; messageId: number }) {
+function MessageAttachment({ userId, messageId, name }: { userId: number; messageId: number; name?: string | null }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [url, setUrl] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -146,15 +146,20 @@ function MessageAttachment({ userId, messageId }: { userId: number; messageId: n
         open={previewOpen}
         onOpenChange={setPreviewOpen}
         title="Фото из переписки"
-        description="Нажмите вне фото или Esc, чтобы закрыть"
+        description={name || 'Нажмите на фото или Esc, чтобы закрыть'}
+        footer={
+          <Button asChild variant="outline">
+            <a href={url} download={name || 'Фото'}>
+              <Download size={16} aria-hidden />
+              Скачать фото
+            </a>
+          </Button>
+        }
         size="xl"
       >
-        <img
-          src={url}
-          alt="Фото из переписки"
-          className="mx-auto max-h-[70dvh] w-auto cursor-zoom-out rounded-lg object-contain"
-          onClick={() => setPreviewOpen(false)}
-        />
+        <button type="button" className="mx-auto block cursor-zoom-out" onClick={() => setPreviewOpen(false)} aria-label="Закрыть фото">
+          <img src={url} alt="Фото из переписки" className="max-h-[60dvh] w-auto rounded-lg object-contain" />
+        </button>
       </AppDialog>
     </>
   )

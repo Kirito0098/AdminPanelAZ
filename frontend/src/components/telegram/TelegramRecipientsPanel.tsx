@@ -1,4 +1,4 @@
-import { Archive, Bell, Users } from 'lucide-react'
+import { Archive, Bell } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import SettingsAlert from '@/components/settings/SettingsAlert'
@@ -111,8 +111,7 @@ export default function TelegramRecipientsPanel({
         className="h-9 w-full font-mono text-sm"
       />
       <p className="text-xs text-muted-foreground">
-        Chat ID через запятую — применится после ухода из поля или Enter. Если архивы нужны в общий чат, а не в
-        личку администратора.
+        Укажите Chat ID через запятую. Оставьте поле пустым, если архивы нужны только в личных сообщениях.
       </p>
     </div>
   )
@@ -120,10 +119,6 @@ export default function TelegramRecipientsPanel({
   if (admins.length === 0) {
     return (
       <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
-        <div className="flex items-center gap-2">
-          <Users size={16} className="text-muted-foreground" />
-          <p className="text-sm font-semibold">Получатели</p>
-        </div>
         {linkedUsersError ? (
           <SettingsAlert variant="danger" title="Не удалось загрузить администраторов">
             <div className="space-y-2">

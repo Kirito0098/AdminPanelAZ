@@ -76,3 +76,8 @@
  .ru-index:has(.rl-portal) .ru-tools{flex-wrap:wrap;max-width:100%}
  .ru-index:has(.rl-portal) .ru-tools a{font-size:13px;min-height:40px;padding-inline:10px}
 }
+.sh-picker[role=dialog]{background:hsl(var(--card));border-radius:18px}
+.sh-picker>h2{padding-right:40px;line-height:1.25}
+.sh-picker>button.absolute{border-radius:50%;background:hsl(var(--foreground)/.05)}
+.sh-picker nav{overscroll-behavior:contain}
+@media(max-width:640px){.sh-picker a{min-height:44px}}

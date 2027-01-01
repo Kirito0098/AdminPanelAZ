@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { ConfirmDialogProps } from '@/components/shared/ConfirmDialog'
 
 type ConfirmOptions = Omit<ConfirmDialogProps, 'open' | 'onOpenChange' | 'onConfirm'> & {
@@ -9,6 +9,7 @@ const defaultState: ConfirmOptions | null = null
 
 export function useConfirmDialog() {
   const [options, setOptions] = useState<ConfirmOptions | null>(defaultState)
+  const running = useRef(false)
   const [loading, setLoading] = useState(false)
 
   const confirm = useCallback((opts: ConfirmOptions) => {
@@ -22,12 +23,14 @@ export function useConfirmDialog() {
   }, [loading])
 
   const handleConfirm = useCallback(async () => {
-    if (!options) return
+    if (!options || running.current) return
+    running.current = true
     setLoading(true)
     try {
       await options.onConfirm()
-      setOptions(null)
+      setOptions((current) => current === options ? null : current)
     } finally {
+      running.current = false
       setLoading(false)
     }
   }, [options])

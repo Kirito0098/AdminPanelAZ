@@ -30,7 +30,7 @@ function Recipients({ tg, close }: { tg: TelegramSettingsHook; close: () => void
       <DialogContent className="nt-dialog">
         <header>
           <DialogTitle>Получатели</DialogTitle>
-          <DialogDescription>Выбор вступит в силу после сохранения настроек.</DialogDescription>
+          <DialogDescription>Нажмите «Готово», затем «Сохранить настройки» на странице Telegram.</DialogDescription>
         </header>
         <div className="nt-scroll">
           <TelegramRecipientsPanel

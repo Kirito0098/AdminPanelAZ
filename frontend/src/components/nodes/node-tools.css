@@ -40,7 +40,7 @@
 }
 body:has(.fl-page) [role=dialog]{--nx-line:hsl(var(--border));--nx-dim:hsl(var(--muted-foreground));--nx-ink:hsl(var(--foreground));--nx-accent:hsl(var(--primary));border:1px solid var(--nx-line);border-radius:18px;background:hsl(var(--card));max-height:92dvh;width:min(560px,calc(100vw - 24px));max-width:calc(100vw - 24px);box-shadow:0 25px 80px #0005;font-size:14px;overflow-wrap:anywhere}
 body:has(.fl-page) [role=dialog] h2{justify-content:flex-start;text-align:left;font-size:19px;line-height:1.28;letter-spacing:-.025em;font-weight:600;padding-right:24px}
-body:has(.fl-page) [role=dialog] h2 svg{color:var(--nx-accent);flex-shrink:0}
+body:has(.fl-page) [role=dialog]:not(.nx-result) h2 svg{color:var(--nx-accent);flex-shrink:0}
 body:has(.fl-page) [role=dialog] h2+p{text-align:left;font-size:13px;line-height:1.5;color:var(--nx-dim)}
 body:has(.fl-page) [role=dialog] :is(button,input,textarea){border-radius:10px}
 body:has(.fl-page) [role=dialog] :is(input,textarea,button[role=combobox]){background:hsl(var(--background));font-size:14px;border-color:var(--nx-line);min-width:0;max-width:100%}
@@ -70,9 +70,9 @@ body:has(.fl-page) [role=dialog]:is(.nx-ha,.nx-node){display:flex;flex-direction
 .nx-record code{display:block;margin-top:6px}
 
 .nx-update .flex-col-reverse>button{margin-right:auto!important}
-body:has(.fl-page) [role=dialog]:not(.nx-ha,.nx-node){overflow-y:auto;overscroll-behavior:contain}
+body:has(.fl-page) [role=dialog]:not(.nx-ha,.nx-node,.relay-app-dialog){overflow-y:auto;overscroll-behavior:contain}
 @media(max-width:560px){
- body:has(.fl-page) [role=dialog]:not(.nx-ha,.nx-node){padding:18px;gap:14px}
+ body:has(.fl-page) [role=dialog]:not(.nx-ha,.nx-node,.relay-app-dialog){padding:18px;gap:14px}
  body:has(.fl-page) [role=dialog] h2{font-size:17px}
  body:has(.fl-page) [role=dialog] .px-6,.nx-steps,.nx-node .fl-step{padding-inline:16px}
  body:has(.fl-page) [role=dialog] .flex-col-reverse button{padding-inline:10px;font-size:12px}
@@ -100,3 +100,20 @@ body:has(.fl-page) [role=dialog] .nx-records{padding-block:0}
  .nx-steps{padding:10px 12px;gap:4px}
  .nx-steps span{font-size:10px}
 }
+
+body:has(.fl-page) [role=dialog].nx-result {
+ width:min(672px,calc(100vw - 24px));padding:0;gap:0;overscroll-behavior:contain
+}
+body:has(.fl-page) [role=dialog].nx-result [class~="w-fit"] {
+ max-width:100%;white-space:normal;overflow-wrap:anywhere
+}
+body:has(.fl-page) [role=dialog].nx-result .flex-col-reverse button {
+ height:auto;white-space:normal;max-width:100%
+}
+@media(max-height:500px){
+ body:has(.fl-page) [role=dialog].nx-result>div:nth-child(2){flex:none;overflow:visible}
+}
+html:not(.dark) .nx-actions .nx-risk h4,html:not(.dark) .nt-to[data-down=true]{color:#a44309}
+html:not(.dark) .nx-actions button[title="Удалить"]{color:hsl(var(--destructive))}
+html:not(.dark) .nx-steps [data-done=true]{border-color:hsl(var(--success));color:hsl(var(--success))}
+body:has(.fl-page) [role=dialog].nx-result h2 {padding-right:44px;overflow-wrap:anywhere;white-space:normal}

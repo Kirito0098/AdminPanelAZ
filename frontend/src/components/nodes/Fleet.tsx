@@ -181,63 +181,127 @@ export function FleetOverview({
   )
 }
 
+export interface RouteReport {
+  at: string
+  node: string
+  path: string
+  checks: { name: string; detail: string; result: 'ok' | 'error' | 'unknown' }[]
+}
+
+export function ReportLines({ checks }: Pick<RouteReport, 'checks'>) {
+  return (
+    <div role="status">
+      {checks.map(({ name, detail, result }, i) => (
+        <div key={i} className="fi-report-line" data-result={result}>
+          <strong>{name}</strong>
+          <p>{detail}</p>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function RouteCheck({
   nodes,
   active,
   groups,
   close,
   refresh,
-}: { close: () => void; refresh: () => Promise<void> } & Pick<FleetProps, 'nodes' | 'groups' | 'active'>) {
+  onReport,
+  groupsKnown,
+}: {
+  close: () => void
+  refresh: () => Promise<void>
+  onReport: (report: RouteReport) => void
+  groupsKnown: boolean
+} & Pick<FleetProps, 'nodes' | 'groups' | 'active'>) {
   const [id, setId] = useState(nodes.find(isProxyNode)?.id ?? active?.id ?? nodes[0]?.id)
-  const [lines, setLines] = useState<string[]>([])
+  const [lines, setLines] = useState<RouteReport['checks']>([])
   const [busy, setBusy] = useState(false)
   const start = nodes.find((n) => n.id === id)
   async function check() {
     if (!start || busy) return
     setBusy(true)
     setLines([])
-    const results: string[] = []
+    const checks: RouteReport['checks'] = []
+    let path = start.name
     try {
       let target: Node | null = start
       if (isProxyNode(start)) {
         const status = await getProxyNodeStatus(start.id)
-        results.push(
-          start.name +
-            ' · ' +
-            (status.installed ? 'Прокси установлен' : 'Прокси не установлен') +
-            ' · ' +
-            (status.destination_ip || 'Адрес не задан'),
-        )
-        if (status.warn || status.detail) results.push(status.warn || status.detail || '')
         target = routeTarget({ ...start, destination_ip: status.destination_ip }, nodes)
-        if (!target) results.push('Адрес назначения не совпадает с единственным VPN-узлом. Проверка VPN недоступна.')
+        checks.push({
+          name: 'Прокси · ' + start.name,
+          result: !status.installed || status.warn || !status.destination_ip ? 'error' : target ? 'ok' : 'unknown',
+          detail: [
+            status.installed ? 'Прокси установлен' : 'Прокси не установлен',
+            status.destination_ip || 'Адрес не задан',
+            status.warn || status.detail,
+            !target && 'Адрес назначения не совпадает с единственным VPN-узлом. Проверка VPN недоступна.',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        })
+        if (target) path += ' → ' + target.name
       }
       if (target) {
         const group = groupFor(target, groups)
-        const checks = [
+        const members = [
           target,
           ...nodes.filter(
             (n) =>
               group && n.id !== target?.id && (group.primary_node_id === n.id || group.replica_node_ids.includes(n.id)),
           ),
         ]
-        for (const node of checks) {
+        for (const node of members) {
+          const name =
+            (node === target ? 'VPN · ' : group?.primary_node_id === node.id ? 'Основной · ' : 'Резервный · ') +
+            node.name
           try {
             const result = await checkNodeHealth(node.id)
             const issue = nodeIssue({ ...node, status: result.status, metadata: result.health }, nodes)
-            results.push(node.name + ' · ' + statusLabels[result.status] + (issue ? ' · ' + issue : ''))
+            checks.push({
+              name,
+              detail: statusLabels[result.status] + (issue ? ' · ' + issue : ''),
+              result: result.status === 'unknown' ? 'unknown' : issue ? 'error' : 'ok',
+            })
           } catch (error) {
-            results.push(node.name + ' · ' + (error instanceof ApiError ? error.message : 'Ошибка связи с агентом'))
+            checks.push({
+              name,
+              detail: error instanceof ApiError ? error.message : 'Ошибка связи с агентом',
+              result: 'error',
+            })
           }
         }
-        if (group) results.push('HA · ' + group.name + ' · последний статус · ' + haState(group))
+        if (!groupsKnown)
+          checks.push({
+            name: 'HA',
+            detail: 'Состав групп недоступен. Резервирование не проверено.',
+            result: 'unknown',
+          })
+        else if (group) {
+          const missing = members.length !== group.replica_node_ids.length + 1
+          const issue = group.sync_status === 'failed' || group.sync_status === 'drift' || group.ready === false
+          checks.push({
+            name: 'HA · ' + group.name,
+            detail: 'Последний статус · ' + haState(group) + (missing ? ' · Нет данных обо всех участниках' : ''),
+            result: issue
+              ? 'error'
+              : missing || group.sync_status !== 'synced' || group.awaiting_first_sync
+                ? 'unknown'
+                : 'ok',
+          })
+        }
       }
     } catch (error) {
-      results.push(
-        start.name + ' · ' + (error instanceof ApiError ? error.message : 'Не удалось получить состояние прокси'),
-      )
+      checks.push({
+        name: start.name,
+        detail: error instanceof ApiError ? error.message : 'Не удалось получить состояние прокси',
+        result: 'error',
+      })
     } finally {
-      setLines(results)
+      setLines(checks)
+      onReport({ at: new Date().toISOString(), node: start.name, path, checks })
       setBusy(false)
       void refresh()
     }
@@ -271,13 +335,7 @@ export function RouteCheck({
             ))}
           </select>
         </label>
-        <div role="status">
-          {lines.map((line, i) => (
-            <p key={i} className="break-words border-t py-3 text-sm">
-              {line}
-            </p>
-          ))}
-        </div>
+        <ReportLines checks={lines} />
         <Button disabled={!start || busy} onClick={() => void check()}>
           {busy ? 'Проверяем…' : 'Проверить'}
         </Button>

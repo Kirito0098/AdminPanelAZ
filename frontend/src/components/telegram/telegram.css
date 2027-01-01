@@ -1123,3 +1123,31 @@
 .tg-preview p{font-size:13px;overflow-wrap:anywhere}
 .tg-preview{width:min(510px,94vw);max-height:90dvh;overflow-y:auto}
 .tg-preview .tg-results{display:grid;border:1px solid hsl(var(--border));border-radius:11px;overflow:auto;max-height:48dvh}
+
+.nt-dialog[role=dialog], .tg-preview[role=dialog] {
+  width: min(720px, calc(100vw - 24px));
+  border-radius: 18px;
+  background: hsl(var(--card));
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.tg-preview[role=dialog] { width: min(510px, calc(100vw - 24px)); }
+.tg-preview > h2 { padding-right: 36px; line-height: 1.25; }
+.nt-dialog header { padding-right: 58px; }
+.nt-scroll { overscroll-behavior: contain; scrollbar-width: thin; }
+:is(.nt-dialog, .tg-preview) > button.absolute {
+  background: hsl(var(--foreground) / .05);
+  border-radius: 50%;
+}
+html:not(.dark) .tg-results [data-state='ok'],
+html:not(.dark) .ba-secret svg { color: #087355; }
+html:not(.dark) .tg-results [data-state='error'] { color: #ad2525; }
+html:not(.dark) .ba-grid [role='alert'],
+html:not(.dark) .nt-channels small[data-warn='true'],
+html:not(.dark) .nt-layout p:is([role='status'], [role='alert']) { color: #80500a; }
+@media (max-width: 550px) {
+  .tg-preview[role=dialog] { padding: 16px; }
+  .nt-dialog footer, .tg-preview .tg-actions { flex-wrap: wrap; }
+  .nt-dialog footer button, .tg-preview .tg-actions button { min-height: 44px; height: auto; white-space: normal; }
+}

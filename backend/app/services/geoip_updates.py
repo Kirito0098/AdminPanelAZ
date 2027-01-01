@@ -156,6 +156,8 @@ def check(db: Session, actor: AdminActor | None, apply: bool) -> dict:
         current["next_check"] = now + current["period"] * 86400
     _set_setting(db, _KEY, json.dumps(current), commit=True)
     action = "geoip_update" if apply else "geoip_check"
+    if failed:
+        action += "_failed"
     if actor is None:
         log_action(db, action=action, details="GeoIP · " + message)
     else:

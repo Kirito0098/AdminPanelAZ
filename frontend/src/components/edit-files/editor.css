@@ -733,3 +733,23 @@
     flex-wrap: wrap;
   }
 }
+
+.fe-options[role=dialog] {
+  width: min(570px, calc(100vw - 24px));
+  border-radius: 18px;
+  background: hsl(var(--card));
+  overflow-wrap: anywhere;
+}
+.fe-options header { padding-right: 58px; }
+.fe-options > button.absolute { background: hsl(var(--foreground) / .05); border-radius: 50%; }
+html:not(.dark) .fe-title em, html:not(.dark) .fe-options footer small,
+html:not(.dark) .fe-catalog > small { color: #80500a; }
+html:not(.dark) .fe-results section span[data-state='failed'] { color: #ad2525; }
+html:not(.dark) .fe-results section span[data-state='success'] { color: #087355; }
+@media (max-width: 550px) {
+  .fe-options label, .fe-choice-bar button, .fe-options footer button { min-height: 44px; }
+}
+@media (max-height: 460px) {
+  .fe-options[role=dialog] { grid-template-rows: auto; overflow-y: auto; overscroll-behavior: contain; }
+  .fe-options .fe-choices { overflow-y: visible; }
+}

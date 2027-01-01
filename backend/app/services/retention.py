@@ -309,7 +309,10 @@ def storage_report(db: Session) -> dict:
                 series[date] = series.get(date, 0) + count
         groups.append(dict(key=key, total=total, eligible=eligible, days=days, series=series))
     history = db.query(UserActionLog).filter(
-        UserActionLog.action.in_(("storage_cleanup", "storage_policy", "storage_auto", "geoip_check", "geoip_update", "geoip_schedule"))
+        UserActionLog.action.in_((
+            "storage_cleanup", "storage_policy", "storage_auto", "geoip_check", "geoip_update",
+            "geoip_schedule", "geoip_check_failed", "geoip_update_failed",
+        ))
     ).order_by(UserActionLog.id.desc()).limit(100).all()
     path = Path(db.get_bind().url.database or ":memory:")
     disk = shutil.disk_usage(path.parent)

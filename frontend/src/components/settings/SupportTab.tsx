@@ -205,7 +205,7 @@ export default function SupportTab() {
         }}
       >
         {target && (
-          <DialogContent className="st-dialog sp-dialog">
+          <DialogContent className="sp-dialog">
             <DialogHeader>
               <DialogTitle>{target.name}</DialogTitle>
               <DialogDescription>{target.detail}</DialogDescription>

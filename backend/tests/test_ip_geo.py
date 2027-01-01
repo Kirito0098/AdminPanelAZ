@@ -111,6 +111,7 @@ def test_local_geoip_schedule_validates_pair_before_replacement(tmp_path, monkey
 
     from app.database import Base
     from app.services import geoip_updates as updates
+    from app.services.retention import storage_report
     from app.services.admin_action_context import AdminActor
 
     engine = create_engine("sqlite://")
@@ -137,6 +138,10 @@ def test_local_geoip_schedule_validates_pair_before_replacement(tmp_path, monkey
         (incoming / asn.name).write_bytes(b"bad")
         updates._tick()
         assert updates.schedule(db)["failed"]
+        assert updates.check(db, actor, False)["failed"]
+        assert [row["action"] for row in storage_report(db)["history"][:2]] == [
+            "geoip_check_failed", "geoip_update_failed",
+        ]
         assert updates._version(city, "GeoLite2-City") == 1700000000
         (incoming / asn.name).write_bytes(_mini_mmdb("GeoLite2-ASN", 1720000000))
         due = updates.schedule(db)["next_check"]

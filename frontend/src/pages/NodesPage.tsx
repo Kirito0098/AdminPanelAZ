@@ -1,6 +1,6 @@
 import '@/components/nodes/infrastructure.css'
 import '@/components/nodes/node-tools.css'
-import { FleetNav, FleetOverview, RouteCheck } from '@/components/nodes/Fleet'
+import { FleetNav, FleetOverview, RouteCheck, type RouteReport } from '@/components/nodes/Fleet'
 import { Topology } from '@/components/nodes/Topology'
 import FleetHistory from '@/components/nodes/FleetHistory'
 import { fleetTabs, type FleetTab } from '@/components/nodes/infrastructure'
@@ -176,6 +176,7 @@ function Infrastructure() {
   // Default-off toggle: treat missing key as disabled (isEnabled() falls back to true).
   const proxyNodesEnabled = features.proxy_nodes === true
   const nodes = proxyNodesEnabled ? rawNodes : rawNodes.filter((n) => !isProxyNode(n))
+  const [reports, setReports] = useState<RouteReport[]>([])
   const historyEnabled = isEnabled('action_logs')
   const [params, setParams] = useSearchParams()
   const [query, setQuery] = useState('')
@@ -1178,6 +1179,8 @@ function Infrastructure() {
       )}
       {diagnose && !loading && (
         <RouteCheck
+          groupsKnown={syncGroupsLoaded && !syncGroupsError}
+          onReport={report => setReports(prev=>[report,...prev.slice(0,99)])}
           nodes={nodes}
           groups={syncGroups}
           active={activeNode}
@@ -1193,7 +1196,7 @@ function Infrastructure() {
         !loading &&
         !syncGroupsError &&
         (syncGroupsLoaded ? <Topology {...fleet} /> : <Spinner label="Проверка состава HA-групп…" />)}
-      {view === 'history' && <FleetHistory refreshing={refreshing} />}
+      {view === 'history' && <FleetHistory refreshing={refreshing} reports={reports} nodes={nodes} />}
       {view === 'settings' && (
         <div className="fl-settings">
           {showMtlsStatus && mtlsStatus && <MtlsCaStatusAlert status={mtlsStatus} />}

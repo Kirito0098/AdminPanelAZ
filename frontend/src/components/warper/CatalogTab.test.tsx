@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import CatalogTab from './CatalogTab'
 import type { WarperHealthResponse } from '@/types'
@@ -52,5 +52,23 @@ describe('CatalogTab: список установленных каталогов
 
     const addButton = await screen.findByRole('button', { name: /Добавить/ })
     expect(addButton.getAttribute('disabled')).not.toBeNull()
+  })
+
+  it('ignores a late response after closing a catalog preview', async () => {
+    api.getWarperCatalogInstalled.mockResolvedValueOnce({ items: [] })
+    api.searchWarperCatalog.mockResolvedValueOnce({ items: [{ name: 'qa-warp' }] })
+    let finish!: () => void
+    api.showWarperCatalog.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ name: 'qa-warp', count: 0, domains: [] })
+        }),
+    )
+    render(<CatalogTab health={health} />)
+    fireEvent.click(await screen.findByRole('button', { name: /qa-warp/ }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button'))
+    await act(async () => finish())
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

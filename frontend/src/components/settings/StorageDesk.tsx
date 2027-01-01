@@ -1,11 +1,20 @@
 import './storage.css'
 import { useEffect, useState, type ReactNode } from 'react'
-import { Activity, Database, History, Lightbulb, RefreshCw, Trash2 } from 'lucide-react'
+import { Activity, AlertTriangle, Check, Database, History, Lightbulb, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { cleanupStorage, getStorageReport, type StorageReport } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import ConfirmDialog from '@/components/shared/ConfirmDialog'
-import { formatDate } from '@/lib/datetime'
+import { formatDateTime } from '@/lib/datetime'
+
+const operations: Record<string, [string, string]> = {
+  storage_cleanup: ['Очистка', 'Ручная очистка'],
+  storage_auto: ['Очистка', 'Автоочистка'],
+  storage_policy: ['Настройки', 'Сроки и расписание'],
+  geoip_schedule: ['GeoIP', 'Расписание GeoIP'],
+  geoip_update: ['GeoIP', 'Обновление GeoIP'],
+  geoip_check: ['GeoIP', 'Проверка GeoIP'],
+}
 
 const titles: Record<string, string> = {
   actions: 'Журнал действий',
@@ -125,7 +134,9 @@ export default function StorageDesk({
   const [chosen, pick] = useState<string[]>([])
   const [show, open] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [search, setSearch] = useState('')
+  const [term, search] = useState('')
+  const [type, filter] = useState('')
+  const [status, result] = useState('')
   useEffect(() => {
     let current = true
     setReport(undefined)
@@ -160,9 +171,25 @@ export default function StorageDesk({
       refresh((v) => v + 1)
     }
   }
-  const history = report?.history.filter((row) =>
-    (row.details + ' ' + (row.actor ?? 'Планировщик')).toLowerCase().includes(search.toLowerCase()),
-  )
+  const rows = (report?.history ?? [])
+    .map((row) => {
+      const action = row.action.replace(/_failed$/, '')
+      const [type, title] = operations[action] ?? ['Другое', action]
+      return {
+        ...row,
+        type,
+        title,
+        actor: row.actor || 'Планировщик',
+        result: row.details,
+        failed: row.action.endsWith('_failed'),
+      }
+    })
+    .filter(
+      (r) =>
+        (!type || type === r.type) &&
+        (!status || status === (r.failed ? 'error' : 'ok')) &&
+        [r.title, r.result, r.actor].join(' ').toLowerCase().includes(term.trim().toLowerCase()),
+    )
   return (
     <div className="st">
       <div className="st-line">
@@ -272,28 +299,99 @@ export default function StorageDesk({
         </div>
       )}
       {tab === 2 && <div className="st-grid st-geo">{geo}</div>}
-      {tab === 3 && (
+      {tab === 3 && report && (
         <section>
-          <h2>
-            <History />
-            История
-          </h2>
-          <input
-            type="search"
-            aria-label="Поиск в истории"
-            placeholder="Действие или администратор"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          {history?.map((h) => (
-            <div className="st-line st-divider" key={h.id}>
-              <span>{h.details}</span>
+          <div className="st-line">
+            <h2>
+              <History />
+              История операций · {rows.length}
+            </h2>
+            {(type || status || term) && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  filter('')
+                  result('')
+                  search('')
+                }}
+              >
+                Сбросить фильтры
+              </Button>
+            )}
+          </div>
+          <div className="st-filters">
+            <label>
+              Поиск
+              <span>
+                <Search size={16} />
+                <input
+                  aria-label="Поиск операций"
+                  type="search"
+                  placeholder="Действие, причина или автор"
+                  value={term}
+                  onChange={(e) => search(e.target.value)}
+                />
+              </span>
+            </label>
+            <label>
+              Тип операции
+              <select aria-label="Тип операции" value={type} onChange={(e) => filter(e.target.value)}>
+                <option value="">Все операции</option>
+                {['Очистка', 'Настройки', 'GeoIP'].map((t) => (
+                  <option key={t}>{t}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Результат
+              <select aria-label="Результат" value={status} onChange={(e) => result(e.target.value)}>
+                <option value="">Все результаты</option>
+                <option value="error">Ошибки</option>
+                <option value="ok">Успешные</option>
+              </select>
+            </label>
+          </div>
+          {!rows.length ? (
+            <div className="st-empty" role="status">
+              <Search size={20} />
+              <b>Операций не найдено</b>
               <small>
-                {h.actor ?? 'Планировщик'} · {formatDate(h.at)}
+                {report.history.length
+                  ? 'Измените запрос или сбросьте фильтры.'
+                  : 'Здесь появятся операции очистки и обновления GeoIP.'}
               </small>
             </div>
+          ) : (
+            <div className="st-entry st-labels" aria-hidden="true">
+              <span>Дата и время</span>
+              <span>Операция</span>
+              <span>Инициатор</span>
+              <span>Результат</span>
+            </div>
+          )}
+          {rows.map((r) => (
+            <div className="st-entry" key={r.id}>
+              <small>{formatDateTime(r.at)}</small>
+              <div>
+                <b>{r.title}</b>
+                <small>{r.result}</small>
+              </div>
+              <span className="st-actor">{r.actor}</span>
+              <span className={r.failed ? 'st-error' : 'st-ok'}>
+                {r.failed ? (
+                  <>
+                    <AlertTriangle size={16} />
+                    Ошибка
+                  </>
+                ) : (
+                  <>
+                    <Check size={16} />
+                    Успешно
+                  </>
+                )}
+              </span>
+            </div>
           ))}
-          {!history?.length && <small>Нет записей</small>}
         </section>
       )}
       <ConfirmDialog

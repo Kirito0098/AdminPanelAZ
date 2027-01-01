@@ -455,7 +455,7 @@
   border-radius: 15px;
 }
 [data-aw-dialog] > div:first-child {
-  padding: 18px 42px 16px 20px;
+  padding: 18px 56px 16px 20px;
   text-align: left;
   border-bottom: 1px solid hsl(var(--border));
 }
@@ -511,7 +511,7 @@
     padding: 0 10px;
   }
   [data-aw-dialog] > div:first-child {
-    padding: 14px 36px 12px 14px;
+    padding: 14px 56px 12px 14px;
   }
 }
 .aw-facts dt {
@@ -580,3 +580,8 @@
   opacity: 1;
   outline: 1px solid currentColor;
 }
+
+html:not(.dark) .aw-panels li svg,
+html:not(.dark) .aw-diff code {color: hsl(var(--success))}
+html:not(.dark) .aw-diff code.minus {color: hsl(var(--destructive))}
+html:not(.dark) .aw-vol span + span svg {color: #255dae}

@@ -20,7 +20,7 @@ body[data-clients], .rx-confirm, [data-relay-toast]{
 }
 .rx-confirm[data-danger=true] h2 svg{color:#ed7977;background:#ef686815;border-color:#ef686832}
 :is(.rx-confirm,[data-clients] .rx-key,[data-clients] .relay-prompt)>div:first-child>p{font-size:13px;line-height:1.55;overflow-wrap:anywhere}
-:is(.rx-confirm,[data-clients] .rx-key,[data-clients] .relay-prompt)>button.absolute{width:32px;height:32px;border-radius:50%;right:16px;top:20px;background:var(--rx-hover)}
+:is(.rx-confirm,[data-clients] .rx-key,[data-clients] .relay-prompt)>button.absolute{width:36px;height:36px;border-radius:50%;right:14px;top:18px;background:var(--rx-hover)}
 :is(.rx-confirm,[data-clients] .rx-key,[data-clients] .relay-prompt) :is(input:not([type=checkbox]),select,button[role=combobox],button[aria-haspopup=dialog]){
  min-width:0;min-height:44px;border-radius:10px;border:1px solid var(--rx-edge);background:hsl(var(--background)/.8);font-size:14px;box-shadow:none
 }
@@ -39,21 +39,18 @@ body[data-clients], .rx-confirm, [data-relay-toast]{
 [data-relay-toast]>svg{width:24px;height:24px;margin:0}
 @media(max-width:640px){
  :is(.rx-confirm,[data-clients] .rx-key,[data-clients] .relay-prompt){padding:17px;gap:16px}
- :is(.rx-confirm,[data-clients] .rx-key,[data-clients] .relay-prompt) h2{font-size:17px}
- :is(.rx-confirm,[data-clients] .rx-key,[data-clients] .relay-prompt)>button.absolute{top:14px;right:11px}
- :is(.rx-confirm,[data-clients] .rx-key,[data-clients] .relay-prompt) .flex-col-reverse>button{min-height:44px;flex:auto;padding-inline:12px}
+ :is(.rx-confirm,[data-clients] .rx-key,[data-clients] .relay-prompt) h2{font-size:17px;padding-right:40px}
+ :is(.rx-confirm,[data-clients] .rx-key,[data-clients] .relay-prompt)>button.absolute{top:10px;right:8px;width:44px;height:44px}
+ :is(.rx-confirm,[data-clients] .rx-key,[data-clients] .relay-prompt) .flex-col-reverse>button{min-height:44px;flex:auto;padding-inline:12px;white-space:normal;height:auto}
 }
 
-:where(.relay-app-dialog){background:hsl(var(--card));border-radius:18px;max-width:min(94vw, var(--relay-width,32rem));overflow-wrap:anywhere}
+.relay-app-dialog[role=dialog]{background:hsl(var(--card));border-radius:18px;overflow-wrap:anywhere;overscroll-behavior:contain}
 .relay-app-dialog>div:first-child{padding:20px 56px 16px 21px;text-align:left}
 .relay-app-dialog>div:first-child h2{font-size:19px;line-height:1.28;letter-spacing:-.025em}
 .relay-app-dialog>div:first-child h2 svg{color:hsl(var(--primary));flex-shrink:0}
 .relay-app-dialog>div:first-child p{font-size:13px;line-height:1.5}
 .relay-app-dialog>button.absolute{border-radius:50%;right:12px;top:13px;background:hsl(var(--foreground)/.05)}
 .relay-app-dialog>div:nth-child(2){scrollbar-width:thin;overscroll-behavior:contain}
-.relay-app-dialog[data-size=xl]{--relay-width:64rem}
-.relay-app-dialog[data-size=sm]{--relay-width:24rem}
-.relay-app-dialog[data-size=md]{--relay-width:28rem}
 @media(max-width:600px){
  .relay-app-dialog[data-size]{width:calc(100vw - 24px)}
  .relay-app-dialog>div:nth-child(2){padding:14px}

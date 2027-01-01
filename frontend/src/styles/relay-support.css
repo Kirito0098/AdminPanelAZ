@@ -39,3 +39,11 @@
 .sp-dialog textarea{display:block;resize:none;field-sizing:content;min-height:48px;word-break:break-all;line-height:1.55}
 .sp-dialog button{white-space:normal;height:auto;min-height:40px}
 @media(max-width:640px){.sp-dialog button{min-height:44px}}
+.sp-dialog[role=dialog] {
+ max-width:min(458px,calc(100vw - 24px));max-height:92dvh;overflow:auto;overscroll-behavior:contain;
+ border-radius:18px;padding:20px;font-size:14px;gap:12px;background:hsl(var(--card))
+}
+.sp-dialog>div:first-child{text-align:left;padding-right:40px;overflow-wrap:anywhere}
+.sp-dialog h2{font-size:19px;line-height:1.25}
+.sp-dialog>button.absolute{border-radius:50%;background:hsl(var(--foreground)/.05)}
+@media(max-width:640px){.sp-dialog[role=dialog] :is(button,a){min-height:44px}}
