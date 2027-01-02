@@ -82,6 +82,21 @@ def test_no_active_task_means_no_conflict(monkeypatch):
     assert task_conflicts.conflict_response() is None
 
 
+def test_publication_rejects_restore_awaiting_restart(monkeypatch):
+    from fastapi import HTTPException
+    from app.services import background_gate
+
+    monkeypatch.setattr(background_gate, "background_pause_requested", lambda: True)
+    monkeypatch.setattr(settings_vpn_network, "_require_vpn_network_feature", lambda: None)
+    monkeypatch.setattr(settings_vpn_network, "format_az_panel_domain_conflict_message", lambda *_: None)
+    with pytest.raises(HTTPException) as exc:
+        settings_vpn_network.publish_vpn_network(
+            VpnNetworkPublishRequest(mode="http_direct"), request=SimpleNamespace(),
+            db=MagicMock(), admin=SimpleNamespace(id=1, username="admin"),
+        )
+    assert exc.value.status_code == 409
+
+
 @pytest.mark.parametrize(
     "task_type",
     [

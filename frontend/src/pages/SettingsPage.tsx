@@ -8,11 +8,12 @@ import {
   changePassword,
   createUser,
   previewUserDelete,
+  type UserDeletePreview,
   deleteProvisionedUser,
   getSettings,
   getUsers,
 } from '@/api/client'
-import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import EmptyState from '@/components/ui/EmptyState'
 import { Button } from '@/components/ui/button'
 import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
@@ -47,7 +48,7 @@ import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
-import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { useTheme } from '@/context/ThemeContext'
 import type { AppSettings, User, UserRole } from '@/types'
 
@@ -60,8 +61,10 @@ export default function SettingsPage() {
   const { activeNode, loading: nodeLoading } = useNode()
   const { theme, setTheme } = useTheme()
   const { success, error: notifyError } = useNotifications()
-  const { startGlobal, doneGlobal } = useProgress()
-  const { confirm, dialogProps } = useConfirmDialog()
+  const { startGlobal, doneGlobal, trackBackgroundTask } = useProgress()
+  const [deletion, setDeletion] = useState<{
+    id: number; name: string; plan: UserDeletePreview; keep: boolean; submitting?: boolean
+  } | null>(null)
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [users, setUsers] = useState<User[]>([])
   const [usersLoading, setUsersLoading] = useState(true)
@@ -80,6 +83,11 @@ export default function SettingsPage() {
     if (!isSectionAvailable(sectionParam, isAdmin, isSettingsTabEnabled, isEnabled)) return null
     return sectionParam
   }, [sectionParam, isAdmin, isSettingsTabEnabled, isEnabled])
+
+  const previewRequests = useLatestRequest(`${activeSection}:${user?.id}`)
+  useEffect(() => {
+    setDeletion(null)
+  }, [activeSection, user?.id])
 
   const visibleGroups = useMemo(
     () => getVisibleNavGroups(isAdmin, isSettingsTabEnabled, isEnabled),
@@ -160,33 +168,46 @@ export default function SettingsPage() {
   }
 
   const handleDeleteUser = async (id: number, name: string) => {
-    let plan
+    const current = previewRequests.begin()
     try {
-      plan=await previewUserDelete([id])
+      const plan = await previewUserDelete([id])
+      if (!current()) return
+      if (!plan.revision) {
+        notifyError('Обновите панель и повторите проверку профилей.')
+        return
+      }
+      setDeletion({ id, name, plan, keep: false })
     } catch (error) {
-      notifyError(error instanceof Error ? error.message : 'Не удалось проверить профили')
-      return
+      if (current()) notifyError(error instanceof Error ? error.message : 'Не удалось проверить профили')
     }
-    confirm({
-      title: 'Удалить пользователя?',
-      description: (
-        <>
-          Учётная запись «<strong>{name}</strong>» будет удалена без возможности восстановления.{' '}
-          {PANEL_USER_DELETE_CONFIG_WARNING}<DeleteImpact plan={plan}/>
-        </>
-      ),
-      confirmLabel: 'Удалить',
-      destructive: true,
-      onConfirm: async () => {
-        try {
-          const result = await deleteProvisionedUser(id,true,plan.revision)
-          setUsers(await getUsers())
-          success(panelUserDeleteResultMessage(result?.message, name))
-        } catch (err) {
-          notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления')
-        }
-      },
-    })
+  }
+
+  const confirmDelete = async () => {
+    if (!deletion || deletion.submitting) return
+    const { id, name, plan, keep } = deletion
+    const submitted = { ...deletion, submitting: true }
+    setDeletion(submitted)
+    const reload = () => setUsersReload((n) => n + 1)
+    try {
+      const result = await deleteProvisionedUser(id, !keep, plan.revision)
+      reload()
+      if (result.task_id) {
+        success(`Удаление «${name}» запущено`)
+        trackBackgroundTask(result.task_id, {
+          onComplete: reload,
+          onError: (_task, message) => {
+            reload()
+            notifyError(message)
+          },
+        })
+      } else {
+        success(panelUserDeleteResultMessage(result.message, name))
+      }
+    } catch (err) {
+      notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления пользователя')
+    } finally {
+      setDeletion((current) => current === submitted ? null : current)
+    }
   }
 
   const handleChangePassword = async (e: FormEvent) => {
@@ -305,7 +326,7 @@ export default function SettingsPage() {
           />
         )
       case 'security':
-        return <SecurityTab part={part} />
+        return <SecurityTab part={part} publicAccessAvailable={isEnabled('qr_downloads') && isEnabled('openvpn')} />
       case 'config_delivery':
         return (
           <ConfigDeliveryTab
@@ -338,7 +359,37 @@ export default function SettingsPage() {
 
   return (
     <div className="sh-detail">
-      <ConfirmDialogHost dialogProps={dialogProps} />
+      {section === 'users' && deletion && (
+        <ConfirmDialog
+          open
+          title="Удалить пользователя?"
+          description={<>Учётная запись «<strong>{deletion.name}</strong>» будет удалена без возможности восстановления.</>}
+          confirmLabel="Удалить"
+          destructive
+          loading={deletion.submitting}
+          onConfirm={confirmDelete}
+          onOpenChange={(open) => { if (!open) setDeletion(null) }}
+        >
+          {deletion.plan.planned === 0 && deletion.plan.remove > 0 && (
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={deletion.keep}
+                disabled={deletion.submitting}
+                onChange={(event) => setDeletion({ ...deletion, keep: event.target.checked })}
+              />
+              Передать VPN-профили мне вместо удаления
+            </label>
+          )}
+          {deletion.plan.remove + deletion.plan.transfer > 0 && (
+            <p className="text-sm">{deletion.keep
+              ? 'Действующие профили сохранят доступ. Если нужно отключить устройства, заблокируйте профили.'
+              : PANEL_USER_DELETE_CONFIG_WARNING}</p>
+          )}
+          <DeleteImpact plan={deletion.plan} keep={deletion.keep} />
+        </ConfirmDialog>
+      )}
       <HaReplicaBanner />
       <SettingsTitle groups={visibleGroups} section={section} meta={sectionMeta} />
       <div className="min-w-0 space-y-4">{renderSection()}</div>

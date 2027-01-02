@@ -9,7 +9,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
-import { PUBLISH_RESTART_WAIT_NOTICE } from '@/components/settings/publishWizardUi'
+import { PUBLISH_CONFIRM_NOTICE, PUBLISH_RESTART_WAIT_NOTICE } from '@/components/settings/publishWizardUi'
 
 export type PublishAwaitDialogState = {
   accessUrl: string
@@ -63,13 +63,13 @@ export default function PublishAwaitDialog({ state, onDismiss }: PublishAwaitDia
               {state.status === 'failed' && <Rocket className="h-4 w-4" aria-hidden />}
             </span>
             {state.status === 'running' && 'Публикация запущена'}
-            {state.status === 'completed' && 'Публикация завершена'}
+            {state.status === 'completed' && 'Подтвердите доступ к панели'}
             {state.status === 'failed' &&
               (state.notStarted ? 'Публикация не началась' : 'Публикация остановилась с ошибкой')}
           </DialogTitle>
           <DialogDescription className="sr-only">
             {state.status === 'running'
-              ? 'Дождитесь завершения и откройте новый адрес панели'
+              ? 'Проверьте новый адрес панели после применения настроек'
               : state.message || 'Статус публикации панели'}
           </DialogDescription>
         </DialogHeader>
@@ -80,22 +80,18 @@ export default function PublishAwaitDialog({ state, onDismiss }: PublishAwaitDia
               <p>{state.message || 'Настройки применяются на сервере. Это может занять несколько минут.'}</p>
               {accessUrl ? (
                 <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
-                  <p className="text-xs text-muted-foreground">Перейдите по адресу:</p>
-                  <p className="mt-1 break-all font-mono text-sm text-primary">{accessUrl}</p>
+                  <p className="text-xs text-muted-foreground">Если связь прервалась, проверьте новый адрес:</p>
+                  <a className="mt-1 block break-all font-mono text-sm text-primary underline" href={accessUrl}
+                    target="_blank" rel="noopener noreferrer">{accessUrl}</a>
                 </div>
               ) : null}
               <p className="text-muted-foreground">{PUBLISH_RESTART_WAIT_NOTICE}</p>
-              <p className="text-xs text-muted-foreground">
-                {state.allowDismissWhileRunning
-                  ? 'Связь с сервером могла прерваться при перезапуске — откройте адрес выше через несколько минут.'
-                  : 'Пока идёт публикация, это окно нельзя закрыть. Если связь прервалась — просто откройте адрес выше через несколько минут.'}
-              </p>
             </>
           )}
 
           {state.status === 'completed' && (
             <>
-              <p>{state.message || 'Публикация успешно завершена.'}</p>
+              <p>{state.message || 'Настройки применены.'}</p>
               {state.restartCommand ? (
                 <p className="rounded-lg border border-border/70 bg-muted/30 px-3 py-2 font-mono text-xs">{state.restartCommand}</p>
               ) : null}
@@ -108,6 +104,8 @@ export default function PublishAwaitDialog({ state, onDismiss }: PublishAwaitDia
               <p className="text-muted-foreground">{PUBLISH_RESTART_WAIT_NOTICE}</p>
             </>
           )}
+
+          {state.status !== 'failed' && <p className="font-medium">{PUBLISH_CONFIRM_NOTICE}</p>}
 
           {state.status === 'failed' && (
             <>

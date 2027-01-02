@@ -208,6 +208,7 @@ stop_all_services() {
   log "Остановка всех сервисов AdminPanelAZ..."
   stop_systemd_unit_if_loaded "adminpanelaz-ddns.timer"
   stop_systemd_unit_if_loaded "adminpanelaz-ddns.service"
+  stop_systemd_unit_if_loaded "adminpanelaz-publication"
   stop_systemd_unit_if_loaded "adminpanelaz"
   stop_systemd_unit_if_loaded "adminpanelaz-node"
   stop_systemd_unit_if_loaded "adminpanelaz-proxy"
@@ -545,6 +546,7 @@ main() {
   fi
   remove_ddns_timer
   remove_systemd_unit "adminpanelaz"
+  remove_systemd_unit "adminpanelaz-publication"
   remove_systemd_unit "adminpanelaz-node"
   remove_systemd_unit "adminpanelaz-proxy"
   systemctl daemon-reload 2>/dev/null || true

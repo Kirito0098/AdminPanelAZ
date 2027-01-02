@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PublicationHistory, PublicationStatus } from './PublicationHeader'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
-import { useSearchParams } from 'react-router-dom'
+import { useOutletContext, useSearchParams } from 'react-router-dom'
 import {
   ApiError,
   getBackgroundTask,
@@ -47,6 +47,7 @@ import {
   formatPublishStartError,
   panelDomainConflictsAzHosts,
   publishConflictTaskId,
+  PUBLISH_CONFIRM_NOTICE,
   PUBLISH_START_LOST_CONNECTION_NOTICE,
   resolvePublishTaskErrorMessage,
 } from '@/components/settings/publishWizardUi'
@@ -123,6 +124,13 @@ export default function VpnNetworkTab() {
   const [configurePortal, setConfigurePortal] = useState(false)
   const [portalDomain, setPortalDomain] = useState('')
   const [publishAwait, setPublishAwait] = useState<PublishAwaitDialogState | null>(null)
+  const { publicationPending } = useOutletContext<{ publicationPending: boolean }>()
+  useEffect(() => {
+    if (publicationPending && publishAwait && publishAwait.status !== 'failed' && !publishAwait.restartCommand) {
+      setPublishAwait(null)
+      window.scrollTo(0, 0)
+    }
+  }, [publicationPending, publishAwait])
   const readonly = useHaReplicaReadonly()
   const [cf, setCf] = useState(false)
   const [cfDirty, setCfDirty] = useState(false)
@@ -296,7 +304,7 @@ export default function VpnNetworkTab() {
   useUnsavedGuard(dirty && !publishAwait)
 
   const handlePublish = () => {
-    if (readonly) return
+    if (readonly || publicationPending) return
     if (!selectedModeInfo) {
       notifyError('Режим публикации не выбран или не загружен')
       return
@@ -390,7 +398,7 @@ export default function VpnNetworkTab() {
       title: 'Применить настройки доступа?',
       description: (
         <span>
-          Режим: <strong>{selectedModeInfo.title}</strong>. Изменения займут 1–3 минуты.
+          Режим: <strong>{selectedModeInfo.title}</strong>. {PUBLISH_CONFIRM_NOTICE}
         </span>
       ),
       alert: {
@@ -444,7 +452,7 @@ export default function VpnNetworkTab() {
                     <dd className="break-all font-mono text-xs text-primary">{confirmPlan.accessUrl}</dd>
                   </div>
                   <p className="text-xs leading-relaxed text-muted-foreground">
-                    Откройте этот адрес вручную после завершения. Если не загрузится — подождите до 5 минут.
+                    Сохраните этот адрес до применения настроек.
                   </p>
                 </div>
               )}
@@ -499,12 +507,12 @@ export default function VpnNetworkTab() {
                 settings?.panel_restart_command ||
                 'sudo systemctl restart adminpanelaz'
               const accessUrl = result?.access_url?.trim() || expectedAccessUrl
-              const baseMessage = task?.message || fallbackMessage || 'Публикация завершена'
+              const baseMessage = task?.message || fallbackMessage || 'Настройки применены'
               setPublishAwait({
                 accessUrl,
                 status: 'completed',
                 message: result?.requires_manual_restart
-                  ? `${baseMessage}. Выполните: ${restartCmd}`
+                  ? `${baseMessage}. Перезапустите панель вручную:`
                   : baseMessage,
                 restartCommand: result?.requires_manual_restart ? restartCmd : undefined,
               })
@@ -707,7 +715,7 @@ export default function VpnNetworkTab() {
             domainSslStatus={sslStatus}
             previewAccessUrl={previewAccessUrl}
             uvicornWarnings={uvicornWarnings}
-            publishing={backgroundTaskPolling || readonly}
+            publishing={backgroundTaskPolling || readonly || publicationPending}
             onPublish={handlePublish}
             showLetsEncryptEmail={showLetsEncryptEmail}
             showSslPaths={showSslPaths}

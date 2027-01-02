@@ -1,4 +1,5 @@
 import { apiFetch } from './http'
+import { WORK_NODE_HEADER } from '@/lib/expectedNode'
 import type {
   AppSettings,
   TelegramLinkedUser,
@@ -85,19 +86,27 @@ export async function testAuditStream() {
   })
 }
 
-export async function recreateProfiles() {
-  return apiFetch<BackgroundTaskAcceptedResponse>('/settings/recreate-profiles', { method: 'POST' })
+export async function recreateProfiles(workNodeId: number) {
+  return apiFetch<BackgroundTaskAcceptedResponse>('/settings/recreate-profiles', {
+    method: 'POST',
+    headers: { [WORK_NODE_HEADER]: String(workNodeId) },
+  })
 }
 
-export async function runDoall() {
-  return apiFetch<BackgroundTaskAcceptedResponse>('/settings/run-doall', { method: 'POST' })
+export async function runDoall(options: { node_id: number; backup_before_update: boolean }) {
+  return apiFetch<BackgroundTaskAcceptedResponse>('/settings/run-doall', {
+    method: 'POST',
+    headers: { [WORK_NODE_HEADER]: String(options.node_id) },
+    body: JSON.stringify(options),
+  })
 }
 
-export async function restartService(serviceName: string) {
+export async function restartService(serviceName: string, workNodeId: number) {
   return apiFetch<{ message: string; detail?: string }>('/settings/restart-service', {
     method: 'POST',
+    headers: { [WORK_NODE_HEADER]: String(workNodeId) },
     body: JSON.stringify({ service_name: serviceName }),
-  })
+  }, false)
 }
 
 export async function getMonitorSettings() {
@@ -304,13 +313,22 @@ export async function updateUserGraceSettings(graceMonths: number) {
 
 export interface StorageReport {
   at: string
-  disk_total: number
-  disk_free: number
+  disk_total: number | null
+  disk_free: number | null
   database: number | null
-  groups: {key: string; days: number; total: number; eligible: number; series: Record<string, number>}[]
+  daily: { at: string; disk_total: number; disk_free: number; database: number | null; categories: Record<string, number> }[]
+  growth_days: number | null
+  growth_bytes_per_day: number | null
+  forecast_days: number | null
+  next_run: string | null
+  days_override: number | null
+  groups: {key: string; days: number; total: number; eligible: number; series: Record<string, number>; extra: number; suggested_days: number}[]
   history: {id: number; at: string; actor: string | null; action: string; details: string}[]
 }
 
-export const getStorageReport = () => apiFetch<StorageReport>('/settings/storage')
-export const cleanupStorage = (at: string, selection: Record<string, number>) =>
-  apiFetch<{removed: number}>('/settings/storage/cleanup', { method: 'POST', body: JSON.stringify({ at, selection }) })
+export const getStorageReport = (days?: number) =>
+  apiFetch<StorageReport>('/settings/storage' + (days == null ? '' : `?days_override=${days}`))
+export const cleanupStorage = (at: string, selection: Record<string, number>, days_override?: number | null) =>
+  apiFetch<{removed: number; database_delta: number | null}>('/settings/storage/cleanup', {
+    method: 'POST', body: JSON.stringify({ at, selection, days_override }),
+  })

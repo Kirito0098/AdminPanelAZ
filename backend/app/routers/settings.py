@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_admin
@@ -294,17 +294,20 @@ def get_maintenance_history(db: Session = Depends(get_db), _: User = Depends(req
 
 
 @router.get("/storage")
-def storage_overview(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def storage_overview(db: Session = Depends(get_db), _: User = Depends(require_admin),
+                     days_override: int | None = Query(None, ge=1, le=3650)):
     from app.services.retention import storage_report
 
-    return storage_report(db)
+    adopt_env_file_settings(RETENTION_ENV_PREFIXES, ENV_FILE)
+    return storage_report(db, days_override)
 
 
 @router.post("/storage/cleanup")
 def storage_cleanup(payload: StorageCleanupRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
-    from app.services.retention import cleanup_storage
+    from app.services.retention import manual_cleanup_result
 
-    return {"removed": cleanup_storage(db, payload.selection, payload.at, admin)}
+    adopt_env_file_settings(RETENTION_ENV_PREFIXES, ENV_FILE)
+    return manual_cleanup_result(db, payload, admin)
 
 
 @router.get("/retention", response_model=RetentionSettingsResponse)
@@ -314,6 +317,11 @@ def get_retention_settings(_: User = Depends(require_admin)):
     return RetentionSettingsResponse(
         enabled=cfg.retention_enabled,
         interval_hours=cfg.retention_interval_hours,
+        first_run=cfg.retention_first_run,
+        timezone=cfg.retention_timezone,
+        pressure=cfg.retention_pressure,
+        threshold=cfg.retention_threshold,
+        notify=cfg.retention_notify,
         traffic_sample_retention_days=cfg.traffic_sample_retention_days,
         traffic_session_retention_days=cfg.traffic_session_retention_days,
         action_log_retention_days=cfg.action_log_retention_days,
@@ -331,6 +339,13 @@ def update_retention_settings(
 ):
     env_service = EnvFileService(ENV_FILE)
 
+    for field in ("timezone", "first_run", "threshold", "pressure", "notify"):
+        value = getattr(payload, field)
+        if value is not None:
+            key = "RETENTION_" + field.upper()
+            raw = str(value).lower() if isinstance(value, bool) else str(value)
+            env_service.set_env_value(key, raw)
+            os.environ[key] = raw
     if payload.enabled is not None:
         env_service.set_env_value("RETENTION_ENABLED", "true" if payload.enabled else "false")
         os.environ["RETENTION_ENABLED"] = "true" if payload.enabled else "false"
@@ -365,17 +380,16 @@ def update_retention_settings(
     )
     from app.services.action_log import log_action
 
-    log_action(db, action="storage_policy", username=admin.username, user_id=admin.id, details="Сроки и автоочистка")
-    updated = load_app_config()
-    return RetentionSettingsResponse(
-        enabled=updated.retention_enabled,
-        interval_hours=updated.retention_interval_hours,
-        traffic_sample_retention_days=updated.traffic_sample_retention_days,
-        traffic_session_retention_days=updated.traffic_session_retention_days,
-        action_log_retention_days=updated.action_log_retention_days,
-        resource_metrics_retention_days=updated.resource_metrics_retention_days,
-        panel_resource_metrics_retention_days=updated.panel_resource_metrics_retention_days,
-    )
+    saved = get_retention_settings(admin)
+    schedule = f"{saved.first_run or 'сразу'} {saved.timezone}, каждые {saved.interval_hours} ч"
+    log_action(db, action="storage_policy", username=admin.username, user_id=admin.id, details=(
+        f"Автоочистка: {schedule if saved.enabled else 'выключена'}. "
+        f"Порог: {str(saved.threshold) + '%' if saved.pressure else 'выключен'}. "
+        f"Оповещения: {'да' if saved.notify else 'нет'}. Сроки (дн.): трафик {saved.traffic_sample_retention_days}, "
+        f"сессии {saved.traffic_session_retention_days}, журнал {saved.action_log_retention_days}, "
+        f"метрики узлов {saved.resource_metrics_retention_days}, панели {saved.panel_resource_metrics_retention_days}."
+    ))
+    return saved
 
 
 @router.get("/user-vpn-visibility-default", response_model=VisibleVpnProfilesDefaultResponse)

@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { Switch } from '@/components/ui/switch'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { isValidAccessPath, normalizeAccessPathInput } from '@/lib/panelBase'
-import { formatAzVpnHostConflictMessage, panelDomainConflictsAzHosts } from './publishWizardUi'
+import { formatAzVpnHostConflictMessage, panelDomainConflictsAzHosts, PUBLISH_CONFIRM_NOTICE } from './publishWizardUi'
 import type { SiteDiagnosticsReport, VpnNetworkDomainSslStatus, VpnNetworkPortStatus, VpnNetworkPublishMode, VpnNetworkSettings } from '@/types'
 
 const modes = [['nginx','Nginx'], ['uvicorn','Uvicorn · HTTPS'], ['http','Прямой HTTP']]
@@ -255,6 +255,7 @@ export default function PublishAccessWizard({
     </section></div>
     <aside className="pd-side">
       <section><small>Предпросмотр адреса</small><strong>{problem || previewAccessUrl || 'Адрес не определён'}</strong>
+        <p className="pd-info">{PUBLISH_CONFIRM_NOTICE}</p>
         <div className="pd-checks">{portChecks.map(([key,title,value]) => {
           const info = portStatuses[key]?.port === +value ? portStatuses[key] : null
           return <details key={key}><summary data-warning={info?.status==='other'} data-pending={!info || info.status==='unknown'}>

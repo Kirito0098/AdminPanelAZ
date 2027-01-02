@@ -1,4 +1,4 @@
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { createBrowserRouter, RouterProvider } from 'react-router-dom'
 import { routerBasename } from './lib/panelBase'
 import LazyPage from './components/LazyPage'
 import ProtectedRoute from './components/ProtectedRoute'
@@ -12,33 +12,37 @@ import LoginPage from './pages/LoginPage'
 const AppShell = lazyWithRetry(() => import('./AppShell'))
 const PortalPage = lazyWithRetry(() => import('./pages/PortalPage'))
 
+// A single data router owns browser history so AppShell can block POP transitions.
+const router = createBrowserRouter(
+  [
+    { path: '/login', element: <LoginPage /> },
+    {
+      path: '/p/:token',
+      element: (
+        <LazyPage>
+          <PortalPage />
+        </LazyPage>
+      ),
+    },
+    {
+      path: '*',
+      element: (
+        <ProtectedRoute>
+          <LazyPage>
+            <AppShell />
+          </LazyPage>
+        </ProtectedRoute>
+      ),
+    },
+  ],
+  { basename: routerBasename },
+)
+
 export default function App() {
   return (
     <AuthProvider>
       <NotificationProvider>
-        <BrowserRouter basename={routerBasename}>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route
-              path="/p/:token"
-              element={
-                <LazyPage>
-                  <PortalPage />
-                </LazyPage>
-              }
-            />
-            <Route
-              path="*"
-              element={
-                <ProtectedRoute>
-                  <LazyPage>
-                    <AppShell />
-                  </LazyPage>
-                </ProtectedRoute>
-              }
-            />
-          </Routes>
-        </BrowserRouter>
+        <RouterProvider router={router} />
       </NotificationProvider>
     </AuthProvider>
   )

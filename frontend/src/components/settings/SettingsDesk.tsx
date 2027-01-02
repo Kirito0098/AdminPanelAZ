@@ -64,13 +64,13 @@ const readPart = (section: SettingsSection, search: string) => {
     : section
 }
 const url = (id: string) => '/settings/' + (targets[id] ? targets[id] + '?part=' + id : id)
-const available = (groups: Groups, id: string) =>
-  groups
-    .flatMap((g) => g.items)
-    .find(
-      (x) =>
-        x.id === (targets[id] || id) && !('appsOnly' in x && x.appsOnly && ['routes', 'public'].includes(id)),
-    )
+const available = (groups: Groups, id: string) => {
+  const items = groups.flatMap((g) => g.items)
+  if (id === 'public' && !items.some((item) => item.id === 'security')) return undefined
+  return items.find(
+    (x) => x.id === (targets[id] || id) && !('appsOnly' in x && x.appsOnly && ['routes', 'public'].includes(id)),
+  )
+}
 const normalize = (s: string) => s.toLowerCase().replace(/ё/g, 'е').trim()
 const specs: [string, string, LucideIcon, [string, string, string, string, LucideIcon?][]][] = [
   [

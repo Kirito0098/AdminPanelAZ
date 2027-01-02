@@ -430,6 +430,9 @@ async def lifespan(_: FastAPI):
     background_tasks = start_leader_workers(
         leader_lock, start=_start_workers, on_startup=run_leader_startup_actions
     )
+    from app.services.publication_watchdog import panel_started
+
+    panel_started()
     yield
     await stop_leader_workers(leader_lock, background_tasks, db_path=db_path)
     configure_background_gate(None)

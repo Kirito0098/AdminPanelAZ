@@ -5,6 +5,7 @@ import { LogOut, Menu, Moon, Star, Sun, User } from 'lucide-react'
 import NodeSelector from '@/components/NodeSelector'
 import NotificationBell from '@/components/notifications/NotificationBell'
 import ActiveNodeChangedBanner from '@/components/ActiveNodeChangedBanner'
+import PublicationBanner from '@/components/PublicationBanner'
 import HaScopeEnforcer from '@/components/HaScopeEnforcer'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
@@ -329,6 +330,8 @@ function SidebarContent({ sidebar, onNavigate }: {
 
 export default function Layout() {
   const sidebar = useSidebar()
+  const { isSettingsTabEnabled } = useFeatureModules()
+  const [publicationPending, setPublicationPending] = useState(false)
   const { sectionTitle } = sidebar
   const { pathname, search } = useLocation()
   const menuRef = useRef<HTMLButtonElement>(null)
@@ -411,7 +414,10 @@ export default function Layout() {
 
         <main ref={mainRef} tabIndex={-1} className="mx-auto w-full max-w-[1750px] flex-1 p-4 outline-none lg:px-8 lg:py-6">
           <ActiveNodeChangedBanner />
-          <Outlet />
+          {sidebar.user?.role === 'admin' && isSettingsTabEnabled('vpn_network') && (
+            <PublicationBanner onPendingChange={setPublicationPending} />
+          )}
+          <Outlet context={{ publicationPending }} />
         </main>
       </div>
     </div>

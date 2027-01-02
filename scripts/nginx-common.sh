@@ -10,8 +10,25 @@ nginx_common_init() {
   # shellcheck source=scripts/env-file.sh
   source "${ROOT_DIR}/scripts/env-file.sh"
   NGINX_TEMPLATE_DIR="${ROOT_DIR}/deploy/nginx"
-  NGINX_SELF_SIGNED_CERT="/etc/ssl/certs/adminpanelaz.crt"
-  NGINX_SELF_SIGNED_KEY="/etc/ssl/private/adminpanelaz.key"
+  NGINX_SELF_SIGNED_CERT="${NGINX_SELF_SIGNED_CERT:-/etc/ssl/certs/adminpanelaz.crt}"
+  NGINX_SELF_SIGNED_KEY="${NGINX_SELF_SIGNED_KEY:-/etc/ssl/private/adminpanelaz.key}"
+  if [[ -n "${APAZ_PUBLISH_JOURNAL:-}" ]]; then
+    nginx_publish_record check
+    # sed -i в env-file.sh иначе подменит саму ссылку.
+    ENV_FILE="$(readlink -e -- "$ENV_FILE")" || nginx_die "Не найден .env"
+  fi
+}
+
+# Вызовы бывают под `if` и `|| true`: одного set -e для защиты от записи без снимка мало.
+nginx_publish_record() {
+  [[ -n "${APAZ_PUBLISH_JOURNAL:-}" ]] || return 0
+  ENV_FILE="$ENV_FILE" bash "$ROOT_DIR/scripts/publication-journal.sh" "$@" \
+    || nginx_die "Не удалось записать журнал публикации"
+}
+
+nginx_publish_record_site() {
+  nginx_publish_record file "$1" "$2"
+  nginx_publish_record contents "$1"
 }
 
 nginx_log() {
@@ -263,6 +280,7 @@ nginx_install_txn_dir() {
 # Путь запоминается как есть: симлинк — как симлинк (для rm/mv по этому пути).
 nginx_install_txn_remember() {
   local path="$1" dir n
+  nginx_publish_record file "$path"
   dir="$(nginx_install_txn_dir)"
   mkdir -p "$dir"
   touch "$dir/manifest"
@@ -344,6 +362,7 @@ nginx_ensure_server_names_hash() {
   src="${NGINX_TEMPLATE_DIR}/adminpanelaz-server-names-hash.conf"
   dir="$(nginx_conf_d_dir)"
   dest="$(nginx_server_names_hash_dest)"
+  nginx_publish_record contents "$dest"
   [[ -f "$src" ]] || nginx_die "Нет шаблона server_names_hash: ${src}"
   mkdir -p "$dir"
 
@@ -382,6 +401,7 @@ nginx_ensure_privacy_log() {
   src="${NGINX_TEMPLATE_DIR}/adminpanelaz-privacy-log.conf"
   dir="$(nginx_conf_d_dir)"
   dest="$(nginx_privacy_log_dest)"
+  nginx_publish_record contents "$dest"
   [[ -f "$src" ]] || nginx_die "Нет шаблона privacy-log: ${src}"
   mkdir -p "$dir"
   NGINX_PRIVACY_LOG_DEST="$dest"
@@ -602,6 +622,9 @@ nginx_install_temp_acme_http_vhost() {
   conf_file="${available_dir}/${base}"
   enabled_link="${enabled_dir}/${base}"
 
+  nginx_publish_record_site "$conf_file" "$enabled_link"
+  nginx_acme_default_stash_paths "$base"
+  nginx_publish_record file "$enabled_dir/default" "$NGINX_ACME_DEFAULT_STASH" "$NGINX_ACME_DEFAULT_STASH_COPY"
   conf="$(cat <<EOF
 # Temporary ACME webroot (AdminPanelAZ) — removed after cert issue / portal vhost install
 server {
@@ -1828,6 +1851,7 @@ nginx_ensure_default_deny_cert() {
   cert="$(nginx_default_deny_cert)"
   key="$(nginx_default_deny_key)"
   nginx_default_deny_cert_ready && return 0
+  nginx_publish_record contents "$cert" "$key"
   mkdir -p "$(dirname "$cert")" "$(dirname "$key")"
   (umask 077 && openssl req -x509 -nodes -days 3650 -newkey rsa:2048 -subj "/CN=invalid" \
     -keyout "$key" -out "$cert" >/dev/null 2>&1)
@@ -1888,6 +1912,7 @@ nginx_default_deny_enabled() {
 nginx_remove_default_deny() {
   local base
   base="$(nginx_default_deny_basename)"
+  nginx_publish_record file "$(nginx_sites_enabled_dir)/${base}" "$(nginx_sites_available_dir)/${base}"
   rm -f "$(nginx_sites_enabled_dir)/${base}" "$(nginx_sites_available_dir)/${base}"
 }
 
@@ -2017,6 +2042,7 @@ nginx_install_default_deny() {
     fi
   fi
   conf="$(nginx_render_default_deny "$http_listens" "$https_listens" "$version_output")"
+  nginx_publish_record_site "$conf_file" "$enabled_link"
   if ! printf '%s\n' "$conf" 2>/dev/null >"$conf_file" || ! ln -sf "$conf_file" "$enabled_link"; then
     nginx_remove_default_deny
     nginx_warn "Не удалось записать ${conf_file} — панель может открываться по IP сервера"
@@ -2068,6 +2094,15 @@ nginx_install_site() {
   enabled_dir="$(nginx_sites_enabled_dir)"
   mkdir -p "$available_dir" "$enabled_dir"
 
+  if [[ -n "${APAZ_PUBLISH_JOURNAL:-}" ]]; then
+    local site
+    for site in "$NGINX_CONF_FILE" "$NGINX_ENABLED_LINK"; do
+      if [[ -e "$site" ]] && ! nginx_is_our_panel_vhost_file "$site"; then
+        nginx_die "Файл сайта ${site} принадлежит не панели"
+      fi
+    done
+  fi
+  nginx_publish_record_site "$NGINX_CONF_FILE" "$NGINX_ENABLED_LINK"
   if [[ -f "$NGINX_CONF_FILE" ]]; then
     bak="${NGINX_CONF_FILE}.apaz-install.bak.$$"
     cp -a "$NGINX_CONF_FILE" "$bak"
@@ -2123,6 +2158,7 @@ nginx_temp_clear_port80_nat() {
     PORT80_NAT_RULES+=("${pos} ${line#-A PREROUTING }")
   done < <(iptables -t nat -S PREROUTING 2>/dev/null)
   ((${#PORT80_NAT_RULES[@]} > 0)) || return 0
+  nginx_publish_record nat "${PORT80_NAT_RULES[@]}"
   if ! {
     echo "*nat"
     for entry in "${PORT80_NAT_RULES[@]}"; do
@@ -2131,6 +2167,7 @@ nginx_temp_clear_port80_nat() {
     echo "COMMIT"
   } | iptables-restore --noflush; then
     nginx_warn "Не удалось снять правила NAT для порта 80 — certbot может не пройти проверку"
+    nginx_publish_record nat
     PORT80_NAT_RULES=()
     return 0
   fi
@@ -2160,6 +2197,7 @@ nginx_restore_port80_nat() {
     return 1
   fi
   PORT80_NAT_RULES=()
+  nginx_publish_record nat
   nginx_log "Правила NAT для порта 80 возвращены"
 }
 
@@ -2183,7 +2221,9 @@ nginx_certbot_standalone() {
   nginx_stop_for_standalone_acme "$http_port"
   nginx_temp_clear_port80_nat
   certbot "$@" || rc=$?
-  nginx_restore_port80_nat || true
+  nginx_restore_port80_nat || {
+    [[ -z "${APAZ_PUBLISH_JOURNAL:-}" ]] || nginx_die "Не удалось вернуть правила NAT"
+  }
 
   eval "${prev_exit:-trap - EXIT}"
   return "$rc"
@@ -2206,6 +2246,7 @@ nginx_le_renewal_method() {
 }
 
 nginx_install_certbot_deploy_hook() {
+  nginx_publish_record contents "$(nginx_letsencrypt_dir)/renewal-hooks/deploy/adminpanelaz.sh"
   bash "$ROOT_DIR/scripts/certbot-deploy-hook.sh" --install >&2 \
     || nginx_warn "Hook certbot не установлен: после продления сертификата перезагрузите nginx (или панель) вручную"
 }
@@ -2350,6 +2391,10 @@ nginx_obtain_letsencrypt_cert_hosts() {
   done
   [[ ${#NGINX_LE_HOSTS[@]} -ge 1 ]] || nginx_die "nginx_obtain_letsencrypt_cert_hosts: нет доменов"
   primary="${NGINX_LE_HOSTS[0]}"
+  # Certbot добавляет версии в archive; для отката возвращаем указатели live и профиль продления.
+  local le
+  le="$(nginx_letsencrypt_dir)"
+  nginx_publish_record file "$le/live/$primary/"{cert,chain,fullchain,privkey}.pem "$le/renewal/$primary.conf"
   cert_path="$(nginx_letsencrypt_dir)/live/${primary}/fullchain.pem"
 
   if [[ ! -f "$cert_path" ]]; then
@@ -2388,6 +2433,7 @@ nginx_obtain_letsencrypt_cert_hosts() {
       # --cert-name: перевыпуск в тот же каталог, а не в «<домен>-0001».
       # Подоболочка: занятый порт 80 — отказ в выпуске, а решение, продолжать ли с прежним сертификатом, ниже.
       (trap - EXIT; nginx_certbot_issue "$email" --cert-name "$primary" --renew-with-new-domains "${d_args[@]}") || rc=$?
+      nginx_publish_record check
       ;;
     *)
       # Сертификат владельца сервера (DNS, вручную): продлеваем его же способом, список имён не меняем.
@@ -2419,6 +2465,7 @@ nginx_obtain_letsencrypt_cert_hosts() {
 nginx_generate_selfsigned_hosts() {
   local cert_out="$1"
   local key_out="$2"
+  nginx_publish_record contents "$cert_out" "$key_out"
   shift 2
   local -a hosts=("$@")
   [[ ${#hosts[@]} -ge 1 ]] || nginx_die "nginx_generate_selfsigned_hosts: нет имён"

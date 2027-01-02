@@ -63,7 +63,7 @@ _install() {
     _export_args "$@"
     UNIT_RENDER_ONLY=1 "$script"
   )"
-  if [[ "$rendered" != "$(cat "$unit")" ]]; then
+  if [[ ! -f "$unit" || "$rendered" != "$(cat "$unit")" ]]; then
     basename "$unit" .service
   fi
 }
@@ -75,11 +75,18 @@ if [[ "$DO_PANEL" == "1" && -f "$PANEL_UNIT" ]]; then
   group="$(_unit_field "$PANEL_UNIT" Group)"
   state="$(_unit_env "$PANEL_UNIT" ADMINPANELAZ_STATE_DIR)"
   log "Обновление unit adminpanelaz из шаблона репо…"
-  _install "$PANEL_UNIT" "$ROOT_DIR/scripts/install-systemd.sh" \
-    INSTALL_FROM_INSTALL_SH=1 \
-    INSTALL_USER="${user:-root}" \
-    INSTALL_GROUP="${group:-root}" \
+  panel_args=(
+    INSTALL_FROM_INSTALL_SH=1
+    INSTALL_USER="${user:-root}"
+    INSTALL_GROUP="${group:-root}"
     ADMINPANELAZ_STATE_DIR="${state:-/var/lib/adminpanelaz}"
+  )
+  _install "$PANEL_UNIT" "$ROOT_DIR/scripts/install-systemd.sh" "${panel_args[@]}" UNIT_RENDER_PUBLICATION=0
+  # При установке один вызов пишет оба файла, при сравнении каждый нужен отдельно.
+  if [[ "$PREVIEW" == 1 ]]; then
+    _install "$UNIT_DIR/adminpanelaz-publication.service" "$ROOT_DIR/scripts/install-systemd.sh" \
+      "${panel_args[@]}" UNIT_RENDER_PUBLICATION=1
+  fi
   refreshed=1
 fi
 

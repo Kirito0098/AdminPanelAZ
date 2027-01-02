@@ -38,6 +38,22 @@ usage() {
 EOF
 }
 
+nginx_repair_lock_publication() {
+  local units="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}" state="${ADMINPANELAZ_STATE_DIR:-}" dir
+  if [[ -z "$state" && -f "$units/adminpanelaz.service" ]]; then
+    state="$(sed -n 's/^Environment=ADMINPANELAZ_STATE_DIR=//p' "$units/adminpanelaz.service" | head -1)"
+  fi
+  dir="${state:-/var/lib/adminpanelaz}/publication"
+  # Без установленной службы и журнала сохраняем прежний автономный режим ремонта.
+  [[ -e "$units/adminpanelaz-publication.service" || -d "$dir" ]] || return 0
+  [[ "$dir" == /* && ! -L "$dir" && ! -L "$dir/lock" ]] || nginx_die "Неверный каталог журнала публикации"
+  mkdir -m 700 -p "$dir"
+  # Один flock с publication_watchdog.locked(), до выхода из скрипта, включая откат по EXIT.
+  exec 9>>"$dir/lock"
+  flock -n 9 || nginx_die "Идёт публикация или ремонт панели"
+  [[ ! -e "$dir/pending.json" ]] || nginx_die "Сначала завершите публикацию панели (служба adminpanelaz-publication)"
+}
+
 warn_if_domain_is_az_vpn_host() {
   local msg=""
   if ! msg="$(nginx_az_vpn_host_conflict_message "${1:-}")"; then
@@ -202,6 +218,7 @@ done
 
 nginx_require_root
 [[ -f "$ENV_FILE" ]] || nginx_die "Не найден файл настроек: ${ENV_FILE}"
+nginx_repair_lock_publication
 
 nginx_log "Восстановление nginx для AdminPanelAZ"
 nginx_log "Настройки: ${ENV_FILE}"

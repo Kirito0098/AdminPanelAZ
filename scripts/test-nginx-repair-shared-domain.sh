@@ -9,6 +9,10 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 export ENV_FILE="$TMP/.env"
+export SYSTEMD_UNIT_DIR="$TMP/units"
+mkdir -p "$SYSTEMD_UNIT_DIR" "$TMP/state/publication"
+printf 'Environment=ADMINPANELAZ_STATE_DIR=%s/state\n' "$TMP" >"$SYSTEMD_UNIT_DIR/adminpanelaz.service"
+unset ADMINPANELAZ_STATE_DIR
 export NGINX_SITES_AVAILABLE_DIR="$TMP/nginx/sites-available"
 export NGINX_SITES_ENABLED_DIR="$TMP/nginx/sites-enabled"
 export NGINX_CONF_D_DIR="$TMP/nginx/conf.d"
@@ -78,6 +82,15 @@ run_repair() {
   bash "$ROOT_DIR/scripts/nginx-repair.sh" --non-interactive "$@" >"$TMP/out" 2>&1 || rc=$?
   printf '%s' "$rc"
 }
+
+echo "[test] прямой ремонт не меняет сайт и службы в ожидании подтверждения публикации"
+seed /panel
+cp "$NGINX_SITES_AVAILABLE_DIR/$FOREIGN" "$TMP/original"
+touch "$TMP/state/publication/pending.json"
+rc="$(run_repair --drop-foreign-vhosts)"
+[[ "$rc" -ne 0 && ! -s "$CALLS_LOG" ]] && cmp -s "$TMP/original" "$NGINX_SITES_AVAILABLE_DIR/$FOREIGN" \
+  && ok "при публикации ремонт не начался" || bad "ремонт вмешался в публикацию"
+rm "$TMP/state/publication/pending.json"
 
 echo "[test] подпуть на общем домене: чужой vhost остаётся, snippet панели встроен"
 seed /panel

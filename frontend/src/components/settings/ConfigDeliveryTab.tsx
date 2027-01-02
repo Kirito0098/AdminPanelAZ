@@ -15,6 +15,8 @@ export default function ConfigDeliveryTab({ part }: { part: 'apps' | 'public' | 
   const { success, error: notifyError } = useNotifications()
   const { isEnabled } = useFeatureModules()
   const openvpnEnabled = isEnabled('openvpn')
+  const securityEnabled = isEnabled('security')
+  const routingEnabled = isEnabled('routing')
   const [settings, setSettings] = useState<SecuritySettings | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -33,8 +35,8 @@ export default function ConfigDeliveryTab({ part }: { part: 'apps' | 'public' | 
   }, [notifyError])
 
   useEffect(() => {
-    if (part !== 'apps' && openvpnEnabled) void load()
-  }, [load, part, openvpnEnabled])
+    if (part !== 'apps' && openvpnEnabled && securityEnabled) void load()
+  }, [load, part, openvpnEnabled, securityEnabled])
 
   const savePublicDownload = async (enabled: boolean) => {
     setSaving(true)
@@ -57,8 +59,8 @@ export default function ConfigDeliveryTab({ part }: { part: 'apps' | 'public' | 
         <PortalAppLinksCard />
       </div>
     )
-  if (loading) return <Spinner label="Загрузка настроек выдачи профилей…" />
-  if (loadError || !settings)
+  if (securityEnabled && loading) return <Spinner label="Загрузка настроек выдачи профилей…" />
+  if (securityEnabled && (loadError || !settings))
     return (
       <SettingsAlert variant="danger" title="Не удалось загрузить настройки выдачи">
         {loadError}
@@ -67,39 +69,45 @@ export default function ConfigDeliveryTab({ part }: { part: 'apps' | 'public' | 
         </Button>
       </SettingsAlert>
     )
-  const access = settings.public_download_enabled
+  const access = securityEnabled && !!settings?.public_download_enabled
   return (
     <div className="st vd">
-      <section className="vd-access">
-        <div>
-          <h2>
-            <ShieldCheck />
-            {access ? 'Доступ по ссылке открыт' : 'Требуется вход в панель'}
-          </h2>
-          <small>
-            {access
-              ? 'Любой со ссылкой может скачать файлы маршрутов.'
-              : 'Только пользователи панели могут скачивать файлы.'}{' '}
-            Разрешение общее для всех узлов.
-          </small>
+      {!securityEnabled ? (
+        <SettingsAlert variant="info">Публичные ссылки недоступны: модуль «Безопасность» отключён.</SettingsAlert>
+      ) : (
+        <section className="vd-access">
+          <div>
+            <h2>
+              <ShieldCheck />
+              {access ? 'Доступ по ссылке открыт' : 'Требуется вход в панель'}
+            </h2>
+            <small>
+              {access ? 'Любой со ссылкой может' : 'После включения любой со ссылкой сможет'} без входа
+              скачать файлы основного узла для пользователей, даже если у вас открыт другой узел.
+            </small>
+          </div>
+          {part === 'public' ? (
+            <Button disabled={saving} onClick={() => void savePublicDownload(!access)}>
+              {saving ? 'Сохранение…' : access ? 'Закрыть доступ по ссылке' : 'Открыть доступ по ссылке'}
+            </Button>
+          ) : (
+            <Button variant="outline" asChild>
+              <Link to="/settings/config_delivery?part=public">
+                Настроить доступ <ArrowRight />
+              </Link>
+            </Button>
+          )}
+        </section>
+      )}
+      {routingEnabled ? (
+        <div className="vd-files">
+          <RouteResultsPanel showPublicLinks={access} />
         </div>
-        {part === 'public' ? (
-          <Button disabled={saving} onClick={() => void savePublicDownload(!access)}>
-            {saving ? 'Сохранение…' : access ? 'Закрыть доступ по ссылке' : 'Открыть доступ по ссылке'}
-          </Button>
-        ) : (
-          <Button variant="outline" asChild>
-            <Link to="/settings/config_delivery?part=public">
-              Настроить доступ <ArrowRight />
-            </Link>
-          </Button>
-        )}
-      </section>
-      <div className="vd-files">
-        <RouteResultsPanel showPublicLinks={access} />
-      </div>
+      ) : (
+        <SettingsAlert variant="info">Для просмотра файлов включите модуль «Маршрутизация».</SettingsAlert>
+      )}
       <div className="st-line">
-        {isEnabled('routing') && (
+        {routingEnabled && (
           <Link to="/routing">
             <Route />
             Маршрутизация

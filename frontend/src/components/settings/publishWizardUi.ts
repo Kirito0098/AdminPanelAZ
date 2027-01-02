@@ -291,9 +291,6 @@ export function buildPublishConfirmPlan(
         bullets.push('Корень домена остаётся за другим проектом — настройте редирект вручную, если нужно.')
       }
     }
-    bullets.push(
-      'После применения откройте адрес панели из уведомления. Если страница не загрузится сразу — подождите до 5 минут: сервис перезапускается.',
-    )
     return {
       alertVariant: mode === 'nginx_selfsigned' ? 'warning' : 'info',
       alertTitle: mode === 'nginx_selfsigned' ? 'Режим не рекомендуется для интернета' : 'Что будет настроено',
@@ -476,8 +473,11 @@ export function publishAddressHint(
   return { title: '', lines: [] }
 }
 
+export const PUBLISH_CONFIRM_NOTICE =
+  'После применения войдите по новому адресу и нажмите «Подтвердить публикацию». Без подтверждения через 120 секунд сервер вернёт прежние настройки, даже если закрыть вкладку.'
+
 export const PUBLISH_RESTART_WAIT_NOTICE =
-  'Если страница не откроется сразу, подождите до 5 минут — сервис, скорее всего, перезапускается.'
+  'Если панель перезапускается, повторите вход через несколько секунд. При автоматическом возврате откройте прежний адрес.'
 
 const PUBLISH_PATH_MOVED_TOAST = `Панель переезжает на новый адрес. ${PUBLISH_RESTART_WAIT_NOTICE}`
 
@@ -514,7 +514,7 @@ export function isPublishPathMovedPollMessage(
 }
 
 export const PUBLISH_START_LOST_CONNECTION_NOTICE =
-  'Связь с сервером прервалась — это нормально при перезапуске. Публикация, скорее всего, уже запущена. Откройте новый адрес через несколько минут.'
+  'Связь прервалась. Публикация могла начаться — проверьте новый адрес сейчас.'
 
 export function isPublishStartTransientError(err: unknown): boolean {
   if (err instanceof ApiError) {

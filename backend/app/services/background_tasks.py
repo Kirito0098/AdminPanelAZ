@@ -828,9 +828,15 @@ class BackgroundTaskService:
         payload: dict[str, object],
         progress_updater: Callable[[int, str, str | None], None] | None = None,
     ) -> dict[str, str | bool]:
+        from app.services import publication
+
+        with publication.applying(payload) as operation:
+            return self._publish_with_journal(payload, operation, progress_updater)
+
+    def _publish_with_journal(self, payload: dict, operation: dict, progress_updater) -> dict[str, str | bool]:
+        from app.services import publication, publication_watchdog
         from app.services.env_file import EnvFileService
         from app.services.panel_publish_info import panel_restart_command, resolve_publish_ssl_paths
-        from app.services.system_update import _systemd_unit_installed, schedule_controller_restart
 
         mode_flags = {
             "http_direct": "--http",
@@ -868,6 +874,7 @@ class BackgroundTaskService:
             progress_updater(10, "Подготовка nginx-setup.sh…")
 
         cmd_env: dict[str, str] = {
+            **publication_watchdog.journal_env(operation),
             "NON_INTERACTIVE": "true",
             "SKIP_PANEL_RESTART": "true",
             "BACKEND_PORT": str(backend_port),
@@ -922,9 +929,7 @@ class BackgroundTaskService:
             "uvicorn_selfsigned": "Самоподписанный SSL · Uvicorn",
             "uvicorn_custom": "Собственные сертификаты · Uvicorn",
         }
-        message = f"Публикация применена: {mode_labels.get(mode, mode)}"
-        if access_url:
-            message += f". Откройте: {access_url}"
+        message = f"Публикация подготовлена: {mode_labels.get(mode, mode)}"
 
         portal_access_url = ""
         if payload.get("configure_portal"):
@@ -932,48 +937,40 @@ class BackgroundTaskService:
             if portal_domain:
                 if progress_updater:
                     progress_updater(85, f"Настройка клиентского портала {portal_domain}…")
-                try:
-                    portal_result = self.task_portal_publish(
-                        {
-                            "portal_domain": portal_domain,
-                            "email": payload.get("email"),
-                            "domain": domain,
-                            "publish_mode": mode,
-                            "backend_port": backend_port,
-                            "https_public_port": payload.get("https_public_port") or 443,
-                            "http_acme_port": payload.get("http_acme_port") or 80,
-                            "ssl_cert": resolved_cert,
-                            "ssl_key": resolved_key,
-                        },
-                        None,
-                        restart_panel=False,
-                    )
-                    portal_access_url = str(portal_result.get("access_url") or "")
-                    message += f". Портал: {portal_domain}"
-                    if portal_access_url:
-                        message += f" ({portal_access_url}p/…)"
-                    log_output = "\n".join(
-                        part for part in [log_output, str(portal_result.get("log") or "")] if part
-                    ).strip()
-                except Exception as exc:
-                    message += f". Портал не настроен: {exc}"
+                portal_result = self.task_portal_publish(
+                    {
+                        "portal_domain": portal_domain,
+                        "email": payload.get("email"),
+                        "domain": domain,
+                        "publish_mode": mode,
+                        "backend_port": backend_port,
+                        "https_public_port": payload.get("https_public_port") or 443,
+                        "http_acme_port": payload.get("http_acme_port") or 80,
+                        "ssl_cert": resolved_cert,
+                        "ssl_key": resolved_key,
+                    },
+                    None,
+                    restart_panel=False,
+                    journal_env=publication_watchdog.journal_env(operation),
+                )
+                portal_access_url = str(portal_result.get("access_url") or "")
+                message += f". Портал: {portal_domain}"
+                if portal_access_url:
+                    message += f" ({portal_access_url}p/…)"
+                log_output = "\n".join(
+                    part for part in [log_output, str(portal_result.get("log") or "")] if part
+                ).strip()
 
-        # Last: systemd stops the whole process group, a script still running would be killed.
-        panel_restarted = _systemd_unit_installed()
-        requires_manual_restart = not panel_restarted
-        if panel_restarted:
-            if progress_updater:
-                progress_updater(90, "Перезапуск панели…")
-            schedule_controller_restart(PROJECT_ROOT)
-            message += ". Панель перезапускается через несколько секунд"
-        else:
-            message += f". Перезапустите панель: {restart_cmd}"
+        if progress_updater:
+            progress_updater(90, "Перезапуск панели…")
+        access_url = publication.schedule_restart(operation, payload, access_url)
+        message += f". После перезапуска подтвердите доступ за 120 секунд: {access_url}"
 
         return {
             "message": message,
             "log": log_output,
-            "panel_restarted": panel_restarted,
-            "requires_manual_restart": requires_manual_restart,
+            "panel_restarted": True,
+            "requires_manual_restart": False,
             "restart_command": restart_cmd,
             "resolved_ssl_cert": resolved_cert,
             "resolved_ssl_key": resolved_key,
@@ -988,6 +985,7 @@ class BackgroundTaskService:
         progress_updater: Callable[[int, str, str | None], None] | None = None,
         *,
         restart_panel: bool = True,
+        journal_env: dict[str, str] | None = None,
     ) -> dict[str, str | bool]:
         from app.services.env_file import EnvFileService
         from app.services.panel_publish_info import panel_restart_command
@@ -1009,6 +1007,7 @@ class BackgroundTaskService:
             progress_updater(15, "Подготовка настройки портала…")
 
         cmd_env: dict[str, str] = {
+            **(journal_env or {}),
             "NON_INTERACTIVE": "true",
             "PORTAL_DOMAIN": portal_domain,
             "BACKEND_PORT": backend_port,
