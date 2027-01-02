@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, ArrowUpRight, ChevronLeft, MessageSquare, MessagesSquare, Search, X } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError } from '@/api/client'
@@ -227,7 +227,28 @@ export default function MessagesPage() {
     setUnreadOnly(false)
   }
 
-  const openThread = (userId: number | null) => {
+  const backButton = useRef<HTMLButtonElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const threadOpener = useRef<HTMLButtonElement | null>(null)
+  const focusAfterNavigation = useRef(false)
+  useLayoutEffect(() => {
+    if (!focusAfterNavigation.current) return
+    focusAfterNavigation.current = false
+    if (hasSelected) {
+      if (backButton.current?.offsetParent) backButton.current.focus()
+    } else {
+      const opener = threadOpener.current
+      const target = opener?.isConnected ? opener : searchInput.current
+      target?.focus({ preventScroll: true })
+      threadOpener.current = null
+    }
+  }, [selectedId, hasSelected])
+
+  const openThread = (userId: number | null, opener?: HTMLButtonElement) => {
+    if (userId !== selectedId) {
+      if (userId !== null) threadOpener.current = opener ?? null
+      focusAfterNavigation.current = userId !== null || Boolean(backButton.current?.offsetParent)
+    }
     const next = new URLSearchParams(searchParams)
     if (userId === null) next.delete('user')
     else next.set('user', String(userId))
@@ -257,6 +278,7 @@ export default function MessagesPage() {
             <div className="mail-search">
               <Search size={16} aria-hidden />
               <input
+                ref={searchInput}
                 value={search}
                 maxLength={64}
                 onChange={(event) => setSearch(event.target.value)}
@@ -311,7 +333,7 @@ export default function MessagesPage() {
                 <button
                   key={thread.user_id}
                   type="button"
-                  onClick={() => openThread(thread.user_id)}
+                  onClick={(event) => openThread(thread.user_id, event.currentTarget)}
                   className="mail-row"
                   aria-current={thread.user_id === selectedId}
                 >
@@ -370,6 +392,7 @@ export default function MessagesPage() {
                   size="sm"
                   variant="ghost"
                   className="md:hidden"
+                  ref={backButton}
                   onClick={() => openThread(null)}
                   aria-label="Назад к списку диалогов"
                 >

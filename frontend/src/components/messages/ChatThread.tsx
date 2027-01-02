@@ -1,8 +1,10 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Download, FileText, Paperclip, Reply, SendHorizontal, X } from 'lucide-react'
 import CaseTools, { type Support } from './CaseTools'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { ApiError } from '@/api/client'
+import { useAuth } from '@/context/AuthContext'
+import { randomId } from '@/lib/randomId'
 import { getMessageAttachment, getUserMessages, markMessagesRead, sendUserMessage } from '@/api/messages'
 import AppDialog from '@/components/shared/AppDialog'
 import { Button } from '@/components/ui/button'
@@ -168,7 +170,29 @@ function MessageAttachment({ userId, messageId, name }: { userId: number; messag
 const PAGE_SIZE = 100
 
 /** Черновики живут, пока открыта панель: другой диалог или закрытая карточка их не стирает. */
-const drafts = new Map<number, string>()
+interface Draft {
+  text: string
+  quote?: UserMessageItem
+  file?: File
+  key?: string
+  busy?: boolean
+  error?: string
+}
+
+const emptyDraft: Draft = { text: '' }
+const drafts = new Map<string, Draft>()
+const listeners = new Set<() => void>()
+
+function subscribe(notify: () => void) {
+  listeners.add(notify)
+  return () => { listeners.delete(notify) }
+}
+
+function storeDraft(scope: string, value: Draft) {
+  if (value.text || value.file || value.quote) drafts.set(scope, value)
+  else drafts.delete(scope)
+  listeners.forEach((notify) => notify())
+}
 
 interface ChatThreadProps {
   userId: number
@@ -180,27 +204,26 @@ interface ChatThreadProps {
 /** Лента диалога с абонентом: история и поле ответа (Enter — отправить). */
 export default function ChatThread({ userId, support, onSent, onRead }: ChatThreadProps) {
   const [messages, setMessages] = useState<UserMessageItem[]>([])
-  const [draft, setDraftState] = useState(() => drafts.get(userId) ?? '')
-  const setDraft = useCallback(
-    (value: string) => {
-      if (value) drafts.set(userId, value)
-      else drafts.delete(userId)
-      setDraftState(value)
-    },
-    [userId],
-  )
-  const [quote, setQuote] = useState<UserMessageItem>()
-  const [file, setFile] = useState<File>()
+  const { user } = useAuth()
+  const scope = `${user?.id}:${userId}`
+  const current = useSyncExternalStore(subscribe, () => drafts.get(scope) ?? emptyDraft)
+  const { text: draft, quote, file, busy = false, error: sendError } = current
+  const edit = (change: Partial<Pick<Draft, 'text' | 'quote' | 'file'>>) => {
+    const latest = drafts.get(scope) ?? emptyDraft
+    if (latest.busy) return
+    storeDraft(scope, { ...latest, ...change, key: undefined, error: undefined })
+  }
   const [hasOlder, setHasOlder] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [warning, setWarning] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
   const replyRef = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    if (sendError) replyRef.current?.focus()
+  }, [sendError])
   const prepend = useRef<{ first: number; height: number } | null>(null)
-  const [sendError, setSendError] = useState<string | null>(null)
   const loadTokenRef = useRef(0)
   const conversationRef = useRef(0)
   const loadingRef = useRef(true)
@@ -231,15 +254,10 @@ export default function ChatThread({ userId, support, onSent, onRead }: ChatThre
     const token = ++loadTokenRef.current
     // Смена диалога не должна показывать сообщения предыдущего абонента.
     setMessages([])
-    setQuote(undefined)
-    setFile(undefined)
-    setBusy(false)
     setLoadingOlder(false)
     setHasOlder(false)
     setWarning(null)
-    setSendError(null)
     prepend.current = null
-    setDraftState(drafts.get(userId) ?? '')
     setError(null)
     setLoading(true)
     loadingRef.current = true
@@ -355,41 +373,35 @@ export default function ChatThread({ userId, support, onSent, onRead }: ChatThre
     if (next.length > REPLY_MAX_LEN) {
       return false
     }
-    setDraft(next)
+    edit({ text: next })
     requestAnimationFrame(() => replyRef.current?.focus())
     return true
   }
 
   const submit = async () => {
     const text = draft.trim()
-    if ((!text && !file) || busy) return
+    if ((!text && !file) || drafts.get(scope)?.busy) return
     const conversation = conversationRef.current
-    setBusy(true)
-    setSendError(null)
+    const key = current.key ?? randomId()
+    storeDraft(scope, { ...current, key, busy: true, error: undefined })
     setWarning(null)
+    let result
     try {
-      const result =
-        file || quote
-          ? await sendUserMessage(userId, text, { file, reply_to_id: quote?.id })
-          : await sendUserMessage(userId, text)
-      if (conversation !== conversationRef.current) {
-        if (drafts.get(userId) === draft) drafts.delete(userId)
-        return
-      }
-      setMessages((prev) =>
-        prev.some((message) => message.id === result.message.id) ? prev : [...prev, result.message],
-      )
-      setDraft('')
-      setFile(undefined)
-      setQuote(undefined)
-      if (!result.delivered) setWarning(result.warning ?? 'Сообщение не доставлено')
-      onSentRef.current?.()
+      result = await sendUserMessage(userId, text, { file, reply_to_id: quote?.id, key })
     } catch (err) {
-      if (conversation !== conversationRef.current) return
-      setSendError(err instanceof ApiError ? err.message : 'Не удалось отправить сообщение')
-    } finally {
-      if (conversation === conversationRef.current) setBusy(false)
+      const error = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408
+        ? err.message
+        : 'Результат неизвестен. Повторите без изменений, чтобы избежать дубля.'
+      storeDraft(scope, { ...current, key, error })
+      return
     }
+    storeDraft(scope, emptyDraft)
+    if (conversation !== conversationRef.current) return
+    setMessages((prev) =>
+      prev.some((message) => message.id === result.message.id) ? prev : [...prev, result.message],
+    )
+    if (!result.delivered) setWarning(`Ответ сохранён. ${result.warning ?? 'Доставка не подтверждена'}`)
+    onSentRef.current?.()
   }
 
   return (
@@ -437,7 +449,7 @@ export default function ChatThread({ userId, support, onSent, onRead }: ChatThre
                     title="Ответить"
                     aria-label="Ответить на сообщение"
                     onClick={() => {
-                      setQuote(message)
+                      edit({ quote: message })
                       replyRef.current?.focus()
                     }}
                   >
@@ -469,7 +481,7 @@ export default function ChatThread({ userId, support, onSent, onRead }: ChatThre
         </p>
       )}
       {sendError && (
-        <p role="alert" className="text-destructive-text">
+        <p role="alert" className="text-xs text-destructive-text">
           {sendError}
         </p>
       )}
@@ -482,7 +494,7 @@ export default function ChatThread({ userId, support, onSent, onRead }: ChatThre
               type="button"
               aria-label="Отменить ответ"
               disabled={busy}
-              onClick={() => setQuote(undefined)}
+              onClick={() => edit({ quote: undefined })}
             >
               <X size={15} />
             </button>
@@ -492,7 +504,7 @@ export default function ChatThread({ userId, support, onSent, onRead }: ChatThre
           <div className="case-pending">
             <Paperclip size={15} />
             <span>{file.name}</span>
-            <button type="button" aria-label="Убрать файл" disabled={busy} onClick={() => setFile(undefined)}>
+            <button type="button" aria-label="Убрать файл" disabled={busy} onClick={() => edit({ file: undefined })}>
               <X size={15} />
             </button>
           </div>
@@ -502,7 +514,7 @@ export default function ChatThread({ userId, support, onSent, onRead }: ChatThre
           userId={userId}
           support={support}
           busy={busy}
-          attach={setFile}
+          attach={(file) => edit({ file })}
           insert={insertText}
         />
         <div className="flex items-end gap-2">
@@ -510,10 +522,7 @@ export default function ChatThread({ userId, support, onSent, onRead }: ChatThre
             ref={replyRef}
             disabled={busy}
             value={draft}
-            onChange={(event) => {
-              setSendError(null)
-              setDraft(event.target.value)
-            }}
+            onChange={(event) => edit({ text: event.target.value })}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
@@ -529,6 +538,7 @@ export default function ChatThread({ userId, support, onSent, onRead }: ChatThre
           <Button
             type="button"
             className="shrink-0"
+            aria-label={sendError ? 'Повторить' : 'Отправить'}
             onClick={() => void submit()}
             disabled={busy || (!draft.trim() && !file)}
           >

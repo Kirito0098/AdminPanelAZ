@@ -424,10 +424,16 @@ export async function getTgMessageThread(
   )
 }
 
-export async function sendTgMessageThread(userId: number, text: string): Promise<SendMessageResult> {
+export async function sendTgMessageThread(
+  userId: number,
+  text: string,
+  key: string,
+  replyToId?: number,
+): Promise<SendMessageResult> {
   return tgFetch<SendMessageResult>(`/messages/${userId}`, {
     method: 'POST',
-    body: JSON.stringify({ text }),
+    headers: { 'Idempotency-Key': key },
+    body: JSON.stringify({ text, reply_to_id: replyToId }),
   })
 }
 

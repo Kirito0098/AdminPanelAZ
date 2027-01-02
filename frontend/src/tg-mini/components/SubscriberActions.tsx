@@ -58,7 +58,7 @@ export function ConnectCard({ groups, quotaLabel, onConnect, downloads }: {
                   ))}
                 </select>
               </label>
-            ) : <p className="text-sm font-medium">{selected.clientName} · {selected.node_label}</p>}
+            ) : <p className="text-sm font-medium [overflow-wrap:anywhere]">{selected.clientName} · {selected.node_label}</p>}
             <Button className="w-full gap-2" onClick={() => onConnect(selected)}>
               <ShieldCheck size={18} aria-hidden />Подключить VPN
             </Button>

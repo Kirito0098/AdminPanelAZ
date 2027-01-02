@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_admin, tg_mini_token_allowed
@@ -24,6 +26,7 @@ from app.services.ip_restriction import ip_restriction_service
 from app.services.panel_paths import api_prefix
 
 router = APIRouter(prefix="/messages", tags=["messages"])
+SendKey = Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[a-zA-Z0-9._:-]{1,128}$")]
 
 
 def _attachment_url(user_id: int, message_id: int) -> str:
@@ -119,6 +122,7 @@ def get_message_attachment(
 def send_file_to_user(
     request: Request,
     user_id: int,
+    key: SendKey = None,
     file: UploadFile = File(...),
     text: str = Form("", max_length=chat.ADMIN_REPLY_MAX_LEN),
     reply_to_id: int | None = Form(None, ge=1),
@@ -128,18 +132,10 @@ def send_file_to_user(
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(404, "Пользователь не найден")
-    message, delivered, warning = message_attachments.send_file(
-        db, user=user, admin=admin, file=file, text=text.strip(), reply_to_id=reply_to_id,
+    result = message_attachments.send_reply(
+        db, user=user, admin=admin, file=file, text=text.strip(), reply_to_id=reply_to_id, key=key,
     )
-    log_action(
-        db, action="message_reply", user_id=admin.id, username=admin.username,
-        remote_addr=ip_restriction_service.get_client_ip(request), target_user_id=user_id,
-        details=f"message_id={message.id} attachment=true delivered={delivered}",
-    )
-    return SendMessageResult(
-        message=message_attachments.message_out(message, _attachment_url(user_id, message.id)),
-        delivered=delivered, warning=warning,
-    )
+    return _reply_result(request, db, admin, user_id, result)
 
 
 @router.post("/{user_id}/read")
@@ -158,6 +154,7 @@ def send_message_to_user(
     request: Request,
     user_id: int,
     payload: SendMessageRequest,
+    key: SendKey = None,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
@@ -171,21 +168,25 @@ def send_message_to_user(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Текст длиннее {limit} символов — не поместится в сообщение Telegram",
         )
-    reply = chat.reply_excerpt(db, user_id, payload.reply_to_id)
-    message, delivered, warning = chat.send_admin_reply(
-        db, user=user, admin=admin, text=payload.text, reply_text=reply
+    result = message_attachments.send_reply(
+        db, user=user, admin=admin, text=payload.text, reply_to_id=payload.reply_to_id, key=key,
     )
-    log_action(
-        db,
-        action="message_reply",
-        user_id=admin.id,
-        username=admin.username,
-        remote_addr=ip_restriction_service.get_client_ip(request),
-        target_user_id=user.id,
-        details=f"message_id={message.id} delivered={delivered}",
-    )
+    return _reply_result(request, db, admin, user_id, result)
+
+
+def _reply_result(
+    request: Request, db: Session, admin: User, user_id: int, result: message_attachments.ReplyResult,
+) -> SendMessageResult:
+    message, delivered, warning, replay = result
+    if not replay:
+        attachment = " attachment=true" if message.attachment else ""
+        log_action(
+            db, action="message_reply", user_id=admin.id, username=admin.username,
+            remote_addr=ip_restriction_service.get_client_ip(request), target_user_id=user_id,
+            details=f"message_id={message.id}{attachment} delivered={delivered}",
+        )
     return SendMessageResult(
-        message=UserMessageOut.model_validate(message),
+        message=message_attachments.message_out(message, _attachment_url(user_id, message.id)),
         delivered=delivered,
         warning=warning,
     )

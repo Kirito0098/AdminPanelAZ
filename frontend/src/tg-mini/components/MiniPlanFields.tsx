@@ -35,7 +35,7 @@ export default function MiniPlanFields({
 }: MiniPlanFieldsProps) {
   return (
     <>
-      <div className="space-y-1.5">
+      {nodes.length > 0 && <div className="space-y-1.5">
         <Label>Узлы</Label>
         <div className="flex flex-wrap gap-1.5">
           {nodes.map((node) => (
@@ -53,7 +53,7 @@ export default function MiniPlanFields({
             </button>
           ))}
         </div>
-      </div>
+      </div>}
 
       <div className="space-y-1.5">
         <Label>Протоколы</Label>

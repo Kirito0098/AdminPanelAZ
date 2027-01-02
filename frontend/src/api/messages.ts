@@ -78,17 +78,19 @@ export function setMessageStatus(userId: number, status: number) {
 export async function sendUserMessage(
   userId: number,
   text: string,
-  extra: { reply_to_id?: number; file?: File } = {},
+  extra: { reply_to_id?: number; file?: File; key?: string } = {},
 ) {
+  const headers = extra.key ? { 'Idempotency-Key': extra.key } : undefined
   if (extra.file) {
     const body = new FormData()
     body.append('file', extra.file)
     body.append('text', text)
     if (extra.reply_to_id != null) body.append('reply_to_id', String(extra.reply_to_id))
-    return apiFetch<SendMessageResult>(`/messages/${userId}/file`, { method: 'POST', body })
+    return apiFetch<SendMessageResult>(`/messages/${userId}/file`, { method: 'POST', headers, body })
   }
   return apiFetch<SendMessageResult>(`/messages/${userId}`, {
     method: 'POST',
+    headers,
     body: JSON.stringify({ text, reply_to_id: extra.reply_to_id }),
   })
 }

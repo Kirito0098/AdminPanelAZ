@@ -877,14 +877,24 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
     setPanelLogin(false)
     setError(null)
     void listPresets().then(setPresets).catch(() => setPresets([]))
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    setNodes([])
+    setNodeIds([])
+    if (features.nodes === false) return
     void getTgNodes()
       .then((data) => {
+        if (!active) return
         const available = selectablePlanNodes(data.nodes)
         setNodes(available)
         setNodeIds(available.filter((node) => node.is_active).map((node) => node.id))
       })
-      .catch(() => setNodes([]))
-  }, [open])
+      .catch(() => { if (active) setNodes([]) })
+    return () => { active = false }
+  }, [open, features.nodes])
 
   useEffect(() => {
     const preset = presets.find((item) => String(item.id) === presetId)
@@ -892,7 +902,7 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
     setNodeIds(preset.node_ids)
     setProtocols(preset.protocols.filter((protocol) => availableProtocols.some((item) => item === protocol)))
     setCount(String(preset.config_count))
-  }, [presetId, presets, availableProtocols])
+  }, [presetId, presets, availableProtocols, features.nodes])
 
   const submit = async () => {
     const name = username.trim()
@@ -978,7 +988,8 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
             />
           </div>
 
-          <MiniPlanFields
+          {features.nodes === false && !presetId && <p className="text-sm">Выбор узлов отключён. Используйте готовый пресет.</p>}
+          {(features.nodes !== false || presetId) && <MiniPlanFields
             idPrefix="client"
             nodes={nodes}
             nodeIds={nodeIds}
@@ -988,7 +999,7 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
             count={count}
             onCountChange={setCount}
             availableProtocols={availableProtocols}
-          />
+          />}
 
           <label className="flex items-center gap-2 text-sm max-md:min-h-[44px]">
             <input
@@ -1001,7 +1012,7 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
 
           {error && <p className="text-sm text-destructive">{error}</p>}
 
-          <Button type="button" className="w-full" disabled={busy} onClick={() => void submit()}>
+          <Button type="button" className="w-full" disabled={busy || (features.nodes === false && !presetId)} onClick={() => void submit()}>
             {busy ? <Loader2 size={16} className="animate-spin" /> : 'Создать'}
           </Button>
         </div>

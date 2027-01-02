@@ -15,6 +15,7 @@ from app.auth import get_tg_mini_user, require_tg_mini_admin
 from app.config import get_settings
 from app.database import get_db
 from app.models import User, UserMessage
+from app.routers.messages import SendKey
 from app.schemas import (
     MessageThreadOut,
     SendMessageRequest,
@@ -193,6 +194,7 @@ def admin_messages(
 def reply_to_user(
     user_id: int,
     payload: SendMessageRequest,
+    key: SendKey = None,
     db: Session = Depends(get_db),
     admin: User = Depends(require_tg_mini_admin),
 ):
@@ -206,11 +208,11 @@ def reply_to_user(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Текст длиннее {limit} символов — не поместится в сообщение Telegram",
         )
-    message, delivered, warning = chat.send_admin_reply(
-        db, user=user, admin=admin, text=payload.text
+    result = message_attachments.send_reply(
+        db, user=user, admin=admin, text=payload.text, reply_to_id=payload.reply_to_id, key=key,
     )
     return SendMessageResult(
-        message=UserMessageOut.model_validate(message),
-        delivered=delivered,
-        warning=warning,
+        message=UserMessageOut.model_validate(result.message),
+        delivered=result.delivered,
+        warning=result.warning,
     )

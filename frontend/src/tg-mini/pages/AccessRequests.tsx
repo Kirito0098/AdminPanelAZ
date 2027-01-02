@@ -394,14 +394,23 @@ function ApproveNewUserDialog({
     setUsername(request.telegram_username || `tg_${request.telegram_id}`)
     setProtocols(defaultProtocolsRef.current)
     void listPresets().then(setPresets).catch(() => setPresets([]))
+  }, [request])
+
+  useEffect(() => {
+    let active = true
+    setNodes([])
+    setNodeIds([])
+    if (features.nodes === false) return
     void getTgNodes()
       .then((data) => {
+        if (!active) return
         const available = selectablePlanNodes(data.nodes)
         setNodes(available)
         setNodeIds(available.filter((node) => node.is_active).map((node) => node.id))
       })
-      .catch(() => setNodes([]))
-  }, [request])
+      .catch(() => { if (active) setNodes([]) })
+    return () => { active = false }
+  }, [request, features.nodes])
 
   const preset = presets.find((item) => String(item.id) === presetId)
 
@@ -464,7 +473,10 @@ function ApproveNewUserDialog({
             </div>
           )}
 
-          {!preset && (
+          {!preset && features.nodes === false && (
+            <p className="text-sm">Выбор узлов отключён. Используйте готовый пресет.</p>
+          )}
+          {!preset && features.nodes !== false && (
             <MiniPlanFields
               idPrefix="approve"
               nodes={nodes}
@@ -481,7 +493,7 @@ function ApproveNewUserDialog({
           {validationError && <p className="text-sm text-destructive">{validationError}</p>}
           {error && <p className="text-sm text-destructive">{error}</p>}
 
-          <Button type="button" className="w-full" disabled={busy} onClick={submit}>
+          <Button type="button" className="w-full" disabled={busy || (!preset && features.nodes === false)} onClick={submit}>
             {busy ? <Loader2 size={16} className="animate-spin" /> : 'Одобрить'}
           </Button>
         </div>

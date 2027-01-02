@@ -1,8 +1,9 @@
-import { Suspense, useEffect } from 'react'
+import { Suspense, useCallback, useEffect } from 'react'
 import PanelBrand from '@/components/PanelBrand'
-import { Outlet, useLocation } from 'react-router-dom'
+import { Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { ChatDrafts } from '@/tg-mini/context/ChatDrafts'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
-import { useTelegramDialogBack } from '@/tg-mini/lib/telegramBack'
+import { useTelegramBack, useTelegramDialogBack } from '@/tg-mini/lib/telegramBack'
 import Spinner from '@/components/ui/Spinner'
 import { lazyWithRetry } from '@/lib/lazyWithRetry'
 import GuestEntry from '@/tg-mini/components/GuestEntry'
@@ -16,6 +17,11 @@ export default function MiniShell() {
     window.scrollTo(0, 0)
   }, [pathname])
   const { status, issue, settings, features, isAdmin, retryAuth } = useTgAuth()
+  const navigate = useNavigate()
+  const parent = isAdmin && (pathname === '/settings' || pathname === '/unlock-codes') ? '/more' : '/'
+  const nested = isAdmin ? ['/settings', '/unlock-codes', '/requests'] : ['/devices', '/messages']
+  const back = useCallback(() => navigate(parent, { replace: true }), [navigate, parent])
+  useTelegramBack(status === 'authenticated' && nested.includes(pathname), back)
 
   if (status === 'loading') {
     return (
@@ -40,7 +46,9 @@ export default function MiniShell() {
       </header>
 
       <main className="tg-mini-main">
-        <Outlet />
+        <ChatDrafts key={`${settings?.user_id}:${settings?.role}`}>
+          <Outlet />
+        </ChatDrafts>
       </main>
 
       <Suspense fallback={null}>

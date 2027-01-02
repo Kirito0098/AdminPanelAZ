@@ -428,8 +428,7 @@ export default function Settings() {
               </p>
             </div>
           </div>
-          {isAdmin && (
-            <div className="mini-account">
+          <div className="mini-account">
               <div>
                 <span>{LABEL_TELEGRAM_ID}</span>
                 {notify?.telegram_id ? (
@@ -438,6 +437,7 @@ export default function Settings() {
                   <span>{notify ? 'Не привязан' : '—'}</span>
                 )}
               </div>
+            {isAdmin && <>
               <div>
                 <span>IP сервера</span>
                 {settings?.server_ip ? (
@@ -452,8 +452,8 @@ export default function Settings() {
                   {(telegram?.bot_token_set ?? settings?.bot_configured) ? 'Настроен' : 'Нет токена'}
                 </span>
               </div>
-            </div>
-          )}
+            </>}
+          </div>
           {notify && !notify.telegram_id && (
             <p className="text-xs text-muted-foreground">
               Отправьте боту команду /link с кодом из раздела «Мой профиль» в веб-панели.

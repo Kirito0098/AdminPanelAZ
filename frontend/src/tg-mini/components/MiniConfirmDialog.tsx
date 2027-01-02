@@ -58,7 +58,7 @@ export default function MiniConfirmDialog({
             <TriangleAlert size={22} />
           </div>
           <div className="min-w-0">
-            <DialogTitle>{title}</DialogTitle>
+            <DialogTitle className="[overflow-wrap:anywhere]">{title}</DialogTitle>
             <DialogDescription>{description}</DialogDescription>
           </div>
         </div>

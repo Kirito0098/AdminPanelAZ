@@ -322,7 +322,7 @@ function UserConfigs({ devices }: { devices: boolean }) {
         platform,
       })
       if (request !== sheetRequest.current) return
-      setFeedback({ tone: 'success', text: result.message, sent: result.sent })
+      setFeedback({ tone: result.sent ? 'success' : 'error', text: result.message, sent: result.sent })
     } catch (err) {
       if (request !== sheetRequest.current) return
       setFeedback({
@@ -442,9 +442,9 @@ function UserConfigs({ devices }: { devices: boolean }) {
   // t.me-ссылка на бота: открываем через Telegram WebApp API (в WebView обычный <a> не работает).
   const contactUrl = closedAccess?.contact_url ?? null
   // Deep-link в бота: ?start=chat включает режим переписки, ?start=pay создаёт заявку с чеком.
-  const chatUrl = contactUrl ? `${contactUrl}?start=chat` : null
+  const chatUrl = contactUrl && features.user_messaging !== false ? `${contactUrl}?start=chat` : null
   const payUrl = actions ? actions.pay_url : accessCopy?.canPay && contactUrl ? contactUrl + '?start=pay' : null
-  const canRedeem = actions?.can_redeem ?? (accessCopy?.canRedeem && features.unlock_codes !== false)
+  const canRedeem = features.unlock_codes !== false && (actions?.can_redeem ?? accessCopy?.canRedeem)
 
   const statusAccessLabel = !status
     ? null
@@ -605,7 +605,7 @@ function UserConfigs({ devices }: { devices: boolean }) {
             </Button>
           )}
 
-          {(nodeCount > 4 || hasActiveFilters) && (
+          {(nodeCount > 1 || hasActiveFilters) && (
             <>
               <MiniListToolbar
                 search={search}
@@ -740,6 +740,7 @@ function UserConfigs({ devices }: { devices: boolean }) {
       )}
 
       <ConfigActionDialog
+        downloads={downloads}
         config={
           activeConfig
             ? {

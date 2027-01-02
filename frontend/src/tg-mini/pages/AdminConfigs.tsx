@@ -46,6 +46,7 @@ export default function AdminConfigs({ createRequested, onCreateHandled }: {
   const [feedback, setFeedback] = useState<ConfigFeedback | null>(null)
   const [platform, setPlatform] = useState<InstallPlatform>(() => guessInstallPlatform())
   const [users, setUsers] = useState<User[]>([])
+  const downloads = features.qr_downloads !== false
 
   const listRequest = useRef(0)
   const sheetRequest = useRef(0)
@@ -75,10 +76,16 @@ export default function AdminConfigs({ createRequested, onCreateHandled }: {
   }, [load])
 
   useEffect(() => {
+    if (!features.user_management) {
+      setUsers([])
+      return
+    }
+    let active = true
     void getUsers()
-      .then(setUsers)
-      .catch(() => setUsers([]))
-  }, [])
+      .then((rows) => { if (active) setUsers(rows) })
+      .catch(() => { if (active) setUsers([]) })
+    return () => { active = false }
+  }, [features.user_management])
 
   const availableProtocols = useMemo(() => featureEnabledProtocols(features), [features])
   const openvpnEnabled = availableProtocols.includes('openvpn')
@@ -136,6 +143,10 @@ export default function AdminConfigs({ createRequested, onCreateHandled }: {
     const request = ++sheetRequest.current
     setFiles([])
     setSelectedPath('')
+    if (!downloads) {
+      setSheetLoading(false)
+      return
+    }
     setSheetLoading(true)
     try {
       const data = await getTgAdminConfigFiles(config.id)
@@ -166,7 +177,7 @@ export default function AdminConfigs({ createRequested, onCreateHandled }: {
   }
 
   const handleSend = async (destination: 'self' | 'owner') => {
-    if (!activeConfig || !selectedPath) return
+    if (!activeConfig || !selectedPath || !downloads) return
     const request = sheetRequest.current
     setActionLoading(true)
     setFeedback(null)
@@ -177,7 +188,7 @@ export default function AdminConfigs({ createRequested, onCreateHandled }: {
         platform,
       })
       if (request !== sheetRequest.current) return
-      setFeedback({ tone: 'success', text: result.message, sent: result.sent })
+      setFeedback({ tone: result.sent ? 'success' : 'error', text: result.message, sent: result.sent })
     } catch (err) {
       if (request !== sheetRequest.current) return
       setFeedback({
@@ -209,7 +220,7 @@ export default function AdminConfigs({ createRequested, onCreateHandled }: {
         refreshing={refreshing || loading}
       />
 
-      <MiniNodeSelector
+      {features.nodes && <MiniNodeSelector
         onChanged={() => {
           closeSheet()
           setShowCreate(false)
@@ -217,7 +228,7 @@ export default function AdminConfigs({ createRequested, onCreateHandled }: {
           resetFilters()
           void load()
         }}
-      />
+      />}
 
       {availableProtocols.length > 0 && (
         <Button type="button" className="w-full gap-2" onClick={() => setShowCreate(true)} disabled={loading}>
@@ -291,6 +302,7 @@ export default function AdminConfigs({ createRequested, onCreateHandled }: {
 
       <ConfigActionDialog
         config={activeConfig}
+        downloads={downloads}
         files={files}
         selectedPath={selectedPath}
         onSelectedPathChange={(path) => {

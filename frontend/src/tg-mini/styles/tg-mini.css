@@ -568,7 +568,8 @@ body.tg-mini-app {
   left: 0 !important;
   right: 0 !important;
   width: 100% !important;
-  max-width: none !important;
+  max-width: 48rem !important;
+  margin-inline: auto;
   translate: none !important;
   transform: none !important;
   border-radius: 1.25rem 1.25rem 0 0 !important;
@@ -640,6 +641,7 @@ body.tg-mini-app {
 }
 
 .tg-mini-config-hero-title {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: 1.0625rem;
   font-weight: 700;
@@ -648,6 +650,7 @@ body.tg-mini-app {
 }
 
 .tg-mini-config-hero-desc {
+  overflow-wrap: anywhere;
   margin: 0.35rem 0 0;
   font-size: 0.8125rem;
   line-height: 1.45;
@@ -656,6 +659,8 @@ body.tg-mini-app {
 
 .tg-mini-config-hero-chip {
   display: inline-flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 0.35rem;
   margin-top: 0.65rem;

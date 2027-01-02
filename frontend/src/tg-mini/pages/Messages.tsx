@@ -1,5 +1,5 @@
 import { useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronLeft, Download, Loader2, Paperclip, MessagesSquare, Search, Send, X } from 'lucide-react'
+import { ChevronLeft, Download, Loader2, Paperclip, MessagesSquare, Reply, Search, Send, X } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { getMessageAttachment } from '@/api/messages'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
@@ -10,6 +10,7 @@ import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
 import MiniLoadError from '@/tg-mini/components/MiniLoadError'
 import { useTgAuth } from '@/tg-mini/context/TgAuthContext'
+import { useChatDrafts, type Quote } from '@/tg-mini/context/useChatDrafts'
 import {
   getTgMeMessages,
   getTgMessageLimits,
@@ -162,6 +163,8 @@ interface ChatFeedProps {
   sending: boolean
   draft: string
   onDraftChange: (value: string) => void
+  quote?: Quote
+  onQuote?: (quote?: Quote) => void
   onSubmit: () => void
   placeholder: string
   emptyTitle: string
@@ -179,6 +182,8 @@ function ChatFeed({
   sending,
   draft,
   onDraftChange,
+  quote,
+  onQuote,
   onSubmit,
   placeholder,
   emptyTitle,
@@ -187,6 +192,7 @@ function ChatFeed({
   warning,
 }: ChatFeedProps) {
   const feed = useRef<HTMLDivElement>(null)
+  const composer = useRef<HTMLTextAreaElement>(null)
   const follow = useRef(true)
   const limits = useMessageLimits()
 
@@ -282,6 +288,16 @@ function ChatFeed({
                     })}
                   </p>
                 </div>
+                {onQuote && (
+                  <button type="button" className="shrink-0 self-end grid place-items-center size-10 text-muted-foreground"
+                    aria-label="Ответить с цитатой" disabled={sending} aria-pressed={quote?.id === message.id}
+                    onClick={() => {
+                      onQuote({ id: message.id, text: message.text?.slice(0, 300) || 'Вложение' })
+                      composer.current?.focus()
+                    }}>
+                    <Reply size={16} aria-hidden />
+                  </button>
+                )}
               </div>
             )
           })
@@ -290,6 +306,15 @@ function ChatFeed({
 
       {warning && <p className="text-xs text-amber-700 dark:text-amber-400">{warning}</p>}
       {error && <p className="text-xs text-destructive">{error}</p>}
+      {quote && onQuote && (
+        <div className="flex items-center gap-2">
+          <blockquote className="mini-chat-quote min-w-0 flex-1 line-clamp-2">{quote.text}</blockquote>
+          <button type="button" className="shrink-0 grid place-items-center size-10"
+            aria-label="Убрать цитату" disabled={sending} onClick={() => onQuote()}>
+            <X size={16} aria-hidden />
+          </button>
+        </div>
+      )}
 
       <form
         className="tg-mini-chat-composer"
@@ -299,6 +324,7 @@ function ChatFeed({
         }}
       >
         <textarea
+          ref={composer}
           value={draft}
           onChange={(event) => onDraftChange(event.target.value)}
           onKeyDown={(event) => {
@@ -345,7 +371,9 @@ function ChatFeed({
 /** Абонент: свой диалог с администратором. */
 function SubscriberChat() {
   const [messages, setMessages] = useState<UserMessageItem[]>([])
-  const [draft, setDraft] = useState('')
+  const { drafts, update } = useChatDrafts()
+  const draft = drafts.support?.text ?? ''
+  const setDraft = (value: string) => update('support', value)
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -427,12 +455,12 @@ function SubscriberChat() {
 interface AdminThreadFeedProps {
   thread: MessageThread
   onActivity: () => void
-  draft: string
-  setDraft: (value: string) => void
 }
 
 /** Админ: лента выбранного абонента и ответ ему. */
-function AdminThreadFeed({ thread, onActivity, draft, setDraft }: AdminThreadFeedProps) {
+function AdminThreadFeed({ thread, onActivity }: AdminThreadFeedProps) {
+  const { drafts, update } = useChatDrafts()
+  const draft = drafts[thread.user_id]
   const [messages, setMessages] = useState<UserMessageItem[]>([])
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
@@ -471,14 +499,14 @@ function AdminThreadFeed({ thread, onActivity, draft, setDraft }: AdminThreadFee
   useIntervalWhenVisible(() => void load(true), POLL_MS)
 
   const submit = async () => {
-    const text = draft.trim()
-    if (!text || sending) return
+    const text = draft?.text.trim()
+    if (!draft || !text || sending) return
     setSending(true)
     setError(null)
     setWarning(null)
     try {
-      const result = await sendTgMessageThread(thread.user_id, text)
-      setDraft('')
+      const result = await sendTgMessageThread(thread.user_id, text, draft.key, draft.quote?.id)
+      update(thread.user_id, '')
       if (!result.delivered) {
         setWarning(result.warning ?? 'Сообщение сохранено, но не доставлено в Telegram')
       }
@@ -499,8 +527,10 @@ function AdminThreadFeed({ thread, onActivity, draft, setDraft }: AdminThreadFee
       onRead={onActivity}
       loading={loading}
       sending={sending}
-      draft={draft}
-      onDraftChange={setDraft}
+      draft={draft?.text ?? ''}
+      onDraftChange={(value) => update(thread.user_id, value, draft?.quote)}
+      quote={draft?.quote}
+      onQuote={(quote) => update(thread.user_id, draft?.text ?? '', quote)}
       onSubmit={() => void submit()}
       placeholder="Ответ абоненту…"
       emptyTitle="Сообщений пока нет"
@@ -517,7 +547,7 @@ function AdminChat({ unread }: { unread: boolean }) {
   const [pages, setPages] = useState<number[]>([])
   const [hasNext, setHasNext] = useState(false)
   const [filter, changeFilter] = useState<'all' | 'pending' | 'unread'>(unread ? 'unread' : 'all')
-  const [drafts, setDrafts] = useState<Record<number, string>>({})
+  const { drafts } = useChatDrafts()
   const request = useRef(0)
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
@@ -610,13 +640,6 @@ function AdminChat({ unread }: { unread: boolean }) {
           key={selected.user_id}
           thread={selected}
           onActivity={refreshThreads}
-          draft={drafts[selected.user_id] ?? ''}
-          setDraft={(text) =>
-            setDrafts((prev) => {
-              if (!text && prev[selected.user_id] !== drafts[selected.user_id]) return prev
-              return { ...prev, [selected.user_id]: text }
-            })
-          }
         />
       </div>
     )
