@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { useBlocker } from 'react-router-dom'
 import ConfirmDialog from './ConfirmDialog'
-import { replayNavigation } from '@/hooks/useUnsavedGuard'
+import { blockUnsavedHistory, replayNavigation } from '@/hooks/useUnsavedGuard'
 
 export function UnsavedNavigation() {
+  const blocker = useBlocker(blockUnsavedHistory)
   const [link, setLink] = useState<HTMLAnchorElement | null>(null)
   const href = useRef('')
   useEffect(() => {
@@ -16,9 +18,11 @@ export function UnsavedNavigation() {
   }, [])
   return (
     <ConfirmDialog
-      open={!!link}
+      open={!!link || blocker.state === 'blocked'}
       onOpenChange={(open) => {
-        if (!open) setLink(null)
+        if (open) return
+        setLink(null)
+        blocker.reset?.()
       }}
       title="Уйти без сохранения?"
       description="Изменения на этой странице будут потеряны."
@@ -27,7 +31,8 @@ export function UnsavedNavigation() {
       cancelLabel="Остаться"
       onConfirm={() => {
         setLink(null)
-        if (link?.isConnected && link.href === href.current) replayNavigation(link)
+        if (blocker.state === 'blocked') blocker.proceed()
+        else if (link?.isConnected && link.href === href.current) replayNavigation(link)
       }}
     />
   )

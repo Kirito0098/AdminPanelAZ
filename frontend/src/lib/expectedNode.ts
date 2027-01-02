@@ -34,6 +34,15 @@ export function applyExpectedNodeHeader(headers: Headers): void {
   if (!headers.has(name)) headers.set(name, String(expectedNodeId))
 }
 
+/** A 401 renews credentials, not the target. An empty work header explicitly requests the main node. */
+export function restoreNodeHeaders(headers: Headers, original: Headers): void {
+  for (const name of [WORK_NODE_HEADER, EXPECTED_NODE_HEADER]) {
+    const value = original.get(name)
+    if (value === null) headers.delete(name)
+    else headers.set(name, value)
+  }
+}
+
 const lastChoice = createStorage('az-node')
 // A reload must not move the tab to the node picked in a neighbouring one.
 const tabChoice = createStorage('az-node', 'sessionStorage')

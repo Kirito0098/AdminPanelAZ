@@ -4,6 +4,7 @@ import { clearAccessToken, getAccessToken, setAccessToken } from '@/lib/accessTo
 import { getActiveTimeZone } from '@/lib/datetime'
 import {
   applyExpectedNodeHeader,
+  restoreNodeHeaders,
   isNodeConflictPayload,
   notifyActiveNodeChanged,
   whenNodeShown,
@@ -238,6 +239,7 @@ async function requestAtBase(
   path: string,
   options: RequestInit,
   retry: boolean,
+  originalHeaders?: Headers,
 ): Promise<Response> {
   const resolvedBase = resolveSafeApiBase(base)
   const headers = new Headers(options.headers)
@@ -248,6 +250,7 @@ async function requestAtBase(
   if (token) headers.set('Authorization', `Bearer ${token}`)
   const request: ApiRequestContext = { base: resolvedBase, path, options }
   transport.prepareHeaders?.(headers, request)
+  if (originalHeaders) restoreNodeHeaders(headers, originalHeaders)
 
   let response: Response
   try {
@@ -263,7 +266,7 @@ async function requestAtBase(
     const body = await response.text()
     const payload = parseBody(body)
     if (await transport.onUnauthorized({ ...request, sentToken: token, body, payload })) {
-      return requestAtBase(resolvedBase, path, options, false)
+      return requestAtBase(resolvedBase, path, options, false, headers)
     }
     throw errorFromBody(401, body, payload)
   }
