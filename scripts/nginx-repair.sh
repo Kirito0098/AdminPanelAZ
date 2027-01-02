@@ -47,7 +47,7 @@ nginx_repair_lock_publication() {
   # Без установленной службы и журнала сохраняем прежний автономный режим ремонта.
   [[ -e "$units/adminpanelaz-publication.service" || -d "$dir" ]] || return 0
   [[ "$dir" == /* && ! -L "$dir" && ! -L "$dir/lock" ]] || nginx_die "Неверный каталог журнала публикации"
-  mkdir -m 700 -p "$dir"
+  (umask 077; mkdir -p "$dir")
   # Один flock с publication_watchdog.locked(), до выхода из скрипта, включая откат по EXIT.
   exec 9>>"$dir/lock"
   flock -n 9 || nginx_die "Идёт публикация или ремонт панели"
