@@ -71,6 +71,7 @@ export default function GeoIpPanel({
         {(['city', 'asn'] as const).map((key) => {
           const size = geoIpStatus?.[`${key}_bytes`]
           const modified = geoIpStatus?.[`${key}_mtime`]
+          const version = geoIpStatus?.[`${key}_version`]
           return (
             <div className="st-line st-divider" key={key}>
               <div>
@@ -87,6 +88,7 @@ export default function GeoIpPanel({
                         ? 'На диске'
                         : 'Нет файла'}
                 </b>
+                {version != null && <small>Сборка {new Date(version * 1000).toISOString().slice(0, 10)}</small>}
                 {modified != null && <small>Изменён {new Date(modified * 1000).toLocaleDateString('ru-RU')}</small>}
               </div>
             </div>

@@ -2,41 +2,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Calendar, type DateRange } from '@/components/ui/calendar'
 import { Button } from '@/components/ui/button'
-import { availableDateBounds, formatLocalDate, parseLocalDate, validateCustomRange } from '@/lib/trafficPeriod'
+import {
+  availableDateBounds, formatLocalDate, parseLocalDate, validateCustomRange,
+  OVERVIEW_PERIOD_PRESETS, presetFitsRetention, type TrafficPeriodPreset,
+} from '@/lib/trafficPeriod'
 import { cn } from '@/lib/utils'
-
-/** Widest preset set; overview omits `1h` via default `presets`. */
-export type TrafficPeriodPreset = '1h' | '1d' | '7d' | '30d'
-
-const PRESET_DAYS: Record<TrafficPeriodPreset, number> = { '1h': 0, '1d': 1, '7d': 7, '30d': 30 }
-
-export const OVERVIEW_PERIOD_PRESETS: { id: TrafficPeriodPreset; label: string }[] = [
-  { id: '1d', label: '1д' },
-  { id: '7d', label: '7д' },
-  { id: '30d', label: '30д' },
-]
-
-/** Chart-only: includes 1h alongside day presets. */
-export const CHART_PERIOD_PRESETS: { id: TrafficPeriodPreset; label: string }[] = [
-  { id: '1h', label: '1ч' },
-  { id: '1d', label: '1д' },
-  { id: '7d', label: '7д' },
-  { id: '30d', label: '30д' },
-]
-
-export function presetFitsRetention(preset: TrafficPeriodPreset, retentionDays: number | null): boolean {
-  return retentionDays == null || PRESET_DAYS[preset] <= retentionDays
-}
-
-/** Presets ordered narrow→wide; returns the deepest one the retention window still holds. */
-export function widestPresetForRetention(
-  presets: { id: TrafficPeriodPreset; label: string }[],
-  retentionDays: number | null,
-): TrafficPeriodPreset {
-  if (retentionDays == null) return presets[presets.length - 1].id
-  const fitting = presets.filter((p) => presetFitsRetention(p.id, retentionDays))
-  return fitting.length > 0 ? fitting[fitting.length - 1].id : presets[0].id
-}
 
 function filterPresetsForRetention(
   presets: { id: TrafficPeriodPreset; label: string }[],
@@ -92,6 +62,7 @@ export default function TrafficPeriodControls({
   // calendar closed so the table/chart layout is not pushed aside.
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const [panelPos, setPanelPos] = useState<{ top: number; left: number } | null>(null)
 
@@ -135,7 +106,10 @@ export default function TrafficPeriodControls({
       setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setOpen(false)
+      triggerRef.current?.focus({ preventScroll: true })
     }
     document.addEventListener('mousedown', onPointerDown)
     document.addEventListener('touchstart', onPointerDown)
@@ -151,6 +125,16 @@ export default function TrafficPeriodControls({
     if (retentionDays == null || retentionDays < 1) return null
     return availableDateBounds(retentionDays)
   }, [retentionDays])
+
+  // The portal mounts after positioning. Repositioning must not steal focus from the selected day.
+  const panelVisible = open && bounds !== null && panelPos !== null
+  useLayoutEffect(() => {
+    if (!panelVisible) return
+    const panel = panelRef.current
+    const initial = panel?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]:enabled')
+      ?? panel?.querySelector<HTMLButtonElement>('button:enabled')
+    initial?.focus({ preventScroll: true })
+  }, [panelVisible])
 
   const selected: DateRange = useMemo(() => {
     const from = customFrom ? (parseLocalDate(customFrom) ?? undefined) : undefined
@@ -219,6 +203,7 @@ export default function TrafficPeriodControls({
     if (!validateAndMaybeApply(from, to)) return
     onApplyCustom?.()
     setOpen(false)
+    triggerRef.current?.focus({ preventScroll: true })
   }
 
   const dateLabel = (value: string) => value.split('-').reverse().join('.').slice(0, 5)
@@ -236,6 +221,10 @@ export default function TrafficPeriodControls({
             ref={panelRef}
             role="dialog"
             aria-label="Свой период"
+            onBlur={(event) => {
+              const next = event.relatedTarget
+              if (next && next !== triggerRef.current && !event.currentTarget.contains(next)) setOpen(false)
+            }}
             className="relay-period fixed z-[80] rounded-md border bg-background p-2 shadow-lg"
             style={{ top: panelPos.top, left: panelPos.left, width: PANEL_WIDTH }}
           >
@@ -274,6 +263,7 @@ export default function TrafficPeriodControls({
           </Button>
         ))}
         <Button
+          ref={triggerRef}
           type="button"
           size="sm"
           variant={mode === 'custom' ? 'default' : 'outline'}

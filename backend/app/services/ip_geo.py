@@ -198,11 +198,20 @@ def _resolve_geoip_path(path: Path | None) -> Path | None:
 
 
 def _geoip_file_status(path: Path | None, key: str) -> dict[str, int | bool | None]:
+    from app.services.geoip_updates import InvalidRelease, _version
+
+    version = None
     try:
         info = path.stat() if path and path.is_file() else None
     except OSError:
         info = None
+    if info and path:
+        try:
+            version = _version(path, "GeoLite2-City" if key == "city" else "GeoLite2-ASN")
+        except InvalidRelease:
+            pass  # Keep file details even when its release cannot be verified.
     return {
+        f"{key}_version": version,
         f"{key}_mmdb_exists": info is not None,
         f"{key}_bytes": info.st_size if info else None,
         f"{key}_mtime": int(info.st_mtime) if info else None,

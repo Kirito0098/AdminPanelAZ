@@ -10,16 +10,18 @@ from zoneinfo import ZoneInfo
 from app.services.notify_time import _normalize_timezone_name
 
 DEFAULT_RETENTION_DAYS = 90
-_PRESET_DAYS: dict[str, int] = {"1d": 1, "7d": 7, "30d": 30}
+_PRESET_DAYS: dict[str, int] = {"1d": 1, "7d": 7, "30d": 30, "90d": 90}
 # range_key -> chart bucket: the only preset-to-step table for /traffic/chart.
 _CHART_BUCKET_BY_RANGE: dict[str, str] = {
     "1h": "minute5",
     "1d": "hour",
     "7d": "day",
     "30d": "day",
+    "90d": "day",
+    "retained": "day",
     "all": "month",
 }
-_CHART_RANGE_DAYS: dict[str, int | None] = {"1h": 0, "1d": 1, "7d": 7, "30d": 30, "all": None}
+_CHART_RANGE_DAYS: dict[str, int | None] = {"1h": 0, **_PRESET_DAYS, "all": None, "retained": None}
 _DEFAULT_CHART_RANGE = "7d"
 
 
@@ -144,12 +146,12 @@ def resolve_traffic_period(
         )
 
     preset = (period or "30d").strip().lower()
-    if preset not in _PRESET_DAYS:
+    if preset not in _PRESET_DAYS and preset != "retained":
         raise _error(
-            f"Неизвестный период: {preset}. Допустимо: 1d, 7d, 30d.",
+            f"Неизвестный период: {preset}. Допустимо: 1d, 7d, 30d, 90d, retained.",
             retention_days,
         )
-    days = _PRESET_DAYS[preset]
+    days = retention_days if preset == "retained" else _PRESET_DAYS[preset]
     if days > retention_days:
         raise _retention_error(retention_days)
     since_utc = until_naive - timedelta(days=days)

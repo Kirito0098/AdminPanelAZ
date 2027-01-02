@@ -1,6 +1,18 @@
-import type { MonitoringOverview } from '@/types'
+import type { MonitoringOverview, TrafficClientRow } from '@/types'
 
 export { protocolLabel } from '@/lib/vpnTypes'
+
+export function formatPeriodBytes(
+  row: Pick<TrafficClientRow, 'has_period_samples'>,
+  bytes: number,
+): string {
+  return row.has_period_samples === false ? '—' : formatBytes(bytes)
+}
+
+export function sumPeriodBytes(rows: TrafficClientRow[], key: 'traffic_period' | 'period_sent' | 'period_received') {
+  const measured = rows.filter((row) => row.has_period_samples !== false)
+  return measured.length ? measured.reduce((sum, row) => sum + row[key], 0) : NaN
+}
 
 function ruDecimal(value: number, digits: number): string {
   return value.toFixed(digits).replace('.', ',')

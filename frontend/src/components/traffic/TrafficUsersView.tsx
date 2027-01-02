@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { formatDateTime } from '@/lib/datetime'
-import { formatBytes, protocolLabel } from '@/lib/trafficFormat'
+import { formatBytes, formatPeriodBytes, protocolLabel, sumPeriodBytes } from '@/lib/trafficFormat'
 import { TRAFFIC_DOWN, TRAFFIC_UP } from '@/lib/uiLabels'
 import type { TrafficUserGroup } from '@/lib/userGrouping'
 import { cn } from '@/lib/utils'
@@ -53,7 +53,7 @@ function UserSummary({ group, open }: { group: TrafficUserGroup; open: boolean }
       <div className="flex shrink-0 items-center gap-4 pl-11 sm:pl-0">
         <div className="text-right">
           <p className="text-[10px] uppercase tracking-wide text-muted-foreground">За период</p>
-          <p className="mono text-sm font-medium tabular-nums">{formatBytes(group.trafficPeriod)}</p>
+          <p className="mono text-sm font-medium tabular-nums">{formatBytes(sumPeriodBytes(group.rows, 'traffic_period'))}</p>
           <small className="flow-proto">Всего {formatBytes(group.totalBytes)}</small>
         </div>
         <ChevronDown
@@ -156,7 +156,7 @@ export default function TrafficUsersView({
                         <div className="shrink-0 text-right">
                           <p className="mono text-sm tabular-nums">{formatBytes(row.total_bytes)}</p>
                           <p className="text-[10px] text-muted-foreground">
-                            за период: {formatBytes(row.traffic_period)}
+                            за период: {formatPeriodBytes(row, row.traffic_period)}
                           </p>
                         </div>
                       </button>
@@ -244,9 +244,9 @@ function UserGroupRows({
             <span key={p}>{protocolLabel(p)}</span>
           ))}
         </TableCell>
-        <TableCell className="flow-period-value">{formatBytes(group.trafficPeriod)}</TableCell>
-        <TableCell className="flow-num">{formatBytes(group.rows.reduce((n, x) => n + x.period_sent, 0))}</TableCell>
-        <TableCell className="flow-num">{formatBytes(group.rows.reduce((n, x) => n + x.period_received, 0))}</TableCell>
+        <TableCell className="flow-period-value">{formatBytes(sumPeriodBytes(group.rows, 'traffic_period'))}</TableCell>
+        <TableCell className="flow-num">{formatBytes(sumPeriodBytes(group.rows, 'period_sent'))}</TableCell>
+        <TableCell className="flow-num">{formatBytes(sumPeriodBytes(group.rows, 'period_received'))}</TableCell>
         <TableCell className="flow-num">{formatBytes(group.totalBytes)}</TableCell>
         <TableCell className="flow-share">
           <div title="Доля от общего трафика выборки">
@@ -283,9 +283,9 @@ function UserGroupRows({
                 <TableCell className="flow-network">
                   <span>{protocolLabel(row.protocol_type)}</span>
                 </TableCell>
-                <TableCell className="flow-period-value">{formatBytes(row.traffic_period)}</TableCell>
-                <TableCell className="flow-num">{formatBytes(row.period_sent)}</TableCell>
-                <TableCell className="flow-num">{formatBytes(row.period_received)}</TableCell>
+                <TableCell className="flow-period-value">{formatPeriodBytes(row, row.traffic_period)}</TableCell>
+                <TableCell className="flow-num">{formatPeriodBytes(row, row.period_sent)}</TableCell>
+                <TableCell className="flow-num">{formatPeriodBytes(row, row.period_received)}</TableCell>
                 <TableCell className="flow-num">{formatBytes(row.total_bytes)}</TableCell>
                 <TableCell className="flow-share">
                   <div title="Доля от общего трафика выборки">

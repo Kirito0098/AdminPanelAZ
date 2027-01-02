@@ -15,12 +15,11 @@ import { Area, AreaChart, CartesianGrid, Legend, Tooltip, XAxis, YAxis } from 'r
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
 import { MONITORING_LEGEND_LABEL_STYLE, MONITORING_PROTOCOL_COLORS } from '@/components/monitoring/monitoringChartTheme'
 import { getTrafficClientSessions, ApiError } from '@/api/client'
-import { formatBytes } from '@/lib/trafficFormat'
+import { formatBytes, formatPeriodBytes } from '@/lib/trafficFormat'
+import { matchesTrafficScope } from '@/lib/trafficLive'
 import { protocolLabel } from '@/lib/vpnTypes'
-import TrafficPeriodControls, {
-  CHART_PERIOD_PRESETS,
-  type TrafficPeriodPreset,
-} from '@/components/traffic/TrafficPeriodControls'
+import TrafficPeriodControls from '@/components/traffic/TrafficPeriodControls'
+import { CHART_PERIOD_PRESETS, type TrafficPeriodPreset } from '@/lib/trafficPeriod'
 import EmptyState from '@/components/ui/EmptyState'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import Spinner from '@/components/ui/Spinner'
@@ -45,6 +44,8 @@ const RANGE_LABELS: Record<TrafficPeriodPreset, string> = {
   '1d': '24 часа',
   '7d': '7 дней',
   '30d': '30 дней',
+  '90d': '90 дней',
+  retained: 'За срок хранения',
 }
 
 function formatTrafficChartLabel(ts: string | undefined, fallback: string, bucket: string) {
@@ -155,6 +156,8 @@ function SplitBar({ label, value, total, variant }: SplitBarProps) {
 
 export type TrafficClientDetailsProps = {
   row: TrafficClientRow
+  nodeId?: number | null
+  nodeName?: string
   chartData: TrafficChartData | null
   chartLoading: boolean
   retentionDays: number | null
@@ -176,6 +179,8 @@ export type TrafficClientDetailsProps = {
 
 export default function TrafficClientDetails({
   row,
+  nodeId,
+  nodeName,
   chartData,
   chartLoading,
   chartError,
@@ -205,6 +210,7 @@ export default function TrafficClientDetails({
   const [sessionsReloadKey, setSessionsReloadKey] = useState(0)
 
   const chartIdSuffix = row.common_name.replace(/[^a-zA-Z0-9]/g, '_')
+  const { common_name, protocol_type, ha_aggregated } = row
 
   useEffect(() => {
     setShowInactiveSources(false)
@@ -214,9 +220,14 @@ export default function TrafficClientDetails({
     setSessionsError(null)
     let cancelled = false
     setSessions(null)
-    void getTrafficClientSessions(row.common_name, row.protocol_type)
+    void getTrafficClientSessions(common_name, protocol_type)
       .then((value) => {
-        if (!cancelled) setSessions(value)
+        if (cancelled) return
+        if (!matchesTrafficScope(value, { common_name, protocol_type, ha_aggregated }, nodeId)) {
+          setSessionsError('Ответ не соответствует выбранному клиенту, протоколу или узлу.')
+          return
+        }
+        setSessions(value)
       })
       .catch((err) => {
         if (cancelled) return
@@ -229,7 +240,7 @@ export default function TrafficClientDetails({
     return () => {
       cancelled = true
     }
-  }, [row.common_name, row.protocol_type, sessionsReloadKey])
+  }, [common_name, protocol_type, ha_aggregated, nodeId, sessionsReloadKey])
 
   const toggleSourceSort = (key: SourceSortKey) => {
     if (key === sourceSortKey) {
@@ -292,20 +303,28 @@ export default function TrafficClientDetails({
     ))
 
   const chartPoints = useMemo(() => {
-    const n = chartData?.timestamps?.length || chartData?.labels?.length || 0
-    return Array.from({ length: n }, (_, i) => {
-      const fallback = chartData?.labels?.[i] ?? ''
-      const ts = chartData?.timestamps?.[i]
-      return {
-        label: formatTrafficChartLabel(ts, fallback, chartData?.bucket || 'day'),
-        vpn: chartData?.vpn_bytes?.[i] ?? 0,
-        antizapret: chartData?.antizapret_bytes?.[i] ?? 0,
-        openvpn: chartData?.openvpn_bytes?.[i] ?? 0,
-        wireguard: chartData?.wireguard_bytes?.[i] ?? 0,
-        amneziawg2: chartData?.amneziawg2_bytes?.[i] ?? 0,
-        total: (chartData?.vpn_bytes?.[i] ?? 0) + (chartData?.antizapret_bytes?.[i] ?? 0),
+    if (!chartData) return []
+    const { bucket, timestamps, labels } = chartData
+    const stepMinutes = bucket === 'minute5' ? 5 : bucket === 'hour' ? 60 : bucket === 'day' ? 1440 : 44640
+    const points = []
+    for (let i = 0; i < Math.max(timestamps?.length ?? 0, labels.length); i++) {
+      const ts = timestamps?.[i]
+      const current = parseTimestamp(ts)
+      const previous = parseTimestamp(timestamps?.[i - 1])
+      // Sparse samples: break the line, without inventing hourly zeroes or filling long gaps.
+      if (current && previous && current.getTime() - previous.getTime() > stepMinutes * 1.5 * 60000) {
+        points.push({ label: '…', vpn: null, antizapret: null, openvpn: null, wireguard: null, amneziawg2: null })
       }
-    })
+      points.push({
+        label: formatTrafficChartLabel(ts, labels[i] ?? '', bucket),
+        vpn: chartData.vpn_bytes?.[i] ?? null,
+        antizapret: chartData.antizapret_bytes?.[i] ?? null,
+        openvpn: chartData.openvpn_bytes?.[i] ?? null,
+        wireguard: chartData.wireguard_bytes?.[i] ?? null,
+        amneziawg2: chartData.amneziawg2_bytes?.[i] ?? null,
+      })
+    }
+    return points
   }, [chartData])
 
   const showProtocolSeries = showAwg2
@@ -316,6 +335,7 @@ export default function TrafficClientDetails({
       : null
 
   const chartRetentionDays = retentionDays ?? chartData?.retention_days ?? null
+  const scopeLabel = row.ha_aggregated ? 'Сумма по HA-группе' : nodeName
   const chartPeriodLabel =
     chartMode === 'custom' && chartAppliedFrom && chartAppliedTo
       ? `${chartAppliedFrom} — ${chartAppliedTo}`
@@ -351,7 +371,7 @@ export default function TrafficClientDetails({
         />
         <MetricTile
           label="За период"
-          value={chartData == null ? (chartLoading ? '…' : '—') : formatBytes(chartData.total ?? 0)}
+          value={chartLoading ? '…' : chartData && chartPoints.length ? formatBytes(chartData.total) : '—'}
           sub={chartPeriodLabel}
         />
       </div>
@@ -380,7 +400,7 @@ export default function TrafficClientDetails({
                     {formatBytes(node.total_bytes)}
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatBytes(node.traffic_period)}
+                    {formatPeriodBytes(node, node.traffic_period)}
                   </TableCell>
                   <TableCell>
                     <Badge variant={node.is_active ? 'success' : 'secondary'} className="text-[10px]">
@@ -484,7 +504,9 @@ export default function TrafficClientDetails({
             <span className="text-xs text-muted-foreground">VPN-адресов: {sessions.unique_virtual_addresses}</span>
           )}
         </div>
-        <p className="text-xs text-muted-foreground">Сессии клиента по всем протоколам</p>
+        <p className="break-all text-xs text-muted-foreground">
+          {protocolLabel(row.protocol_type)} · {row.ha_aggregated ? 'Все узлы HA-группы' : nodeName} · Вся история сессий
+        </p>
         {sessionsLoading ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 size={14} className="animate-spin" />
@@ -587,7 +609,9 @@ export default function TrafficClientDetails({
               <Activity size={16} />
               График трафика клиента
             </p>
-            <p className="text-xs text-muted-foreground">{chartPeriodLabel}</p>
+            <p className="break-all text-xs text-muted-foreground">
+              {chartPeriodLabel} · {protocolLabel(row.protocol_type)} · {scopeLabel}
+            </p>
           </div>
           <TrafficPeriodControls
             retentionDays={chartRetentionDays}
@@ -662,7 +686,7 @@ export default function TrafficClientDetails({
                   <Tooltip
                     formatter={(v, name) => {
                       const key = String(name)
-                      return [formatBytes(Number(v ?? 0)), seriesLabel(key)]
+                      return [v == null ? '—' : formatBytes(Number(v)), seriesLabel(key)]
                     }}
                     labelFormatter={(label) => `Период: ${label}`}
                   />

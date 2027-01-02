@@ -30,14 +30,9 @@ import {
 } from '@/api/client'
 import { getRetentionSettings } from '@/api/settings'
 import { formatHaBadgeLabel, haBadgeTitle } from '@/lib/haBadgeLabel'
-import { formatBytes, protocolLabel } from '@/lib/trafficFormat'
-import TrafficPeriodControls, {
-  CHART_PERIOD_PRESETS,
-  OVERVIEW_PERIOD_PRESETS,
-  presetFitsRetention,
-  widestPresetForRetention,
-  type TrafficPeriodPreset,
-} from '@/components/traffic/TrafficPeriodControls'
+import { formatBytes, formatPeriodBytes, protocolLabel, sumPeriodBytes } from '@/lib/trafficFormat'
+import { triggerFileDownload } from '@/lib/triggerFileDownload'
+import TrafficPeriodControls from '@/components/traffic/TrafficPeriodControls'
 import TrafficUsersView from '@/components/traffic/TrafficUsersView'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import RowToggle from '@/components/shared/RowToggle'
@@ -71,6 +66,13 @@ import { formatDurationShort } from '@/lib/formatTraffic'
 import {
   isAppliedCustomValid,
   isTrafficPeriodHttpError,
+  linkedOverviewPreset,
+  CHART_PERIOD_PRESETS,
+  OVERVIEW_PERIOD_PRESETS,
+  presetFitsRetention,
+  widestPresetForRetention,
+  type TrafficPeriodPreset,
+  type OverviewPreset,
   overviewPeriodSubtitle,
   parseLocalDate,
   validateCustomRange,
@@ -81,6 +83,7 @@ import { groupTrafficRowsByUser } from '@/lib/userGrouping'
 import {
   applyLiveActiveStatus,
   chartIsForClient,
+  matchesTrafficScope,
   countActiveRows,
   countDistinctClients,
   resetWarnings,
@@ -108,7 +111,6 @@ function TrafficClientDetails(props: TrafficClientDetailsProps) {
   )
 }
 
-type OverviewPreset = '1d' | '7d' | '30d'
 type TrafficResetScope = 'all' | 'openvpn' | 'wireguard' | 'amneziawg2'
 
 function ResetScopeField({
@@ -148,7 +150,7 @@ function ResetScopeField({
 
 function clampOverviewPreset(preset: OverviewPreset, retentionDays: number | null): OverviewPreset {
   if (retentionDays == null || presetFitsRetention(preset, retentionDays)) return preset
-  return widestPresetForRetention(OVERVIEW_PERIOD_PRESETS, retentionDays) as OverviewPreset
+  return widestPresetForRetention(OVERVIEW_PERIOD_PRESETS, retentionDays)
 }
 
 function clampChartPreset(preset: TrafficPeriodPreset, retentionDays: number | null): TrafficPeriodPreset {
@@ -225,18 +227,18 @@ function TrafficClientCard({ row, totalBytes, expanded, onToggle, periodLabel, c
         <div className="flow-mobile-data">
           <span>
             За период · {periodLabel}
-            <b>{formatBytes(row.traffic_period)}</b>
+            <b>{formatPeriodBytes(row, row.traffic_period)}</b>
           </span>
           <span>
             За всё время<b>{formatBytes(row.total_bytes)}</b>
           </span>
           <span>
             {TRAFFIC_DOWN}
-            <b>{formatBytes(row.period_sent)}</b>
+            <b>{formatPeriodBytes(row, row.period_sent)}</b>
           </span>
           <span>
             {TRAFFIC_UP}
-            <b>{formatBytes(row.period_received)}</b>
+            <b>{formatPeriodBytes(row, row.period_received)}</b>
           </span>
         </div>
         <div className="mt-3">
@@ -316,8 +318,9 @@ export default function TrafficPage() {
   const awg2Enabled = isEnabled('awg2')
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { startGlobal, doneGlobal, withInline } = useProgress()
-  const { confirm, dialogProps } = useConfirmDialog()
   const haReplicaReadonly = useHaReplicaReadonly()
+  const workNodeId = isAdmin && !nodeLoading && !haReplicaReadonly ? activeNodeId : null
+  const { confirm, dialogProps } = useConfirmDialog(`${workNodeId}:${awg2Enabled}`)
   const [searchParams] = useSearchParams()
   const [data, setData] = useState<TrafficOverview | null>(null)
   const [chartData, setChartData] = useState<TrafficChartData | null>(null)
@@ -330,17 +333,13 @@ export default function TrafficPage() {
   const [clientPolicy, setClientPolicy] = useState<ClientAccessPolicy | null>(null)
   const [policyLoading, setPolicyLoading] = useState(false)
   const [chartMode, setChartMode] = useState<'preset' | 'custom'>('preset')
-  // Match overview default so deep-link (?client=) does not fetch 7d before sync.
-  const [chartPreset, setChartPreset] = useState<TrafficPeriodPreset>(
-    searchParams.get('period') === '1d' ? '1d' : '30d',
-  )
+  const linkedPreset = linkedOverviewPreset(searchParams.get('period'))
+  const [chartPreset, setChartPreset] = useState<TrafficPeriodPreset>(linkedPreset)
   const [chartDraftFrom, setChartDraftFrom] = useState('')
   const [chartDraftTo, setChartDraftTo] = useState('')
   const [chartAppliedFrom, setChartAppliedFrom] = useState('')
   const [chartAppliedTo, setChartAppliedTo] = useState('')
-  const [overviewPreset, setOverviewPreset] = useState<OverviewPreset>(
-    searchParams.get('period') === '1d' ? '1d' : '30d',
-  )
+  const [overviewPreset, setOverviewPreset] = useState<OverviewPreset>(linkedPreset)
   const [overviewMode, setOverviewMode] = useState<'preset' | 'custom'>('preset')
   const [draftFrom, setDraftFrom] = useState('')
   const [draftTo, setDraftTo] = useState('')
@@ -365,11 +364,15 @@ export default function TrafficPage() {
   const [visibleCount, setVisibleCount] = useState(TRAFFIC_PAGE_SIZE)
   // Ссылка на клиента сужает список до него: иначе он может оказаться за первыми 50 строками.
   const [search, setSearchValue] = useState(linkedClient ?? '')
+  const [exactName, setExactName] = useState(!!linkedClient)
   const setSearch = (value: string) => {
+    setExactName(false)
     setSearchValue(value)
     setFollowLink(false)
   }
-  const linkRows = followLink ? (data?.rows ?? []).filter((r) => r.common_name === linkedClient) : []
+  const linkRows = followLink && linkedClient
+    ? (data?.rows ?? []).filter((r) => chartIsForClient(r.common_name, linkedClient))
+    : []
   const [viewMode, setViewMode] = useState<TrafficViewMode>(() => readStoredViewMode())
   const [sortKey, setSortKey] = useState<SortKey>('traffic_period')
   const [resetting, setResetting] = useState(false)
@@ -518,8 +521,15 @@ export default function TrafficPage() {
     setSelectedProtocol('')
   }, [selectedClient])
 
+  const selectedRow = data?.rows.find((r) =>
+    r.common_name === selectedClient && r.protocol_type === selectedProtocol &&
+    (data.node_id == null || data.node_id === activeNodeId),
+  )
+  const hasSelection = Boolean(selectedRow)
+  const selectedHa = selectedRow?.ha_aggregated
+
   useEffect(() => {
-    if (!selectedClient || !selectedProtocol) {
+    if (!hasSelection) {
       setClientPolicy(null)
       return
     }
@@ -553,7 +563,7 @@ export default function TrafficPage() {
     return () => {
       cancelled = true
     }
-  }, [selectedClient, selectedProtocol, activeNodeId, notifyError])
+  }, [hasSelection, selectedClient, selectedProtocol, activeNodeId, notifyError])
 
   // Resolve URL deep links (?client=<name>) which carry only the name into a
   // concrete protocol so clients that exist for both OpenVPN and WireGuard
@@ -561,12 +571,12 @@ export default function TrafficPage() {
   useEffect(() => {
     if (!followLink || !linkedClient || !data || nodeLoading || (data.node_id != null && data.node_id !== activeNodeId))
       return
-    if (linkedNode && linkedNode !== String(activeNodeId)) return
+    if (linkedNode && (linkedNode !== String(activeNodeId) || data.node_id !== activeNodeId)) return
     const matches = data.rows.filter(
-      (r) => r.common_name === linkedClient && (!linkedProtocol || r.protocol_type === linkedProtocol),
+      (r) => chartIsForClient(r.common_name, linkedClient) && (!linkedProtocol || r.protocol_type === linkedProtocol),
     )
     if (matches.length !== 1) return
-    setSelectedClient(linkedClient)
+    setSelectedClient(matches[0].common_name)
     setSelectedProtocol(matches[0].protocol_type)
     setFollowLink(false)
   }, [followLink, linkedClient, linkedNode, linkedProtocol, data, activeNodeId, nodeLoading])
@@ -574,7 +584,8 @@ export default function TrafficPage() {
   const loadChart = useCallback(async () => {
     // begin() и без клиента отменяет ответ запроса, начатого для прежнего выбора.
     const isCurrent = chartRequests.begin()
-    if (!selectedClient || !selectedProtocol) {
+    setChartData(null)
+    if (!hasSelection) {
       setChartLoading(false)
       return
     }
@@ -585,7 +596,12 @@ export default function TrafficPage() {
     // График строится по протоколу раскрытой строки: имя клиента бывает сразу в нескольких протоколах.
     const protocol = selectedProtocol
     const applyChart = (chart: TrafficChartData) => {
-      if (!isCurrent() || !chartIsForClient(chart.client, selectedClient)) return
+      if (!isCurrent()) return
+      const expected = { common_name: selectedClient, protocol_type: protocol, ha_aggregated: selectedHa }
+      if (!matchesTrafficScope(chart, expected, activeNodeId)) {
+        setChartError('Ответ не соответствует выбранному клиенту, протоколу или узлу.')
+        return
+      }
       setChartData(chart)
       if (typeof chart.retention_days === 'number' && chart.retention_days >= 1) {
         setRetentionDays(chart.retention_days)
@@ -635,6 +651,9 @@ export default function TrafficPage() {
     }
   }, [
     chartRequests,
+    activeNodeId,
+    hasSelection,
+    selectedHa,
     selectedClient,
     selectedProtocol,
     chartMode,
@@ -696,6 +715,11 @@ export default function TrafficPage() {
     try {
       const result = await getDeletedClientTraffic()
       if (!isCurrent()) return
+      if (result.node_id != null && result.node_id !== activeNodeId) {
+        setDeletedRows([])
+        setDeletedSummary(null)
+        return
+      }
       setDeletedRows(result.rows)
       setDeletedSummary(result.summary)
     } catch {
@@ -703,7 +727,7 @@ export default function TrafficPage() {
       setDeletedRows([])
       setDeletedSummary(null)
     }
-  }, [isAdmin, deletedRequests])
+  }, [isAdmin, deletedRequests, activeNodeId])
 
   const loadNeverConnectedClients = useCallback(async () => {
     const isCurrent = neverConnectedRequests.begin()
@@ -724,11 +748,6 @@ export default function TrafficPage() {
     void loadDeletedClients()
     void loadNeverConnectedClients()
   }, [loadDeletedClients, loadNeverConnectedClients, nodeLoading, activeNode?.id])
-
-  // График прежнего клиента/протокола не показываем, пока не пришёл график нового.
-  useEffect(() => {
-    setChartData(null)
-  }, [selectedClient, selectedProtocol])
 
   useEffect(() => {
     loadChart()
@@ -772,9 +791,12 @@ export default function TrafficPage() {
   // A preset deeper than the stored window would 400; widen the tab back to a valid one.
   useEffect(() => {
     if (retentionDays == null || retentionDays < 1) return
+    if (!presetFitsRetention(overviewPreset, retentionDays)) {
+      notifyWarning('Период уменьшен: он больше срока хранения данных трафика.')
+    }
     setOverviewPreset((prev) => clampOverviewPreset(prev, retentionDays))
     setChartPreset((prev) => clampChartPreset(prev, retentionDays))
-  }, [retentionDays])
+  }, [retentionDays, overviewPreset, notifyWarning])
 
   useEffect(() => {
     if (!awg2Enabled && resetScope === 'amneziawg2') {
@@ -798,7 +820,9 @@ export default function TrafficPage() {
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase()
     const rows = (data?.rows ?? []).filter((r) => !vpn || r.protocol_type === vpn)
-    const filtered = q
+    const filtered = exactName
+      ? rows.filter((row) => row.common_name.toLowerCase() === q)
+      : q
       ? rows.filter(
           (r) =>
             r.common_name.toLowerCase().includes(q) ||
@@ -815,7 +839,7 @@ export default function TrafficPage() {
       return (b[sortKey] as number) - (a[sortKey] as number)
     })
     return filtered
-  }, [data?.rows, search, sortKey, vpn])
+  }, [data?.rows, search, exactName, sortKey, vpn])
 
   const visibleRows = useMemo(() => filteredRows.slice(0, visibleCount), [filteredRows, visibleCount])
 
@@ -826,11 +850,6 @@ export default function TrafficPage() {
   const userGroups = useMemo(
     () => (viewMode === 'users' ? groupTrafficRowsByUser(filteredRows) : []),
     [filteredRows, viewMode],
-  )
-
-  const selectedRow = useMemo(
-    () => data?.rows.find((r) => r.common_name === selectedClient && r.protocol_type === selectedProtocol) ?? null,
-    [data?.rows, selectedClient, selectedProtocol],
   )
 
   /** Copy table period into chart controls (open card / overview commit). */
@@ -897,32 +916,29 @@ export default function TrafficPage() {
   }
 
   // Сводка и доли учитывают все отфильтрованные строки, включая ещё не загруженные на экран.
-  const totalBytes = sumRows('total_bytes') || 1
-  const down = sumRows('period_sent'),
-    up = sumRows('period_received')
+  const totalBytes = filteredRows.reduce((n, r) => n + r.total_bytes, 0) || 1
+  const down = sumPeriodBytes(filteredRows, 'period_sent')
+  const up = sumPeriodBytes(filteredRows, 'period_received')
   const volume = down + up
   const direction = volume ? Math.round((down * 100) / volume) : 0
 
   const topConsumer = useMemo(() => {
     if (!filteredRows.length) return null
-    return [...filteredRows].sort((a, b) => b.traffic_period - a.traffic_period)[0]
+    return filteredRows.filter((r) => r.has_period_samples !== false).sort((a, b) => b.traffic_period - a.traffic_period)[0]
   }, [filteredRows])
 
   const configsActiveCount = countActiveRows(filteredRows)
   const distinctClientsCount = countDistinctClients(filteredRows)
 
-  function sumRows(key: 'total_bytes' | 'period_sent' | 'period_received') {
-    return filteredRows.reduce((n, r) => n + (r[key] ?? 0), 0)
-  }
-
   const topUser =
     viewMode === 'users'
       ? userGroups.reduce<TrafficUserGroup | null>(
-          (best, group) => (!best || group.trafficPeriod > best.trafficPeriod ? group : best),
+          (best, group) => group.rows.some((r) => r.has_period_samples !== false) &&
+            (!best || group.trafficPeriod > best.trafficPeriod) ? group : best,
           null,
         )
       : null
-  const topPeriod = viewMode === 'users' ? (topUser?.trafficPeriod ?? 0) : (topConsumer?.traffic_period ?? 0)
+  const topPeriod = viewMode === 'users' ? (topUser?.trafficPeriod ?? NaN) : (topConsumer?.traffic_period ?? NaN)
   const topName = viewMode === 'users' ? (topUser?.username ?? null) : (topConsumer?.common_name ?? null)
 
   const handleRefresh = () => load(false, true)
@@ -1022,16 +1038,22 @@ export default function TrafficPage() {
     setChartMode('custom')
   }
 
+  const refreshAfterWrite = async (target: number) => {
+    if (stateNodeIdRef.current !== target) return
+    await load(false, true)
+    if (stateNodeIdRef.current !== target) return
+    await Promise.all([loadDeletedClients(), loadNeverConnectedClients()])
+  }
+
   const runReset = async () => {
+    if (workNodeId == null || stateNodeIdRef.current !== workNodeId) return
     const scope = resetScopeRef.current
     let warnings: string[] = []
     setResetting(true)
     try {
       await withInline(async () => {
-        warnings = resetWarnings(await resetTraffic(scope))
-        await load(false, true)
-        await loadDeletedClients()
-        await loadNeverConnectedClients()
+        warnings = resetWarnings(await resetTraffic(scope, workNodeId))
+        await refreshAfterWrite(workNodeId)
       }, 'Сброс статистики трафика...')
       if (warnings.length > 0) {
         notifyWarning(`Статистика сброшена не полностью: ${warnings.join('; ')}`)
@@ -1048,6 +1070,7 @@ export default function TrafficPage() {
   // Сброс необратим (см. docs/traffic-monitoring.md) — подтверждаем через общий ConfirmDialog,
   // inline-прогресс стартует только после подтверждения.
   const handleReset = () => {
+    if (workNodeId == null) return
     confirm({
       title: 'Сбросить статистику трафика?',
       description: `Будет удалена вся накопленная статистика узла «${activeNode?.name ?? 'не выбран'}» по протоколу, который выбран ниже. Если узел в группе HA, статистика сотрётся на всех её узлах.`,
@@ -1063,13 +1086,13 @@ export default function TrafficPage() {
   }
 
   const runDeleteDeletedClient = async (clientName: string) => {
+    if (workNodeId == null || stateNodeIdRef.current !== workNodeId) return
     setMaintenanceLoading(true)
     try {
-      await deleteDeletedClientTraffic(clientName)
-      success(`Статистика «${clientName}» удалена`)
-      await load(false, true)
-      await loadDeletedClients()
-      await loadNeverConnectedClients()
+      const warnings = resetWarnings(await deleteDeletedClientTraffic(clientName, workNodeId))
+      if (warnings.length) notifyWarning(`Статистика удалена не полностью: ${warnings.join('; ')}`)
+      else success(`Статистика «${clientName}» удалена`)
+      await refreshAfterWrite(workNodeId)
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления')
     } finally {
@@ -1079,9 +1102,10 @@ export default function TrafficPage() {
 
   // Удаление статистики осиротевшего профиля тоже необратимо — сначала подтверждение.
   const handleDeleteDeletedClient = (clientName: string) => {
+    if (workNodeId == null) return
     confirm({
       title: 'Удалить статистику клиента?',
-      description: `Статистика клиента «${clientName}» (конфиг уже удалён) будет стёрта из БД трафика.`,
+      description: `Статистика клиента «${clientName}» (конфиг уже удалён) будет стёрта на узле «${activeNode?.name}» (№${workNodeId}). Если узел в группе HA, удаление затронет всю группу.`,
       alert: {
         variant: 'danger',
         children: 'Отменить нельзя — восстановить старые цифры невозможно.',
@@ -1095,6 +1119,8 @@ export default function TrafficPage() {
   const renderTrafficDetails = (row: TrafficClientRow) => (
     <TrafficClientDetails
       row={row}
+      nodeId={activeNodeId}
+      nodeName={data?.node_name ?? activeNode?.name}
       chartData={chartData}
       chartLoading={chartLoading}
       chartError={chartError}
@@ -1115,13 +1141,38 @@ export default function TrafficPage() {
     />
   )
 
-  if (loading && !data) {
+  if ((loading && !data) || stateNodeIdRef.current !== activeNodeId) {
     return <Spinner label="Загрузка статистики трафика..." className="py-8" />
   }
 
   const hasRows = (data?.rows?.length ?? 0) > 0
   const showTrafficMaintenance = isAdmin && deletedRows.length > 0
   const periodColumnSubtitle = loadedPeriod
+
+  const exportRows = () => {
+    if (!data) return
+    const snapshot = {
+      timestamp: data.timestamp,
+      node_id: data.node_id,
+      node_name: data.node_name,
+      ha_context: data.ha_context ?? null,
+      period: data.period ?? periodColumnSubtitle,
+      from: data.from_date,
+      to: data.to_date,
+      retention_days: data.retention_days,
+      filters: { search, exact_name: exactName, protocol: vpn || 'all' },
+      rows: filteredRows.map((r) => ({
+        common_name: r.common_name,
+        protocol_type: r.protocol_type,
+        owner_username: r.owner_username,
+        traffic_period: r.has_period_samples === false ? null : r.traffic_period,
+        period_sent: r.has_period_samples === false ? null : r.period_sent,
+        period_received: r.has_period_samples === false ? null : r.period_received,
+        total_bytes: r.total_bytes,
+      })),
+    }
+    triggerFileDownload(JSON.stringify(snapshot, null, 2), 'traffic.json')
+  }
 
   const headerActions = (
     <>
@@ -1135,7 +1186,10 @@ export default function TrafficPage() {
         onBecomeVisible={() => void load()}
         resetKey={refreshSeq}
       />
-      {isAdmin && !haReplicaReadonly && (
+      <Button variant="outline" size="sm" disabled={loading || refreshing || !filteredRows.length} onClick={exportRows}>
+        Скачать JSON
+      </Button>
+      {workNodeId != null && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -1198,6 +1252,12 @@ export default function TrafficPage() {
         {headerActions}
       </div>
 
+      {overviewPreset === 'retained' && !usingCustom && (
+        <p className="text-xs text-muted-foreground">
+          «За всё время» — накопленный счётчик. Для разбивки и графика доступны только сохранённые замеры
+          {retentionDays != null ? ` за последние ${retentionDays} дн.` : '.'}
+        </p>
+      )}
       {data?.ha_context ? (
         <SettingsAlert variant="info" title="Суммарный трафик HA-группы">
           Активный узел входит в HA-группу <strong>{data.ha_context.group_name}</strong> (
@@ -1254,7 +1314,7 @@ export default function TrafficPage() {
                   Повторить
                 </Button>
               }
-              className="py-8"
+              className="py-8 [overflow-wrap:anywhere] [&>p]:max-w-full"
             />
           </CardContent>
         </Card>
@@ -1362,6 +1422,9 @@ export default function TrafficPage() {
                   ]}
                 />
               </div>
+              {filteredRows.some((row) => row.has_period_samples === false) && (
+                <CardDescription>Прочерк — нет замеров за период. В сумме учтены только доступные данные.</CardDescription>
+              )}
               {summary?.latest_sample_at && (
                 <CardDescription>Последний снимок · {formatDateTime(summary.latest_sample_at)}</CardDescription>
               )}
@@ -1527,9 +1590,9 @@ export default function TrafficPage() {
                                   <TableCell className="flow-network">
                                     <span>{protocolLabel(r.protocol_type)}</span>
                                   </TableCell>
-                                  <TableCell className="flow-period-value">{formatBytes(r.traffic_period)}</TableCell>
-                                  <TableCell className="flow-num">{formatBytes(r.period_sent)}</TableCell>
-                                  <TableCell className="flow-num">{formatBytes(r.period_received)}</TableCell>
+                                  <TableCell className="flow-period-value">{formatPeriodBytes(r, r.traffic_period)}</TableCell>
+                                  <TableCell className="flow-num">{formatPeriodBytes(r, r.period_sent)}</TableCell>
+                                  <TableCell className="flow-num">{formatPeriodBytes(r, r.period_received)}</TableCell>
                                   <TableCell className="flow-num">{formatBytes(r.total_bytes)}</TableCell>
                                   <TableCell className="flow-share">
                                     <div title="Доля от общего трафика выборки">
@@ -1682,7 +1745,7 @@ export default function TrafficPage() {
                         <DeletedTrafficCard
                           key={`${row.common_name}-${row.protocol_type}`}
                           row={row}
-                          disabled={maintenanceLoading || haReplicaReadonly}
+                          disabled={maintenanceLoading || workNodeId == null}
                           onDelete={() => handleDeleteDeletedClient(row.common_name)}
                         />
                       ))}
@@ -1710,7 +1773,7 @@ export default function TrafficPage() {
                                     size="sm"
                                     className="text-destructive"
                                     aria-label={`Удалить статистику «${row.common_name}»`}
-                                    disabled={maintenanceLoading || haReplicaReadonly}
+                                    disabled={maintenanceLoading || workNodeId == null}
                                     onClick={() => handleDeleteDeletedClient(row.common_name)}
                                   >
                                     <Trash2 size={14} />

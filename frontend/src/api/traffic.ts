@@ -1,4 +1,6 @@
 import { apiFetch } from './http'
+import { WORK_NODE_HEADER } from '@/lib/expectedNode'
+import type { OverviewPreset } from '@/lib/trafficPeriod'
 import type {
   TrafficActiveClients,
   TrafficResetResponse,
@@ -10,7 +12,7 @@ import type {
 
 export async function getTrafficOverview(
   live = true,
-  opts?: { period?: '1d' | '7d' | '30d'; from?: string; to?: string },
+  opts?: { period?: OverviewPreset; from?: string; to?: string },
 ) {
   const params = new URLSearchParams({ live: String(live) })
   if (opts?.from && opts?.to) {
@@ -45,12 +47,17 @@ export async function getTrafficClientSessions(client: string, protocol = 'all')
   return apiFetch<TrafficClientSessions>(`/traffic/client-sessions?${params}`)
 }
 
-export async function resetTraffic(scope: 'all' | 'openvpn' | 'wireguard' | 'amneziawg2' = 'all') {
-  return apiFetch<TrafficResetResponse>('/traffic/reset', { method: 'POST', body: JSON.stringify({ scope }) })
+export async function resetTraffic(scope: 'all' | 'openvpn' | 'wireguard' | 'amneziawg2', workNodeId: number) {
+  return apiFetch<TrafficResetResponse>('/traffic/reset', {
+    method: 'POST',
+    headers: { [WORK_NODE_HEADER]: String(workNodeId) },
+    body: JSON.stringify({ scope }),
+  })
 }
 
 export async function getDeletedClientTraffic() {
   return apiFetch<{
+    node_id?: number
     rows: Array<{
       common_name: string
       protocol_type: string
@@ -67,9 +74,10 @@ export async function getNeverConnectedClientTraffic() {
   return apiFetch<TrafficNeverConnectedResponse>('/traffic/never-connected-clients')
 }
 
-export async function deleteDeletedClientTraffic(clientName: string) {
+export async function deleteDeletedClientTraffic(clientName: string, workNodeId: number) {
   return apiFetch('/traffic/delete-deleted-client', {
     method: 'POST',
+    headers: { [WORK_NODE_HEADER]: String(workNodeId) },
     body: JSON.stringify({ client_name: clientName }),
   })
 }

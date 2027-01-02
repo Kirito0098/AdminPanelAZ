@@ -126,10 +126,46 @@ export function isTrafficPeriodHttpError(err: unknown): boolean {
   )
 }
 
+export type OverviewPreset = '1d' | '7d' | '30d' | '90d' | 'retained'
+export type TrafficPeriodPreset = '1h' | OverviewPreset
+
+const PRESET_DAYS: Record<TrafficPeriodPreset, number> = { '1h': 0, '1d': 1, '7d': 7, '30d': 30, '90d': 90, retained: 0 }
+
+export const OVERVIEW_PERIOD_PRESETS: { id: OverviewPreset; label: string }[] = [
+  { id: '1d', label: '1д' },
+  { id: '7d', label: '7д' },
+  { id: '30d', label: '30д' },
+  { id: '90d', label: '90д' },
+  { id: 'retained', label: 'Все замеры' },
+]
+
+export const CHART_PERIOD_PRESETS: { id: TrafficPeriodPreset; label: string }[] = [
+  { id: '1h', label: '1ч' },
+  ...OVERVIEW_PERIOD_PRESETS,
+]
+
+export function presetFitsRetention(preset: TrafficPeriodPreset, retentionDays: number | null): boolean {
+  return retentionDays == null || PRESET_DAYS[preset] <= retentionDays
+}
+
+/** When a fixed preset no longer fits, use the widest available fixed window. */
+export function widestPresetForRetention<T extends TrafficPeriodPreset>(
+  presets: { id: T }[],
+  retentionDays: number,
+): T {
+  const fitting = presets.filter((p) => p.id !== 'retained' && presetFitsRetention(p.id, retentionDays))
+  return fitting.length > 0 ? fitting[fitting.length - 1].id : presets[0].id
+}
+
+export function linkedOverviewPreset(period: string | null): OverviewPreset {
+  if (period === 'all') return 'retained'
+  return period === '1d' || period === '7d' || period === '90d' ? period : '30d'
+}
+
 /** Short RU label for overview preset or applied custom range. */
 export function overviewPeriodSubtitle(
   mode: 'preset' | 'custom',
-  preset: '1d' | '7d' | '30d',
+  preset: OverviewPreset,
   appliedFrom: string,
   appliedTo: string,
 ): string {
@@ -137,7 +173,5 @@ export function overviewPeriodSubtitle(
     return `${appliedFrom} — ${appliedTo}`
   }
   if (mode === 'custom') return 'не применено'
-  if (preset === '1d') return '1д'
-  if (preset === '7d') return '7д'
-  return '30д'
+  return preset === 'retained' ? 'срок хранения' : preset.replace('d', 'д')
 }

@@ -123,7 +123,7 @@ def traffic_active_clients(current_user: User = Depends(get_current_user), db: S
 def traffic_overview(
     request: Request,
     live: bool = Query(True, description="Запрашивать live-статус онлайн с узла"),
-    period: str = Query(default="30d", description="Период: 1d, 7d, 30d"),
+    period: str = Query(default="30d", description="Период: 1d, 7d, 30d, 90d, retained"),
     from_date: str | None = Query(default=None, alias="from"),
     to_date: str | None = Query(default=None, alias="to"),
     current_user: User = Depends(get_current_user),
@@ -288,7 +288,7 @@ def traffic_chart(
     )
     if "error" in result:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result["error"])
-    return result
+    return {**result, "node_id": node.id, "ha_aggregated": scope.is_ha}
 
 
 @router.get("/client-sessions", response_model=TrafficClientSessionsResponse)
@@ -308,6 +308,7 @@ def traffic_client_sessions(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result["error"])
     return TrafficClientSessionsResponse(
         **result,
+        protocol_filter=protocol,
         node_id=node.id,
         node_name=node.name,
     )

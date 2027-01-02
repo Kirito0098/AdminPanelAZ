@@ -5,6 +5,7 @@ import {
   chartIsForClient,
   countActiveRows,
   countDistinctClients,
+  matchesTrafficScope,
   resetWarnings,
 } from './trafficLive'
 
@@ -68,6 +69,15 @@ describe('resetWarnings', () => {
 })
 
 describe('chartIsForClient', () => {
+  it.each([
+    [{ node_id: 1, protocol_filter: 'openvpn' }, true],
+    [{ node_id: 2, protocol_filter: 'openvpn' }, false],
+    [{ node_id: 1, protocol_filter: 'wireguard' }, false],
+    [{ node_id: 1, ha_aggregated: true }, false],
+  ] as const)('checks the response scope %j', (scope, accepted) => {
+    expect(matchesTrafficScope({ client: 'alice', ...scope }, row('Alice', 'openvpn'), 1)).toBe(accepted)
+  })
+
   it('compares case-insensitively', () => {
     expect(chartIsForClient('Alice', 'alice')).toBe(true)
     expect(chartIsForClient('bob', 'alice')).toBe(false)
