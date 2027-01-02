@@ -19,19 +19,19 @@
 
 | Раздел в панели | Инструкция | Для кого |
 |-----------------|------------|----------|
-| Клиенты (конфигурации) | [konfiguracii.md](konfiguracii.md) | Все (создание — админ) |
-| Абоненты, Сообщения | [abonenty.md](abonenty.md) | Только админ (разделы `user_provisioning`, `user_messages`) |
+| Клиенты и массовые операции | [konfiguracii.md](konfiguracii.md) | Все (создание — админ) |
+| Абоненты, Сообщения | [abonenty.md](abonenty.md) · [Массовое удаление](abonenty.md#что-произойдёт-при-удалении) · [Ответы и вложения](abonenty.md#ответы-цитаты-и-вложения) | Только админ (разделы `user_provisioning`, `user_messages`) |
 | Абоненты → Портал и коды | [podpiska.md](podpiska.md) | Только админ (`client_portal` / `unlock_codes`) |
 | Наблюдение | [monitoring.md](monitoring.md), [traffic-monitoring.md](traffic-monitoring.md), [logs.md](logs.md), [server-monitor.md](server-monitor.md) | Только админ; вкладка «Трафик» — все |
-| Сеть → Узлы | [uzly.md](uzly.md) | Только админ |
+| Сеть → Узлы и история проверок | [uzly.md](uzly.md) | Только админ |
 | Сеть → Прокси | [proxy-nodes.md](proxy-nodes.md) | Только админ (модуль `proxy_nodes`) |
-| Сеть → Маршрутизация · провайдеры и снимки GitHub | [routing-cidr.md](routing-cidr.md) | Только админ |
-| Протоколы → AntiZapret | [antizapret-config.md](antizapret-config.md) | Только админ |
-| Протоколы → OpenVPN | [antizapret-config.md](antizapret-config.md#openvpn-профили-логи-и-состояние-установки) | Только админ |
-| Протоколы → AZ-WARP | [warper.md](warper.md) | Только админ |
-| Протоколы → AWG 2.0 | [awg2.md](awg2.md) | Админ (страница); пользователи — свои конфиги на Клиентах |
+| Сеть → Маршрутизация · прогноз, провайдеры и снимки GitHub | [routing-cidr.md](routing-cidr.md) | Только админ |
+| Протоколы → AntiZapret и восстановление DNS | [antizapret-config.md](antizapret-config.md) | Только админ |
+| Протоколы → OpenVPN и контрольные точки | [antizapret-config.md](antizapret-config.md#openvpn-профили-логи-и-состояние-установки) | Только админ |
+| Протоколы → AZ-WARP и история диагностики | [warper.md](warper.md) | Только админ |
+| Протоколы → AWG 2.0 и выбор UDP-портов | [awg2.md](awg2.md) | Админ (страница); пользователи — свои конфиги на Клиентах |
 | Система → Telegram · диагностика и история доставки | [Telegram.md](Telegram.md) | Только админ |
-| Система → Редактор файлов | [edit-files.md](edit-files.md) | Только админ |
+| Система → Редактор файлов и проверка копирования | [edit-files.md](edit-files.md) | Только админ |
 | SSH-транспорт узлов | [node-ssh-transport.md](node-ssh-transport.md) | Только админ (модуль `node_ssh_transport`) |
 | proxy_agent (установка на RU) | [proxy-agent.md](proxy-agent.md) | Только админ |
 | Настройки | [nastrojki/README.md](nastrojki/README.md) | Все (часть — только админ) |
@@ -47,18 +47,20 @@
 | Группа | Раздел | Файл |
 |--------|--------|------|
 | Личное | Мой профиль | [profil.md](nastrojki/profil.md) |
-| Доступ | Пользователи панели | [polzovateli.md](nastrojki/polzovateli.md) |
-| Доступ | Защита входа | [bezopasnost.md](nastrojki/bezopasnost.md) |
-| VPN | Выдача VPN-профилей | [razdacha-konfigov.md](nastrojki/razdacha-konfigov.md) |
-| VPN | Обслуживание VPN | [obsluzhivanie.md](nastrojki/obsluzhivanie.md) |
-| Сервер | Адрес сайта и HTTPS | [set-i-publikaciya.md](nastrojki/set-i-publikaciya.md) |
-| Сервер | Резервные копии | [rezervnye-kopii.md](nastrojki/rezervnye-kopii.md) |
-| Сервер | Нагрузка и уведомления | [monitoring-i-alerty.md](nastrojki/monitoring-i-alerty.md) |
+| Доступ | Пользователи панели и передача профилей | [polzovateli.md](nastrojki/polzovateli.md) |
+| Доступ | Защита входа, сессии и блокировки | [bezopasnost.md](nastrojki/bezopasnost.md) |
+| VPN | Выдача VPN-профилей и публичный доступ к маршрутам | [razdacha-konfigov.md](nastrojki/razdacha-konfigov.md) |
+| VPN | Обслуживание VPN и перезагрузка по расписанию | [obsluzhivanie.md](nastrojki/obsluzhivanie.md) |
+| Панель | Хранение данных, прогноз и очистка | [obsluzhivanie.md](nastrojki/obsluzhivanie.md#настроить-автоочистку-старых-данных) |
+| Панель | Хранение данных, прогноз заполнения и очистка | [obsluzhivanie.md](nastrojki/obsluzhivanie.md#проверить-объём-и-очистить-старые-записи) |
+| Сервер | Адрес сайта и HTTPS | [Публикация](nastrojki/set-i-publikaciya.md) · [Подтверждение доступа](nastrojki/set-i-publikaciya.md#подтвердить-доступ-после-публикации) |
+| Сервер | Резервные копии | [Копии](nastrojki/rezervnye-kopii.md) · [Откат восстановления](nastrojki/rezervnye-kopii.md#откатить-восстановление) |
+| Сервер | Нагрузка, проверка получателей и история доставки уведомлений | [monitoring-i-alerty.md](nastrojki/monitoring-i-alerty.md) |
 | Панель | Уведомления в панели | [monitoring-i-alerty.md](nastrojki/monitoring-i-alerty.md) |
 | Панель | Разделы панели | [moduli.md](nastrojki/moduli.md) |
-| Панель | Обновление панели | [obnovleniya.md](nastrojki/obnovleniya.md) |
+| Панель | Обновление панели и закрепление копии | [obnovleniya.md](nastrojki/obnovleniya.md) |
 | Панель | Перезапуск и пересборка | [perezapusk-i-peresborka.md](nastrojki/perezapusk-i-peresborka.md) |
-| Панель | Проверка работы | [diagnostika.md](nastrojki/diagnostika.md) |
+| Панель | Проверка работы и повтор неудачных шагов | [diagnostika.md](nastrojki/diagnostika.md) |
 
 ---
 

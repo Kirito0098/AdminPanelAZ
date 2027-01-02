@@ -18,23 +18,24 @@
 | Группа | Подраздел | О чём | Инструкция |
 |--------|-----------|-------|------------|
 | Панель | **Мой профиль** | Тема, пароль, 2FA, passkey | [profil.md](profil.md) |
-| Панель | **Пользователи** | Учётные записи, роли, вход в панель | [polzovateli.md](polzovateli.md) |
-| Панель | **Безопасность** | IP, баны, web-сессии, секреты | [bezopasnost.md](bezopasnost.md) |
-| Панель | **Выдача VPN-профилей** | Приложения портала и публичный доступ к маршрутам | [razdacha-konfigov.md](razdacha-konfigov.md) |
-| Панель | **Хранение данных** | Очистка и GeoIP | [obsluzhivanie.md](obsluzhivanie.md) |
+| Панель | **Пользователи** | Учётные записи, роли, вход, передача профилей | [polzovateli.md](polzovateli.md) |
+| Панель | **Безопасность** | IP, подтверждение разблокировки, управление сессиями, секреты | [bezopasnost.md](bezopasnost.md) |
+| Панель | **Выдача VPN-профилей** | Приложения портала и публичные маршруты основного узла для пользователей | [razdacha-konfigov.md](razdacha-konfigov.md) |
+| Панель | **Хранение данных** | Диск, прогноз, очистка и GeoIP | [obsluzhivanie.md](obsluzhivanie.md) |
 | Узел | **Файлы маршрутов** | Загрузка файлов роутеров | [razdacha-konfigov.md](razdacha-konfigov.md) |
-| Узел | **Обслуживание VPN** | Обновление VPN и пересоздание профилей | [obsluzhivanie.md](obsluzhivanie.md) |
+| Узел | **Обслуживание VPN** | Обновление с резервной копией, пересоздание профилей | [obsluzhivanie.md](obsluzhivanie.md) |
 | Узел | **Службы** | Перезапуск выбранной службы | [obsluzhivanie.md](obsluzhivanie.md) |
 | Узел | **Управление сервером** | Перезагрузка ОС и отложенные операции | [obsluzhivanie.md](obsluzhivanie.md) |
 | Узел | **Резервные копии** | Данные узла и архив AntiZapret | [rezervnye-kopii.md](rezervnye-kopii.md) |
-| Панель | **Домен и HTTPS** | HTTPS, домен, Cloudflare, StatusOpenVPN | [set-i-publikaciya.md](set-i-publikaciya.md) |
-| Панель | **Резервные копии** | Бэкапы, расписание, копии перед восстановлением | [rezervnye-kopii.md](rezervnye-kopii.md) |
-| Панель | **Уведомления → Пороги и правила** | Пороги CPU/RAM, уведомления | [monitoring-i-alerty.md](monitoring-i-alerty.md) |
+| Панель | **Домен и HTTPS** | Подтверждение доступа, домен, Cloudflare, StatusOpenVPN | [set-i-publikaciya.md](set-i-publikaciya.md) |
+| Панель | **Резервные копии** | Бэкапы, расписание, выбор узла и откат конкретного восстановления | [rezervnye-kopii.md](rezervnye-kopii.md) |
+| Панель | **Уведомления → Пороги и правила** | Показатели узлов и панели, проверка условий и числа получателей Telegram | [monitoring-i-alerty.md](monitoring-i-alerty.md) |
+| Панель | **Уведомления → История** | Попытки доставки, повтор отказов и личная лента | [История уведомлений](monitoring-i-alerty.md#история-уведомлений) |
 | Панель | **Уведомления → Получатели в панели** | Матрица колокольчика: категории уведомлений для каждого админа | [monitoring-i-alerty.md](monitoring-i-alerty.md) |
 | Панель | **Функции панели** | Модули, профили ресурсов | [moduli.md](moduli.md) |
-| Панель | **Обслуживание → Обновление** | Проверка и установка версий | [obnovleniya.md](obnovleniya.md) |
-| Панель | **Обслуживание → Перезапуск и пересборка** | Restart / rebuild UI | [perezapusk-i-peresborka.md](perezapusk-i-peresborka.md) |
-| Панель | **Диагностика** | Автоматическая диагностика | [diagnostika.md](diagnostika.md) |
+| Панель | **Обслуживание → Обновление** | Установка версий, закреплённая копия перед обновлением | [obnovleniya.md](obnovleniya.md) |
+| Панель | **Обслуживание → Перезапуск и пересборка** | Ограничения при незавершённой установке | [perezapusk-i-peresborka.md](perezapusk-i-peresborka.md) |
+| Панель | **Диагностика** | История проверок и повтор неудачных шагов | [diagnostika.md](diagnostika.md) |
 | Панель | **Поддержка проекта** | Шаблоны обращений и контакты | — |
 
 Обновляетесь с 2.25.1 на 2.26.0 — см. [Обновление с 2.25.1 до 2.26.0](obnovleniya.md#обновление-с-2251-до-2260).
