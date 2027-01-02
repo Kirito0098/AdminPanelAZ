@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NodesPage from '@/pages/NodesPage'
-import type { BackgroundTask, Node } from '@/types'
+import { RouteCheck, type RouteReport } from '@/components/nodes/Fleet'
+import { loadReports, saveReport } from '@/components/nodes/routeReports'
+import { routeTarget } from '@/components/nodes/infrastructure'
+import type { BackgroundTask, Node, NodeSyncGroup, User } from '@/types'
 
 const api = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {
@@ -35,6 +38,7 @@ const api = vi.hoisted(() => ({
 const nodeCtx = vi.hoisted(() => ({
   loading: false,
   activeNode: null as Node | null,
+  defaultNodeId: null as number | null,
   nodes: [] as Node[],
   syncGroups: [] as unknown[],
   syncGroupsLoaded: true,
@@ -44,19 +48,20 @@ const nodeCtx = vi.hoisted(() => ({
   refreshSyncGroups: vi.fn(),
   applySyncGroups: vi.fn(),
   activate: vi.fn(),
+  makeDefault: vi.fn(),
   deleteNode: vi.fn(),
 }))
 
 const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
 const poll = vi.hoisted(() => ({ startPoll: vi.fn() }))
-const feats = vi.hoisted(() => ({ provisioning: false }))
+const feats = vi.hoisted(() => ({ provisioning: false, nodes: true, proxy: false }))
 
 vi.mock('@/api/client', () => api)
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, role: 'admin' } }) }))
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({
-    features: {},
-    isEnabled: (key: string) => (key === 'user_provisioning' ? feats.provisioning : false),
+    features: { proxy_nodes: feats.proxy },
+    isEnabled: (key: string) => (key === 'nodes' && feats.nodes) || (key === 'user_provisioning' && feats.provisioning),
   }),
 }))
 vi.mock('@/context/NodeContext', () => ({ useNode: () => nodeCtx }))
@@ -64,12 +69,9 @@ vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif 
 vi.mock('@/hooks/useBackgroundTaskPoll', () => ({
   useBackgroundTaskPoll: () => ({ task: null, polling: false, startPoll: poll.startPoll }),
 }))
+vi.mock('@/components/proxy/ProxyHubView', () => ({ default: () => <div data-testid="proxy-hub" /> }))
 vi.mock('@/components/nodes/NodeSyncGroupSection', () => ({ default: () => null }))
 vi.mock('@/components/nodes/NodeOfflineNotifyCard', () => ({ default: () => null }))
-vi.mock('@/components/nodes/ProxyNodePanel', () => ({
-  default: () => null,
-  AZ_PROXY_SH_DOCS_URL: 'https://example.com/proxy.sh',
-}))
 vi.mock('@/components/NodeUpdateDialog', () => ({ default: () => null }))
 
 function makeNode(patch: Partial<Node>): Node {
@@ -112,7 +114,7 @@ vi.stubGlobal(
 
 function renderPage() {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/nodes?tab=nodes']}>
       <NodesPage />
     </MemoryRouter>,
   )
@@ -120,9 +122,12 @@ function renderPage() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  feats.nodes = true
+  feats.proxy = false
   feats.provisioning = false
   nodeCtx.loading = false
   nodeCtx.activeNode = null
+  nodeCtx.defaultNodeId = null
   nodeCtx.nodes = []
   nodeCtx.syncGroups = []
   nodeCtx.syncGroupsLoaded = true
@@ -131,7 +136,8 @@ beforeEach(() => {
   nodeCtx.refreshNodes.mockReset().mockResolvedValue(undefined)
   nodeCtx.refreshSyncGroups.mockReset().mockResolvedValue(undefined)
   nodeCtx.applySyncGroups.mockReset()
-  nodeCtx.activate.mockReset()
+  nodeCtx.activate.mockReset().mockResolvedValue(undefined)
+  nodeCtx.makeDefault.mockReset().mockResolvedValue(undefined)
   nodeCtx.deleteNode.mockReset()
   api.checkNodeHealth.mockReset().mockResolvedValue({ node_id: 1, status: 'online', health: {} })
   api.createNode.mockReset()
@@ -225,10 +231,7 @@ describe('NodesPage: rolling update разбирает результат', () =
 
 describe('NodesPage: массовое включение mTLS проверяет здоровье', () => {
   it('не показывает успех, если узлы после включения offline', async () => {
-    nodeCtx.nodes = [
-      makeNode({ id: 1, name: 'node-1' }),
-      makeNode({ id: 2, name: 'node-2' }),
-    ]
+    nodeCtx.nodes = [makeNode({ id: 1, name: 'node-1' }), makeNode({ id: 2, name: 'node-2' })]
     api.checkNodeHealth.mockResolvedValue({
       node_id: 1,
       status: 'offline',
@@ -244,20 +247,27 @@ describe('NodesPage: массовое включение mTLS проверяет
 
     await waitFor(() => expect(api.patchNodeTransport).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(api.checkNodeHealth).toHaveBeenCalledTimes(2))
-    await waitFor(() =>
-      expect(notif.error.mock.calls.length + notif.warning.mock.calls.length).toBeGreaterThan(0),
-    )
+    await waitFor(() => expect(notif.error.mock.calls.length + notif.warning.mock.calls.length).toBeGreaterThan(0))
 
     expect(notif.success).not.toHaveBeenCalled()
-    const messages = [...notif.error.mock.calls, ...notif.warning.mock.calls]
-      .map((call) => String(call[0]))
-      .join(' ')
+    const messages = [...notif.error.mock.calls, ...notif.warning.mock.calls].map((call) => String(call[0])).join(' ')
     expect(messages).toContain('node-1')
     expect(messages).toContain('HTTPS не отвечает')
   })
 })
 
 describe('NodesPage: ошибка загрузки списка узлов', () => {
+  it('показывает отказ HA один раз и сохраняет доступный список узлов', async () => {
+    nodeCtx.nodes = [makeNode({ id: 1, name: 'node-alpha' })]
+    nodeCtx.syncGroupsError = 'HA unavailable'
+    nodeCtx.refreshSyncGroups.mockRejectedValue(new api.ApiError(nodeCtx.syncGroupsError, 503))
+
+    renderPage()
+
+    expect(await screen.findByText('node-alpha')).toBeTruthy()
+    expect(screen.getAllByText('HA unavailable')).toHaveLength(1)
+  })
+
   it('показывает ошибку с «Повторить», а не пустое состояние «Нет узлов»', async () => {
     nodeCtx.refreshNodes.mockRejectedValue(new api.ApiError('Список узлов недоступен', 502))
 
@@ -412,4 +422,118 @@ describe('NodesPage: удаление узла с клиентами', () => {
     const confirm = screen.getByRole('button', { name: 'Удалить выбранные' }) as HTMLButtonElement
     expect(confirm.disabled).toBe(true)
   })
+})
+
+it.each([true, false])('без модуля узлов доступность прокси задаётся отдельно (%s)', (proxy) => {
+  feats.nodes = false
+  feats.proxy = proxy
+  renderPage()
+  expect(Boolean(screen.queryByTestId('proxy-hub'))).toBe(proxy)
+  expect(nodeCtx.refreshSyncGroups).not.toHaveBeenCalled()
+  expect(api.getNodeMtlsStatus).not.toHaveBeenCalled()
+})
+
+describe('NodesPage: открытый и основной узел', () => {
+  beforeEach(() => {
+    nodeCtx.nodes = [makeNode({ id: 1, name: 'node-1' }), makeNode({ id: 2, name: 'node-2' })]
+    nodeCtx.activeNode = nodeCtx.nodes[0]
+    nodeCtx.defaultNodeId = 1
+  })
+
+  it('«Открыть» не меняет узел пользователей', async () => {
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть' }))
+
+    await waitFor(() => expect(nodeCtx.activate).toHaveBeenCalledWith(2))
+    expect(nodeCtx.makeDefault).not.toHaveBeenCalled()
+  })
+
+  it('основной узел меняется только после подтверждения', async () => {
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Сделать основным для пользователей' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(nodeCtx.makeDefault).not.toHaveBeenCalled()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сделать основным для пользователей' }))
+
+    await waitFor(() => expect(nodeCtx.makeDefault).toHaveBeenCalledWith(2))
+    expect(nodeCtx.activate).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+})
+
+it('records a failed HA replica separately from primary health and the last successful sync', async () => {
+  const primary = makeNode({ id: 1, name: 'primary' })
+  const replica = makeNode({ id: 2, name: 'secondary' })
+  const group = {
+    primary_node_id: 1,
+    replica_node_ids: [2],
+    sync_status: 'synced',
+    ready: true,
+    name: 'pair',
+  } as NodeSyncGroup
+  api.checkNodeHealth
+    .mockResolvedValueOnce({ status: 'online', health: {} })
+    .mockResolvedValueOnce({ status: 'offline', health: { last_error: 'qa-failure' } })
+  const report = vi.fn<(report: RouteReport) => void>()
+  render(
+    <RouteCheck
+      groupsKnown
+      nodes={[primary, replica]}
+      groups={[group]}
+      active={primary}
+      close={vi.fn()}
+      refresh={vi.fn()}
+      onReport={report}
+    />,
+  )
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Проверить/ }))
+  await waitFor(() => expect(report).toHaveBeenCalledOnce())
+  const { checks } = report.mock.calls[0][0]
+  expect(checks.map((item) => item.result)).toEqual(['ok', 'error', 'ok'])
+  expect(checks[1].detail).toContain('qa-failure')
+})
+
+it('retains the original failure after recovery, scoped to the administrator and entry node', async () => {
+  const admin = { id: 10, username: 'operator' } as User
+  const primary = makeNode({ created_at: '2026-10-10', name: 'vpn' })
+  const replica = makeNode({ id: 2, name: 'secondary' })
+  const group = {
+    name: 'pair', primary_node_id: 1, replica_node_ids: [2], sync_status: 'failed',
+    ready: false, last_sync_error: 'secret-ha',
+  } as NodeSyncGroup
+  api.checkNodeHealth.mockResolvedValueOnce({ status: 'online', health: {} })
+    .mockResolvedValueOnce({ status: 'offline', health: { error_code: 'node_timeout', last_error: 'secret-key' } })
+  const check = () => (
+    <RouteCheck groupsKnown nodes={[primary, replica]} groups={[group]} active={primary}
+      close={vi.fn()} refresh={vi.fn()} onReport={(report) => saveReport(admin, report)} />
+  )
+  const view = render(check())
+  const start = () => fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Проверить/ }))
+  start()
+  await waitFor(() => expect(loadReports(admin, primary)).toHaveLength(1))
+  const first = loadReports(admin, primary)[0]
+  expect(first.checks.map((c) => c.result)).toEqual(['ok', 'error', 'error'])
+  expect(JSON.stringify(first)).not.toContain('secret-')
+  group.sync_status = 'synced'
+  group.ready = true
+  view.rerender(check())
+  start()
+  await waitFor(() => expect(loadReports(admin, primary)).toHaveLength(2))
+  view.unmount()
+  const stored = loadReports(admin, primary)
+  expect(stored[1]).toEqual(first)
+  expect(stored[0].checks.map((c) => c.result)).toEqual(['ok', 'ok', 'ok'])
+  expect(loadReports({ ...admin, id: 11 }, primary)).toEqual([])
+  expect(loadReports(admin, { ...primary, id: 3 })).toEqual([])
+  expect(loadReports(admin, { ...primary, created_at: '2026-11-11' })).toEqual([])
+})
+
+it('does not infer traffic from a monitoring link, DNS or an ambiguous IP', () => {
+  const proxy = makeNode({ id: 3, node_kind: 'proxy', destination_ip: '192.0.2.2', linked_vpn_node_id: 1 })
+  const observed = makeNode({ id: 1, host: 'vpn.example.org' })
+  const target = makeNode({ id: 2, metadata: { server_ip: '192.0.2.2' } })
+  expect(routeTarget(proxy, [observed])).toBeNull()
+  expect(routeTarget(proxy, [observed, target])).toBe(target)
+  expect(routeTarget(proxy, [{ ...observed, host: '192.0.2.2' }, target])).toBeNull()
 })

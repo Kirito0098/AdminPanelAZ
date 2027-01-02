@@ -7,15 +7,21 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
-from app.auth import require_admin
+from app.auth import get_current_user, require_admin
 from app.database import get_db
+from app.models import Node, UserRole, WarperDoctorRun
+from app.services import warper_history
 from app.routers import warper as warper_router
 from app.services.warper import SINGBOX_ACTIONS, extract_proxy_link
 
@@ -173,3 +179,75 @@ def test_singbox_rejects_actions_outside_the_allow_list(client, adapter, action)
 
 def test_singbox_without_action_is_404(client):
     assert client.post("/api/warper/singbox/").status_code == 404
+
+
+def test_exits_admin_boundary_and_active_node(client, adapter, monkeypatch):
+    monkeypatch.setattr(warper_router, "get_adapter_for_node", lambda node: adapter)
+    monkeypatch.setattr(warper_router, "is_ha_replica_node", lambda db, node: True)
+    adapter.warper_exits_action.return_value = {"data": [], "message": "ok"}
+    path = "/api/warper/exits/"
+    assert client.post(path + "toggle", json={}).status_code == 400
+    assert client.post(path + "test_exit", json={"url": "https://example.test"}).status_code == 422
+    assert client.post(path + "disable_exit", json={"exit_id": "test"}).status_code == 409
+    adapter.warper_exits_action.assert_not_called()
+    response = client.post(path + "list_exits", json={})
+    assert response.status_code == 200 and response.json()["node_id"] == NODE.id
+    adapter.warper_exits_action.assert_called_once_with("list_exits", {})
+
+
+def test_exits_reject_non_admin_before_accessing_node(client, adapter, monkeypatch):
+    client.app.dependency_overrides.pop(require_admin)
+    client.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role=UserRole.user)
+    lookup = MagicMock(return_value=adapter)
+    monkeypatch.setattr(warper_router, "get_adapter_for_node", lookup)
+    for action in ("list_exits", "add_exit"):
+        assert client.post("/api/warper/exits/" + action, json={}).status_code == 403
+    lookup.assert_not_called()
+
+
+def test_doctor_history_is_private_bounded_and_scoped_to_node(client, adapter, monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Node.__table__.create(engine)
+    WarperDoctorRun.__table__.create(engine)
+    sessions = sessionmaker(bind=engine)
+    selected = 2
+    clock = datetime(2027, 1, 1)
+    path = "/api/warper/doctor"
+
+    def database():
+        with sessions() as db:
+            yield db
+
+    client.app.dependency_overrides[get_db] = database
+    monkeypatch.setattr(warper_router, "get_active_node", lambda db: db.get(Node, selected))
+    monkeypatch.setattr(warper_history, "get_adapter_for_node", lambda node: adapter)
+    monkeypatch.setattr(warper_history, "utcnow_naive", lambda: clock)
+    adapter.get_warper_health.return_value = {"version": "1.6.1"}
+    adapter.get_warper_doctor.return_value = [
+        {"status": "ok", "text": "PRIVATE-CONFIG"}, {"status": "error", "text": "private address"},
+    ]
+    with sessions.begin() as db:
+        db.add_all([Node(id=i, name=f"node-{i}", host="localhost") for i in (2, 3)])
+    assert client.get(path + "/history").json() == []
+    assert client.get(path).json()["history_saved"]
+    row = client.get(path + "/history").json()[0]
+    assert row["node_id"] == 2 and row["ok"] == row["error"] == 1 and row["version"] == "1.6.1"
+    assert "PRIVATE-CONFIG" not in str(row) and "private address" not in str(row)
+    selected = 3
+    assert client.get(path + "/history").json() == []
+    selected = 2
+    clock += timedelta(days=31)
+    assert client.get(path + "/history").json() == []
+    adapter.get_warper_health.side_effect = RuntimeError("offline")
+    adapter.get_warper_doctor.return_value = []
+    for _ in range(31):
+        assert client.get(path).json()["history_saved"]
+    history = client.get(path + "/history").json()
+    assert len(history) == 30 and history[0]["version"] is None
+    assert history[0]["id"] > history[-1]["id"] > row["id"]
+    with sessions() as db:
+        assert db.query(WarperDoctorRun).count() == 30
+    client.app.dependency_overrides.pop(require_admin)
+    client.app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(role=UserRole.user)
+    assert client.get(path + "/history").status_code == 403
+    engine.dispose()

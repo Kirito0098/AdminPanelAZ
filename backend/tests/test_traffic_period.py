@@ -87,6 +87,8 @@ def test_preset_deeper_than_retention_is_rejected(retention_days, preset):
         ("7d", 7, 7, 7),
         ("30d", 30, 30, 30),
         ("30d", 90, 30, 90),
+        ("90d", 90, 90, 90),
+        ("retained", 37, 37, 37),
         ("1d", 90, 1, 90),
         ("30d", 0, 30, 90),
     ],
@@ -290,3 +292,29 @@ def test_summary_splits_period_traffic_into_rx_and_tx(monkeypatch):
     assert rows[0].traffic_period == 150
     assert (summary.period_received, summary.period_sent) == (107, 43)
     assert (summary.total_received, summary.total_sent) == (900, 800)
+    assert rows[0].has_period_samples is True
+
+
+@pytest.mark.parametrize(("period", "expected"), [("7d", 0), ("90d", 42), ("retained", 42)])
+def test_chart_matches_overview_and_distinguishes_empty_period(monkeypatch, period, expected):
+    from app.models import UserTrafficSample, UserTrafficStatProtocol
+    from app.services.traffic import collector
+
+    monkeypatch.setattr(collector, "_recent_usage_cache", {})
+    monkeypatch.setattr(chart, "get_settings", lambda: SimpleNamespace(traffic_sample_retention_days=90))
+    session = _empty_session()
+    session.add(UserTrafficStatProtocol(node_id=1, common_name="alice", protocol_type="wireguard", total_received=80))
+    now = datetime.utcnow()
+    for node_id, protocol, days in [(1, "wireguard", 60), (1, "openvpn", 60), (2, "wireguard", 60), (1, "wireguard", 95)]:
+        session.add(UserTrafficSample(
+            node_id=node_id, common_name="alice", protocol_type=protocol, delta_received=42,
+            delta_sent=0, created_at=now - timedelta(days=days),
+        ))
+    session.commit()
+    rows, _ = collector.TrafficCollectorService(session, 1).get_summary(
+        set(), period_window=_resolve(period=period, now=now),
+    )
+    result = chart.fetch_traffic_chart(session, [1], "alice", period, "wireguard", tz_name="UTC")
+    assert rows[0].traffic_period == result["total"] == expected
+    assert rows[0].has_period_samples == bool(result["timestamps"])
+    assert rows[0].total_bytes == 80

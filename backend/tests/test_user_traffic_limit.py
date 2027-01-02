@@ -32,6 +32,8 @@ from app.models import (
 )
 from app.routers import users as users_router
 from app.routers.users import require_admin
+from app.services import user_traffic_limit
+from app.services.feature_toggles import FeatureToggleService
 from app.services.traffic.collector import TrafficCollectorService, record_traffic_poll
 from app.services.user_traffic_limit import (
     reset_user_traffic_counter,
@@ -497,3 +499,44 @@ def test_first_poll_counts_a_wireguard_client_created_after_the_previous_one(db,
 
     totals = {row.common_name: row.total_received for row in db.query(UserTrafficStatProtocol)}
     assert totals == {"old": 0, "new": 500}
+
+
+def test_turning_off_traffic_sync_lifts_only_traffic_blocks(db, node, regular_user, tmp_path, monkeypatch):
+    adapter = MagicMock()
+    adapter.read_config_file.return_value = ""
+    monkeypatch.setattr("app.services.user_blocks.get_adapter_for_node", lambda node: adapter)
+    env = tmp_path / ".env"
+    env.write_text("TRAFFIC_SYNC_ENABLED=true\n", encoding="utf-8")
+    service = FeatureToggleService(env)
+    regular_user.traffic_limit_bytes = 100
+    regular_user.traffic_limit_blocked = True
+    _make_config(db, node, regular_user, "limited")
+    _make_config(db, node, regular_user, "manual")
+    limited = _make_policy_row(db, node, "limited", reason="user_traffic_limit", permanent=True)
+    manual = _make_policy_row(db, node, "manual", reason="manual_permanent", permanent=True)
+
+    service.update_toggles({"traffic_sync": False}, db=db)
+
+    db.expire_all()
+    assert not service.is_enabled("traffic_sync")
+    assert not regular_user.traffic_limit_blocked
+    assert regular_user.traffic_limit_bytes == 100
+    assert not limited.is_permanent_blocked
+    assert manual.is_permanent_blocked and manual.block_reason == "manual_permanent"
+
+
+def test_admin_switch_mutes_traffic_messages_of_the_subscriber(api, db, regular_user, monkeypatch):
+    sent: list[str] = []
+    monkeypatch.setattr(user_traffic_limit, "_get_setting", lambda *_a, **_k: "token")
+    monkeypatch.setattr(user_traffic_limit, "send_tg_message", lambda _token, _chat, text: sent.append(text))
+    regular_user.telegram_id = "777"
+    db.commit()
+
+    for enabled in (False, True):
+        r = api.patch(f"/api/users/{regular_user.id}", json={"tg_reminders_enabled": enabled})
+        assert r.status_code == 200, r.text
+        db.refresh(regular_user)
+        assert regular_user.has_tg_notify_event("access_expiry_reminder") is enabled
+        user_traffic_limit._notify_owner(db, regular_user, f"enabled={enabled}")
+
+    assert sent == ["enabled=True"]

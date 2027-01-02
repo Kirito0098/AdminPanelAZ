@@ -111,6 +111,23 @@ def test_awg2_stream_passes_install_params(monkeypatch, adapter):
     assert captured["params"] == {"mode": "vpn", "preset": "small", "template": "t", "mtu": "1420"}
 
 
+@pytest.mark.parametrize("supported", [True, False])
+def test_awg2_manual_ports_require_capability(monkeypatch, adapter, supported):
+    calls = []
+    monkeypatch.setattr(adapter, "get_awg2_health", lambda: {"install_ports_supported": True} if supported else {})
+    monkeypatch.setattr(adapter, "_iter_agent_sse", lambda path, params: calls.append(params) or iter(()))
+    events = adapter.awg2_iter_install_stream("install", az_port=20101, vpn_port=20102)
+    if supported:
+        list(events)
+        assert calls == [{"mode": "install", "az_port": "20101", "vpn_port": "20102"}]
+    else:
+        with pytest.raises(ValueError):
+            list(events)
+        assert calls == []
+        list(adapter.awg2_iter_install_stream("install"))
+        assert calls == [{"mode": "install"}]
+
+
 def test_sse_http_error_returns_agent_detail(monkeypatch, adapter):
     monkeypatch.setattr(
         node_adapter.httpx,

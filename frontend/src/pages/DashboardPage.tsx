@@ -1,15 +1,17 @@
+import '@/styles/client-overlays.css'
+import '@/styles/client-device.css'
+import { useSearchParams } from 'react-router-dom'
 import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  BookOpen,
   Download,
-  FileKey,
   Loader2,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Shield,
   Upload,
-  Users,
-  Wifi,
 } from 'lucide-react'
 import {
   ApiError,
@@ -39,14 +41,19 @@ import ConfigCardsSection from '@/components/dashboard/ConfigCardsSection'
 import CreateClientDialog from '@/components/dashboard/CreateClientDialog'
 import { parseContentDispositionFilename } from '@/lib/profileDownloadName'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
-import MetricCard from '@/components/noc/MetricCard'
+import ClientsStatusStrip from '@/components/dashboard/ClientsStatusStrip'
 import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import EmptyState from '@/components/ui/EmptyState'
-import Spinner from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import ToolbarButton from '@/components/shared/ToolbarButton'
-import { NodeBadge } from '@/components/NodeSelector'
 import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
@@ -63,7 +70,6 @@ import {
   saveClientsTrafficPeriod,
   type ClientsTrafficPeriod,
 } from '@/lib/clientsTrafficPeriod'
-import { cn } from '@/lib/utils'
 import { protocolLabel } from '@/lib/vpnTypes'
 import type {
   ClientPoliciesResponseEntry,
@@ -79,6 +85,13 @@ const SKELETON_TABS = ['tab-1', 'tab-2', 'tab-3', 'tab-4']
 const SKELETON_CARDS = ['card-1', 'card-2', 'card-3', 'card-4', 'card-5', 'card-6']
 
 export default function DashboardPage() {
+  const [params, setParams] = useSearchParams()
+  const selectProtocol = (protocol: string) => {
+    const next = new URLSearchParams(params)
+    if (protocol === 'all') next.delete('protocol')
+    else next.set('protocol', protocol)
+    setParams(next, { replace: true, preventScrollReset: true })
+  }
   const { user } = useAuth()
   const { isEnabled } = useFeatureModules()
   const isAdmin = user?.role === 'admin'
@@ -158,6 +171,11 @@ export default function DashboardPage() {
   const canCreateClient = (openvpnEnabled || wireguardEnabled || awg2CreateEnabled) && !createBlocked
 
   useEffect(() => {
+    document.body.setAttribute("data-clients", "")
+    return () => document.body.removeAttribute("data-clients")
+  }, [])
+
+  useEffect(() => {
     trafficPeriodRef.current = trafficPeriod
   }, [trafficPeriod])
 
@@ -204,6 +222,7 @@ export default function DashboardPage() {
     }
   }, [isAdmin, activeNodeId, haReplicaReadonly, syncing])
 
+  const listBusy = syncing || csvExporting || csvImporting || importPolling
   const nodeOffline = activeNode?.status === 'offline'
   const nodeUnknown = activeNode?.status === 'unknown'
 
@@ -323,14 +342,14 @@ export default function DashboardPage() {
       void loadProfileFiles(configsData)
       const monitoring = await monitoringPromise
       if (!isCurrent()) return
-      setSummary(buildDashboardSummary(configsData, monitoring, activeNode?.name))
+      setSummary(monitoring ? buildDashboardSummary(configsData, monitoring, activeNode?.name) : null)
     } catch (err) {
       if (!isCurrent()) return
       const message = err instanceof ApiError ? err.message : 'Ошибка загрузки конфигураций'
-      notifyError(message)
+      if (opts.silent) notifyError(message)
       // Сводку из пустого списка не пересчитываем: «0 клиентов» маскирует
       // потерю связи. Старые карточки и сводку оставляем до успешного повтора.
-      setLoadError(message)
+      setLoadError(err instanceof ApiError && err.status === 429 ? 'Слишком много запросов. Повторите попытку позже.' : message)
     } finally {
       // Ответ устаревшего запроса не должен гасить состояние живой загрузки.
       if (isCurrent()) setSummaryLoading(false)
@@ -375,9 +394,12 @@ export default function DashboardPage() {
     if (shownNodeIdRef.current !== activeNodeId) {
       // Клиенты прежнего узла под именем нового: при сбое загрузки их приняли бы за его клиентов.
       shownNodeIdRef.current = activeNodeId
+      setShowForm(false)
       setConfigs([])
       setPolicies({})
       setSummary(null)
+      setUnmanaged([])
+      setPoliciesError(null)
       setConnectionMap(null)
     }
     load()
@@ -505,61 +527,68 @@ export default function DashboardPage() {
         card
         icon={Shield}
         title={isAdmin ? 'Клиенты' : 'Мои конфиги'}
-        titleAddon={isAdmin ? <NodeBadge name={activeNode?.name} status={activeNode?.status} /> : undefined}
-        description={
-          <>
-            {isAdmin ? (
-              <>
-                Файлы для подключения и доступ клиентов на узле{' '}
-                <strong className="font-medium text-foreground">
-                  {activeNode?.name ?? summary?.node_name ?? 'не выбран'}
-                </strong>
-                .
-              </>
-            ) : (
-              'Файлы для подключения к VPN на всех ваших серверах.'
-            )}
-            {!isAdmin && user?.access_until ? ` Доступ до ${formatDate(user.access_until)}.` : ''}
-          </>
+        titleAddon={
+          !loading && configs.length > 0 ? (
+            <span className="rounded-lg border bg-muted/60 px-2 py-0.5 text-sm font-semibold" title="Конфигураций в списке">
+              {configs.length}
+            </span>
+          ) : undefined
         }
-        docsHref={DOCS.configurations}
+        description={
+          isAdmin ? (
+            <ClientsStatusStrip
+              summary={summary}
+              loading={summaryLoading}
+              nodeName={activeNode?.name ?? summary?.node_name ?? 'узел не выбран'}
+              awg2Enabled={awg2ToggleOn}
+              onCopied={() => success('Адрес сервера скопирован')}
+              onCopyFailed={() => notifyError('Не удалось скопировать адрес сервера')}
+            />
+          ) : (
+            <>
+              Файлы для подключения к VPN на всех ваших серверах.
+              {user?.access_until ? ` Доступ до ${formatDate(user.access_until)}.` : ''}
+            </>
+          )
+        }
+        docsHref={isAdmin ? undefined : DOCS.configurations}
         actions={
           <>
             {user?.role === 'admin' && (
               <>
-                <ToolbarButton
-                  variant="outline"
-                  className="bg-card/80"
-                  icon={syncing ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
-                  label={syncing ? 'Синхронизация...' : 'Синхронизировать'}
-                  shortLabel={syncing ? '...' : 'Синхр.'}
-                  onClick={() => void handleSync()}
-                  disabled={syncing || haReplicaReadonly}
-                />
-                <ToolbarButton
-                  variant="outline"
-                  className="bg-card/80"
-                  icon={csvExporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-                  label="Экспорт CSV"
-                  shortLabel="Экспорт"
-                  onClick={() => void handleExportCsv()}
-                  disabled={csvExporting}
-                />
-                <ToolbarButton
-                  variant="outline"
-                  className="bg-card/80"
-                  icon={
-                    csvImporting || importPolling ? (
-                      <Loader2 size={16} className="animate-spin" />
-                    ) : (
-                      <Upload size={16} />
-                    )
-                  }
-                  label="Импорт CSV"
-                  shortLabel="Импорт"
-                  onClick={() => csvInputRef.current?.click()}
-                  disabled={csvImporting || importPolling || haReplicaReadonly}
-                />
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-10 gap-2 bg-card max-md:h-11"
+                      aria-label="Действия со списком клиентов"
+                    >
+                      {listBusy ? <Loader2 size={16} className="animate-spin" /> : <MoreHorizontal size={16} />}
+                      {syncing ? 'Синхронизация…' : csvExporting ? 'Экспорт…' : csvImporting || importPolling ? 'Импорт…' : null}
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-60 [&>[role=menuitem]]:max-md:min-h-[44px]">
+                    <DropdownMenuItem onClick={() => void handleSync()} disabled={syncing || haReplicaReadonly}>
+                      <RefreshCw /> Синхронизировать
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => void handleExportCsv()} disabled={csvExporting}>
+                      <Download /> Экспорт CSV
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => csvInputRef.current?.click()}
+                      disabled={csvImporting || importPolling || haReplicaReadonly}
+                    >
+                      <Upload /> Импорт CSV
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem asChild>
+                      <a href={DOCS.configurations} target="_blank" rel="noopener noreferrer">
+                        <BookOpen className="size-4" /> Инструкция
+                      </a>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 <input
                   ref={csvInputRef}
                   type="file"
@@ -575,7 +604,7 @@ export default function DashboardPage() {
             )}
             {canCreateClient && (
               <ToolbarButton
-                size="lg"
+                className="h-10 max-md:h-11"
                 variant="default"
                 icon={<Plus size={18} />}
                 label={isAdmin ? 'Новый клиент' : 'Новый конфиг'}
@@ -618,11 +647,14 @@ export default function DashboardPage() {
 
       {createDisabledByAdmin && (
         <SettingsAlert variant="info" title="Создание отключено">
-          Администратор отключил создание конфигураций для вашей учётной записи. Доступны просмотр и скачивание.
+          Можно просматривать и скачивать файлы. Новые конфиги выдаёт администратор.
+          {quota && !quota.unlimited && !quotaFailed && (
+            <span className="mt-1 block font-medium">Использовано {quota.used} из {quota.limit}</span>
+          )}
         </SettingsAlert>
       )}
 
-      {quota && !quota.unlimited && !quotaFailed && (
+      {!createDisabledByAdmin && quota && !quota.unlimited && !quotaFailed && (
         <SettingsAlert variant={quotaReached ? 'warning' : 'info'} title="Лимит конфигураций">
           Использовано <strong>{quota.used}</strong> из <strong>{quota.limit}</strong> разрешённых клиентов.
           {quotaReached ? ' Удалите конфиг или обратитесь к администратору для увеличения квоты.' : ''}
@@ -649,59 +681,19 @@ export default function DashboardPage() {
             .map((item) => `${item.client_name} (${protocolLabel(item.vpn_type)})`)
             .join(', ')}
           {unmanaged.length > 10 ? ` и ещё ${unmanaged.length - 10}` : ''}. Они могут подключаться, но сроки, лимиты и
-          блокировки панели на них не действуют. Нажмите «Синхронизировать», чтобы добавить их в панель, затем
-          назначьте владельца или удалите лишних.
+          блокировки панели на них не действуют.
+          {!haReplicaReadonly && (
+            <Button className="mt-2 flex" size="sm" variant="outline" disabled={listBusy} onClick={() => void handleSync()}>
+              <RefreshCw size={15} className={syncing ? 'animate-spin' : undefined} />
+              {syncing ? 'Синхронизация…' : 'Синхронизировать'}
+            </Button>
+          )}
         </SettingsAlert>
       )}
 
-      {summaryLoading && !summary && (
-        <div className="rounded-xl border bg-card p-6">
-          <Spinner label="Загрузка сводки узла..." className="py-8" />
-        </div>
-      )}
-
-      {summary && (
-        <div className={cn('grid gap-3 sm:grid-cols-2', isAdmin ? 'xl:grid-cols-4' : 'xl:grid-cols-2')}>
-          <MetricCard
-            label={isAdmin ? 'Всего клиентов' : 'Всего'}
-            value={String(summary.total_configs)}
-            sub={`${protocolLabel('openvpn')} ${summary.openvpn_configs} · ${protocolLabel('wireguard')} ${summary.wireguard_configs}${summary.amneziawg2_configs ? ` · ${protocolLabel('amneziawg2')} ${summary.amneziawg2_configs}` : ''}`}
-            icon={Users}
-            accent="cyan"
-          />
-          {isAdmin && (
-            <>
-              <MetricCard
-                label="Онлайн"
-                value={String(
-                  summary.connected_openvpn +
-                    summary.connected_wireguard +
-                    summary.connected_amneziawg2,
-                )}
-                sub={`${protocolLabel('openvpn')} ${summary.connected_openvpn} · ${protocolLabel('wireguard')} ${summary.connected_wireguard}${awg2ToggleOn ? ` · ${protocolLabel('amneziawg2')} ${summary.connected_amneziawg2}` : ''}`}
-                icon={Wifi}
-                accent="green"
-              />
-              <MetricCard
-                label="VPN-службы"
-                value={`${summary.active_services}/${summary.total_services}`}
-                sub="активных на узле"
-                icon={Shield}
-                accent="amber"
-              />
-              <MetricCard
-                label="IP сервера"
-                value={summary.server_ip || '—'}
-                sub={summary.node_name || 'активный узел'}
-                icon={FileKey}
-              />
-            </>
-          )}
-        </div>
-      )}
-
       <CreateClientDialog
-        open={showForm}
+        key={activeNodeId}
+        open={showForm && shownNodeIdRef.current === activeNodeId}
         onOpenChange={setShowForm}
         openvpnEnabled={openvpnEnabled}
         wireguardEnabled={wireguardEnabled}
@@ -711,7 +703,7 @@ export default function DashboardPage() {
         currentUserId={user?.id}
         panelUsers={panelUsers}
         haReplicaReadonly={haReplicaReadonly}
-        onCreated={() => load({ silent: true })}
+        onCreated={() => shownNodeIdRef.current === activeNodeId ? load({ silent: true }) : undefined}
         onSuccess={success}
         onError={notifyError}
         onWarning={notifyWarning}
@@ -727,7 +719,7 @@ export default function DashboardPage() {
 
       {loadError && configs.length > 0 && (
         <SettingsAlert variant="danger" title="Не удалось обновить список клиентов">
-          <p>{loadError}. Показаны данные предыдущей загрузки.</p>
+          <p>{loadError} Показаны данные предыдущей загрузки.</p>
           <Button size="sm" variant="outline" className="mt-2" onClick={() => void load()}>
             <RefreshCw size={16} />
             Повторить
@@ -737,12 +729,11 @@ export default function DashboardPage() {
 
       {loadError && configs.length === 0 ? (
         <div className="overflow-hidden rounded-2xl border bg-card shadow-sm">
-          <div className="h-1 bg-gradient-to-r from-destructive/70 to-destructive/10" />
           <div className="p-6">
             <EmptyState
               icon={AlertTriangle}
               title="Не удалось загрузить клиентов"
-              description={`${loadError}. Проверьте связь с сервером и повторите попытку.`}
+              description={loadError}
               action={
                 <Button onClick={() => void load()}>
                   <RefreshCw size={16} />
@@ -755,22 +746,17 @@ export default function DashboardPage() {
         </div>
       ) : loading ? (
         <div
-          className="overflow-hidden rounded-2xl border border-border/80 bg-card shadow-sm"
           role="status"
           aria-busy="true"
           aria-label="Загрузка клиентов"
         >
-          <div className="h-1 bg-gradient-to-r from-primary/80 via-primary/40 to-transparent" />
-          <div className="border-b border-border/60 bg-muted/15 p-4 sm:p-5">
-            <div className="h-4 w-40 animate-pulse rounded bg-muted" />
-            <div className="mt-2 h-3 w-56 animate-pulse rounded bg-muted" />
-            <div className="mt-4 flex flex-wrap gap-2">
-              {SKELETON_TABS.map((slot) => (
-                <div key={slot} className="h-7 w-24 animate-pulse rounded bg-muted" />
-              ))}
-            </div>
+          <div className="flex gap-6 border-b pb-3 pt-2">
+            {SKELETON_TABS.map((slot) => (
+              <div key={slot} className="h-5 w-20 animate-pulse rounded bg-muted" />
+            ))}
           </div>
-          <div className="grid grid-cols-1 gap-3 p-4 sm:p-5 md:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-4 h-10 max-w-md animate-pulse rounded-md bg-muted" />
+          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 2k:grid-cols-4">
             {SKELETON_CARDS.map((slot) => (
               <div key={slot} className="space-y-3 rounded-xl border bg-card p-4">
                 <div className="flex items-start justify-between gap-2">
@@ -789,7 +775,6 @@ export default function DashboardPage() {
         </div>
       ) : configs.length === 0 ? (
         <div className="overflow-hidden rounded-2xl border bg-card shadow-sm">
-          <div className="h-1 bg-gradient-to-r from-primary/70 to-primary/10" />
           <div className="p-6">
             <EmptyState
               icon={Shield}
@@ -826,8 +811,11 @@ export default function DashboardPage() {
         </div>
       ) : user ? (
         <ConfigCardsSection
+          protocol={params.get('protocol')}
+          onProtocolChange={selectProtocol}
           configs={configs}
           activeNodeId={activeNodeId}
+          activeNodeName={activeNode?.name}
           policies={policies}
           policiesError={policiesError}
           visibilityPolicy={visibilityPolicy}
@@ -839,7 +827,9 @@ export default function DashboardPage() {
           filesLoading={loadingFiles}
           trafficPeriod={trafficPeriod}
           onTrafficPeriodChange={handleTrafficPeriodChange}
-          onRefresh={() => load({ silent: true })}
+          onRefresh={async () => {
+            if (shownNodeIdRef.current === activeNodeId) await load({ silent: true })
+          }}
           onDownload={handleDownload}
           onNotifySuccess={success}
           onNotifyWarning={notifyWarning}

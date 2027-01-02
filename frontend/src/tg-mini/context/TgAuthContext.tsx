@@ -15,14 +15,31 @@ import type { TgMiniSettings } from '@/types'
 
 type AuthStatus = 'loading' | 'authenticated' | 'error' | 'no-telegram'
 
+export type LoginIssue = 'unlinked' | 'disabled' | 'expired' | 'invalid' | 'offline' | 'temporary' | 'limited'
+
+function loginIssue(err: unknown): LoginIssue {
+  if (!(err instanceof ApiError)) return 'temporary'
+  if (err.status === 0) return 'offline'
+  if (err.status === 429) return 'limited'
+  if (err.status === 401) {
+    const data = err.payload
+    if (data && typeof data === 'object' && 'code' in data) {
+      if (data.code === 'tg_unlinked') return 'unlinked'
+      if (data.code === 'tg_disabled') return 'disabled'
+      if (data.code === 'tg_expired') return 'expired'
+    }
+    return 'invalid'
+  }
+  return 'temporary'
+}
+
 const FEATURE_REFRESH_RETRY_DELAY_MS = 3_000
 const FEATURE_VISIBILITY_REFRESH_COOLDOWN_MS = 60_000
 
 interface TgAuthContextValue {
   status: AuthStatus
   error: string | null
-  /** Вход отклонён (401/403): аккаунт не привязан. Остальные ошибки — временный сбой. */
-  notLinked: boolean
+  issue: LoginIssue | null
   settings: TgMiniSettings | null
   features: Record<string, boolean>
   featuresReady: boolean
@@ -35,7 +52,7 @@ const TgAuthContext = createContext<TgAuthContextValue | null>(null)
 export function TgAuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading')
   const [error, setError] = useState<string | null>(null)
-  const [notLinked, setNotLinked] = useState(false)
+  const [issue, setIssue] = useState<LoginIssue | null>(null)
   const [settings, setSettings] = useState<TgMiniSettings | null>(null)
   const [features, setFeatures] = useState<Record<string, boolean>>({})
   const [featuresReady, setFeaturesReady] = useState(false)
@@ -83,6 +100,7 @@ export function TgAuthProvider({ children }: { children: ReactNode }) {
   }, [clearFeatureRetry])
 
   const authenticate = useCallback(async () => {
+    setIssue(null)
     const tg = getTelegramWebApp()
     const initData = await waitForTelegramInitData(tg)
     if (!initData) {
@@ -124,7 +142,8 @@ export function TgAuthProvider({ children }: { children: ReactNode }) {
       clearTgToken()
       const message = err instanceof ApiError ? err.message : 'Ошибка авторизации'
       setError(message)
-      setNotLinked(err instanceof ApiError && (err.status === 401 || err.status === 403))
+      setIssue(loginIssue(err))
+      setSettings(null)
       setFeatures({})
       setFeaturesReady(false)
       setStatus('error')
@@ -159,14 +178,14 @@ export function TgAuthProvider({ children }: { children: ReactNode }) {
     () => ({
       status,
       error,
-      notLinked,
+      issue,
       settings,
       features,
       featuresReady,
       isAdmin: settings?.role === 'admin',
       retryAuth: authenticate,
     }),
-    [authenticate, error, notLinked, features, featuresReady, settings, status],
+    [authenticate, error, issue, features, featuresReady, settings, status],
   )
 
   return <TgAuthContext.Provider value={value}>{children}</TgAuthContext.Provider>

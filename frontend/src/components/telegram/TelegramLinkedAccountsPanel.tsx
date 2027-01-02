@@ -1,3 +1,4 @@
+import { useState as useFilter } from 'react'
 import { Link2, Unlink, Users } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { ROLE_LABELS } from '@/components/settings/settingsLabels'
@@ -21,6 +22,10 @@ export default function TelegramLinkedAccountsPanel({
 }: TelegramLinkedAccountsPanelProps) {
   const { confirm, dialogProps } = useConfirmDialog()
 
+  const [query, search] = useFilter('')
+  const shown = accounts.filter((x) =>
+    (x.username + ' ' + x.telegram_id).toLowerCase().includes(query.trim().toLowerCase()),
+  )
   const handleUnlink = (user: TelegramLinkedUser) => {
     confirm({
       title: 'Отвязать Telegram?',
@@ -52,20 +57,38 @@ export default function TelegramLinkedAccountsPanel({
           <Badge variant="outline">{accounts.length}</Badge>
         </div>
 
-        {accounts.length === 0 ? (
+        {accounts.length > 0 && (
+          <input
+            className="tg-find"
+            placeholder="Поиск по имени или Telegram ID"
+            aria-label="Поиск привязанных аккаунтов"
+            type="search"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+          />
+        )}
+        {!shown.length && accounts.length > 0 ? (
+          <p>Нет совпадений</p>
+        ) : accounts.length === 0 ? (
           <SettingsAlert variant="info" title="Пока никто не привязан">
             Получите код в{' '}
-            <Link to="/settings/personal" className="font-medium text-primary underline-offset-4 hover:underline">
+            <Link
+              to="/settings/personal"
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
               Моём профиле
             </Link>{' '}
             и отправьте боту <code>/link &lt;код&gt;</code>, либо укажите Telegram ID в{' '}
-            <Link to="/settings/users" className="font-medium text-primary underline-offset-4 hover:underline">
+            <Link
+              to="/settings/users"
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
               Настройки → Пользователи панели
             </Link>
             .
           </SettingsAlert>
         ) : (
-          <div className="overflow-hidden rounded-lg border bg-background/50">
+          <div className="tg-users">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
@@ -76,7 +99,7 @@ export default function TelegramLinkedAccountsPanel({
                 </tr>
               </thead>
               <tbody>
-                {accounts.map((user) => (
+                {shown.map((user) => (
                   <tr key={user.id} className="border-b last:border-b-0">
                     <td className="px-3 py-2.5 align-middle">
                       <p className="font-medium">{user.username}</p>

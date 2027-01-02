@@ -1,6 +1,5 @@
 import { formatDurationShort } from '@/lib/formatTraffic'
-import { Check, Globe, Server } from 'lucide-react'
-import ProxyNodePanel from '@/components/nodes/ProxyNodePanel'
+import { Check, Globe, Server, Star } from 'lucide-react'
 import ProxyLinkBadge from '@/components/proxy/ProxyLinkBadge'
 import { NodeStatusBadge } from '@/components/NodeSelector'
 import { Badge } from '@/components/ui/badge'
@@ -11,12 +10,15 @@ import type { Node, NodeSyncGroup, NodeTransportId } from '@/types'
 import NodeActions from './NodeActions'
 import NodeConnectionErrorAlert from './NodeConnectionErrorAlert'
 import NodeTransportBadge from './NodeTransportBadge'
+import ProxyDestinationLine from './ProxyDestinationLine'
+import ProxyNodePanel from './ProxyNodePanel'
 import { formatLastSeen, getNodeMeta, nodeUsesInsecureHttp } from './nodeHelpers'
 import { isProxyNode } from './nodeKind'
 
 type NodeCardProps = {
   node: Node
   isActive: boolean
+  isDefault: boolean
   showProxyUi: boolean
   nodes: Node[]
   syncGroups: NodeSyncGroup[]
@@ -25,6 +27,7 @@ type NodeCardProps = {
   selected?: boolean
   onToggleSelect?: () => void
   onActivate: () => void
+  onMakeDefault: () => void
   onHealth: () => void
   onUpdate: () => void
   onRestart: () => void
@@ -41,6 +44,7 @@ type NodeCardProps = {
 export default function NodeCard({
   node,
   isActive,
+  isDefault,
   showProxyUi,
   nodes,
   syncGroups,
@@ -49,6 +53,7 @@ export default function NodeCard({
   selected = false,
   onToggleSelect,
   onActivate,
+  onMakeDefault,
   onHealth,
   onUpdate,
   onRestart,
@@ -124,7 +129,13 @@ export default function NodeCard({
               {isActive && (
                 <Badge variant="default" className="text-[10px]">
                   <Check size={10} />
-                  активный
+                  открыт у вас
+                </Badge>
+              )}
+              {isDefault && (
+                <Badge variant="secondary" className="text-[10px]">
+                  <Star size={10} />
+                  основной для пользователей
                 </Badge>
               )}
             </CardTitle>
@@ -227,21 +238,22 @@ export default function NodeCard({
           <NodeConnectionErrorAlert node={node} lastError={meta.lastError} />
         )}
         {showProxyAffordance && (
-          <ProxyNodePanel
-            node={node}
-            nodes={nodes}
-            syncGroups={syncGroups}
-            onUpdated={onProxyUpdated}
-          />
+          onProxyUpdated ? (
+            <ProxyNodePanel node={node} nodes={nodes} syncGroups={syncGroups} onUpdated={onProxyUpdated} />
+          ) : (
+            <ProxyDestinationLine node={node} />
+          )
         )}
         <NodeActions
           node={node}
           isActive={isActive}
+          isDefault={isDefault}
           isReplica={isReplica}
           isProxy={isProxy}
           healthLoading={healthLoading}
           activateLoading={activateLoading}
           onActivate={onActivate}
+          onMakeDefault={onMakeDefault}
           onHealth={onHealth}
           onUpdate={onUpdate}
           onRestart={onRestart}

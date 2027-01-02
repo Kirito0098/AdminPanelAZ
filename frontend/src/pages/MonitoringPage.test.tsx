@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MonitoringPage from '@/pages/MonitoringPage'
+import IncidentJournal from '@/components/noc/IncidentJournal'
 import type {
   ConnectionHistoryResponse,
   MonitoringOverview,
@@ -33,6 +34,8 @@ const api = vi.hoisted(() => ({
       options?: { bypassCache?: boolean },
     ) => Promise<MonitoringOverview>
   >(),
+  getIncident: vi.fn(),
+  changeIncident: vi.fn(),
   getNocIncidents: vi.fn<(limit?: number) => Promise<NocIncidentsResponse>>(),
   getResourceHistory: vi.fn<(period?: '1d' | '7d' | '30d') => Promise<ResourceHistory>>(),
   openMonitoringStream: vi.fn<
@@ -306,6 +309,26 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('MonitoringPage: привязка данных и ошибок к узлу/scope', () => {
+  it('не переключает узел по ссылке и ждёт свежего снимка нужной службы', async () => {
+    nodeCtx.nodes = [NODE_A, NODE_B]
+    const path = '/monitoring?tab=services&node=2&service=wg-quick%40vpn'
+    const view = renderPage(path)
+    expect(nodeCtx.activate).not.toHaveBeenCalled()
+    expect(api.getMonitoring).not.toHaveBeenCalled()
+    nodeCtx.activeNode = NODE_B
+    const services = ['wg-quick@vpn', 'other-unit'].map(name => ({ name, active: false, status: 'failed' }))
+    api.getMonitoring.mockResolvedValue(overview({ services, node_id: 2, timestamp: new Date(Date.now() - 60000).toISOString() }))
+    view.rerender(<MemoryRouter initialEntries={[path]}><MonitoringPage /></MemoryRouter>)
+    await waitFor(() => expect(streamState.onData).not.toBeNull())
+    expect(screen.queryByRole('button', { name: /wg-quick@vpn/ })).toBeNull()
+    act(() => streamState.onData?.(overview({ services, node_id: 2, timestamp: new Date().toISOString() })))
+    expect(screen.getByRole('button', { name: /wg-quick@vpn/ })).toBeTruthy()
+    expect(screen.queryByText('other-unit')).toBeNull()
+    act(() => streamState.onData?.(overview({ node_id: 2, services: [], timestamp: new Date().toISOString() })))
+    expect(screen.queryByRole('button', { name: /wg-quick@vpn/ })).toBeNull()
+    expect(localStorage.getItem('noc-monitoring:scope')).toBe('all')
+  })
+
   it('MO-5: старые данные прежнего узла не показываются при ошибке нового', async () => {
     localStorage.setItem('noc-monitoring:scope', 'node')
     nodeCtx.nodes = [NODE_A, NODE_B]
@@ -602,5 +625,68 @@ describe('MonitoringPage: фильтры и счётчики подключен�
       await screen.findByText(/1 пользователей · 1 онлайн · 1 подключений/),
     ).toBeTruthy()
     expect(screen.queryByText(/2 подключений/)).toBeNull()
+  })
+})
+
+describe('IncidentJournal', () => {
+  beforeEach(() => {
+    api.getIncident.mockReset()
+    api.changeIncident.mockReset()
+    // jsdom has a dialog element, but no native modal methods.
+    const proto = HTMLDialogElement.prototype
+    const previous = ['showModal', 'close'].map((key) => Object.getOwnPropertyDescriptor(proto, key))
+    Object.assign(proto, {
+      showModal(this: HTMLDialogElement) { this.open = true },
+      close(this: HTMLDialogElement) { this.open = false },
+    })
+    return () => {
+      for (const [index, key] of ['showModal', 'close'].entries()) {
+        const descriptor = previous[index]
+        if (descriptor) Object.defineProperty(proto, key, descriptor)
+        else Reflect.deleteProperty(proto, key)
+      }
+    }
+  })
+
+  const row = { id: 8, admins: [], history: [], opened_at: '2026-12-17T10:00:00', version: 1 }
+
+  it('keeps unsent incident text when the administrator cancels dismissal', async () => {
+    const close = vi.fn()
+    api.getIncident.mockResolvedValueOnce(row)
+    const view = render(<IncidentJournal initial={8} close={close} refresh={vi.fn()} />)
+    const field = await screen.findByRole('textbox')
+    fireEvent.change(field, { target: { value: 'context for next shift' } })
+    const modal = screen.getByRole('dialog')
+    fireEvent(modal, new Event('cancel', { cancelable: true }))
+    expect(close).not.toHaveBeenCalled()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    fireEvent(modal, new Event('cancel', { cancelable: true }))
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('context for next shift')
+    expect(document.activeElement).toBe(field)
+    view.unmount()
+  })
+
+  it('blocks stale writes until refresh succeeds and submits the draft only on explicit retry', async () => {
+    const updated = { ...row, version: 2, assignee: 'alpha' }
+    api.getIncident.mockResolvedValueOnce(row).mockRejectedValueOnce(new Error()).mockResolvedValueOnce(updated)
+    api.changeIncident.mockRejectedValueOnce(Object.assign(new api.ApiError('stale'), { status: 409 }))
+      .mockResolvedValueOnce({ ...updated, version: 3 })
+    render(<IncidentJournal initial={8} close={vi.fn()} refresh={vi.fn()} />)
+    const input = await screen.findByRole<HTMLInputElement>('textbox')
+    fireEvent.change(input, { target: { value: 'draft' } })
+    fireEvent.submit(input.form!)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const alert = await screen.findByRole('alert')
+      expect(document.activeElement).toBe(alert)
+      expect(input.value).toBe('draft')
+      fireEvent.submit(input.form!)
+      expect(api.changeIncident).toHaveBeenCalledTimes(1)
+      fireEvent.click(alert.querySelector('button')!)
+    }
+    await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('alpha'))
+    expect(api.changeIncident).toHaveBeenCalledTimes(1)
+    fireEvent.submit(input.form!)
+    expect(api.changeIncident).toHaveBeenLastCalledWith(updated, 'comment', 'draft')
+    await waitFor(() => expect(input.value).toBe(''))
   })
 })

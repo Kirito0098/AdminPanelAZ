@@ -110,6 +110,16 @@ def test_login_ties_access_token_and_refresh_family_to_the_web_session(db, admin
     assert db.query(ActiveWebSession).filter_by(session_id=token.web_session_id).one().username == "alice"
 
 
+def test_admin_session_list_cannot_revoke_calling_session(db, admin):
+    token, _ = _login(db, admin)
+    with pytest.raises(HTTPException) as exc:
+        security_router.revoke_active_session(
+            token.web_session_id, _request(bearer=token.access_token, session_header="other"), db=db, admin=admin
+        )
+    assert exc.value.status_code == 409
+    assert get_active_user_from_access_token(db, token.access_token).id == admin.id
+
+
 def test_revoked_session_access_token_is_rejected_other_sessions_keep_working(db, admin):
     revoked, _ = _login(db, admin)
     other, _ = _login(db, admin)

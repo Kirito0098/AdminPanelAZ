@@ -45,23 +45,47 @@ def test_default_scope_gets_only_public_commands(db, monkeypatch):
     assert [item["command"] for item in commands] == ["start", "link", "help"]
 
 
-def test_admin_list_still_contains_user_and_admin_commands():
-    admin_commands = {command for command, _ in i18n.BOT_COMMANDS_ADMIN}
-    assert {"myconfigs", "traffic", "admin", "status", "unlock"} <= admin_commands
+@pytest.mark.parametrize(
+    ("role", "entries", "required", "forbidden"),
+    [
+        (None, i18n.BOT_COMMANDS_PUBLIC, {"start", "link", "help"}, {"config", "myconfigs", "traffic", "status"}),
+        ("user", i18n.BOT_COMMANDS_USER, {"status", "myconfigs", "traffic", "admin", "portal"}, {"configs"}),
+        ("admin", i18n.BOT_COMMANDS_ADMIN, {"status", "requests", "inbox", "configs", "unlock"}, {"myconfigs", "admin"}),
+    ],
+)
+def test_role_commands_and_text_help_agree(monkeypatch, role, entries, required, forbidden):
+    import re
+    from types import SimpleNamespace
+
+    from app.models import UserRole
+    from app.services.telegram_bot_handlers.help import _help_text
+
+    features = _Features(set(commands_module.FEATURE_BY_COMMAND.values()))
+    monkeypatch.setattr(commands_module, "get_feature_service", lambda: features)
+    user = SimpleNamespace(role=UserRole(role)) if role else None
+    menu = [item["command"] for item in commands_module.build_commands(entries)]
+    help_commands = re.findall(r"^/([a-z0-9_]+)", _help_text(SimpleNamespace(user=user)), re.MULTILINE)
+    assert menu == help_commands
+    assert required <= set(menu)
+    assert forbidden.isdisjoint(menu)
+    if role != "admin":
+        assert {"requests", "inbox", "configs", "settings", "unlock", "nodes", "warper", "cidr", "awg2"}.isdisjoint(menu)
 
 
 def test_sync_bot_commands_closes_read_transaction_before_network_calls(db, monkeypatch):
     from app.models import User, UserRole
 
-    db.add(
-        User(
-            username="cmd_admin",
-            password_hash="x",
-            role=UserRole.admin,
-            is_active=True,
-            telegram_id="424242",
-        )
-    )
+    for name, role, active, tid in (
+        ("cmd_admin", UserRole.admin, True, "424242"),
+        ("inactive", UserRole.admin, False, "777"),
+        ("pending", UserRole.admin, True, "888"),
+        ("group", UserRole.admin, True, "-10000000"),
+        ("subscriber", UserRole.user, True, "999"),
+    ):
+        user = User(username=name, password_hash="x", role=role, is_active=active, telegram_id=tid)
+        if name == "pending":
+            user.provision_state = "pending_deletion"
+        db.add(user)
     db.commit()
     tx_states: list[bool] = []
 
@@ -94,7 +118,8 @@ def test_nodes_and_module_commands_are_filtered_by_feature(monkeypatch):
     )
     commands = {item["command"] for item in commands_module.build_commands(i18n.BOT_COMMANDS_ADMIN)}
 
-    assert "nodes" not in commands
+    assert {"nodes", "requests", "inbox", "portal"}.isdisjoint(commands)
+    assert "admin" not in {item["command"] for item in commands_module.build_commands(i18n.BOT_COMMANDS_USER)}
     assert {"cidr", "warper", "awg2", "unlock"} <= commands
 
 
@@ -182,3 +207,54 @@ def test_role_change_resyncs_personal_commands(db, monkeypatch):
     commands_module.resync_user_chat_commands_sync(db, user)
 
     assert called == [("user", "888"), ("clear", "888")]
+
+
+def test_start_refreshes_only_active_private_chat_on_menu_change(db, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.models import User, UserRole
+    from app.services import shared_state
+    from app.services.telegram_bot_handlers import start
+
+    user = User(username="subscriber", password_hash="x", role=UserRole.user, is_active=True, telegram_id="8899")
+    db.add(user)
+    db.commit()
+    ctx = SimpleNamespace(db=db, user=user, chat_id=8899, telegram_user_id="8899", bot_token="123456:example")
+    features = _Features(set())
+    calls = []
+
+    async def record(_token, commands, *, scope):
+        assert not db.in_transaction()
+        assert scope == {"type": "chat", "chat_id": 8899}
+        calls.append({entry["command"] for entry in commands})
+        return True, ""
+
+    monkeypatch.setattr(commands_module, "get_feature_service", lambda: features)
+    monkeypatch.setattr(commands_module, "set_my_commands", record)
+    monkeypatch.setattr(start, "_show_start", AsyncMock())
+    shared_state.delete_state("tg_start_commands", "123456:8899")
+    try:
+        asyncio.run(start.handle_start(ctx))
+        assert not calls
+        asyncio.run(start.handle_start(ctx, refresh_commands=True))
+        asyncio.run(start.handle_start(ctx, refresh_commands=True))
+        assert len(calls) == 1 and "admin" not in calls[0]
+        features.enabled.add("user_messaging")
+        asyncio.run(start.handle_start(ctx, refresh_commands=True))
+        assert len(calls) == 2 and "admin" in calls[1]
+        user.role = UserRole.admin
+        db.commit()
+        ctx.chat_id = 777
+        asyncio.run(start.handle_start(ctx, refresh_commands=True))
+        assert len(calls) == 2
+        ctx.chat_id = 8899
+        asyncio.run(start.handle_start(ctx, refresh_commands=True))
+        assert len(calls) == 3 and "inbox" in calls[2]
+        user.is_active = False
+        db.commit()
+        features.enabled.clear()
+        asyncio.run(start.handle_start(ctx, refresh_commands=True))
+        assert len(calls) == 3
+    finally:
+        shared_state.delete_state("tg_start_commands", "123456:8899")

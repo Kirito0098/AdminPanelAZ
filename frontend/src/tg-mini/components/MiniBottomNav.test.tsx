@@ -33,7 +33,7 @@ function NavProbe() {
 function renderNav() {
   return render(
     <MemoryRouter initialEntries={['/clients']}>
-      <MiniBottomNav isAdmin features={{ user_messaging: true }} />
+      <MiniBottomNav isAdmin features={{ user_messaging: true, user_provisioning: true }} />
       <NavProbe />
     </MemoryRouter>,
   )
@@ -105,5 +105,6 @@ describe('MiniBottomNav counters', () => {
     await advance(120_000)
 
     expect(api.getTgMessagesUnreadTotal).not.toHaveBeenCalled()
+    expect(api.getRequestsCount).not.toHaveBeenCalled()
   })
 })

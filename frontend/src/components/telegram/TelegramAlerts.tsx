@@ -38,15 +38,15 @@ export default function TelegramAlerts({ tg }: TelegramAlertsProps) {
       )}
       {!tg.settings.bot_token_set && (
         <SettingsAlert variant="warning" title="Сначала настройте бота">
-          Укажите токен и имя бота на вкладке <strong>Бот и авторизация</strong> — без этого не заработают вход,
+          Укажите токен и имя бота на вкладке <strong>Бот и вход</strong> — без этого не заработают вход,
           приложение и команды.
         </SettingsAlert>
       )}
 
       {tg.interactiveEnabled && !tg.commandsConnected && tg.settings.bot_token_set && (
-        <SettingsAlert variant="warning" title="Команды бота не подключены">
+        <SettingsAlert variant="warning" title="Команды и связь не подключены">
           Вы включили ответы бота, но связь с панелью ещё не настроена. Нажмите «Подключить бота» на вкладке{' '}
-          <strong>Команды бота</strong> (нужен доступ к панели по HTTPS из интернета) или включите{' '}
+          <strong>Команды и связь</strong> (нужен доступ к панели по HTTPS из интернета) или включите{' '}
           <strong>Связь через узел</strong>, если панель в РФ.
         </SettingsAlert>
       )}
@@ -71,9 +71,16 @@ export default function TelegramAlerts({ tg }: TelegramAlertsProps) {
         tg.linkedAdmins.length > 0 && (
           <SettingsAlert variant="warning" title="Выбранные получатели отвязаны от Telegram">
             <div className="space-y-2">
-              <p>Ни у одного из выбранных администраторов нет привязанного Telegram — уведомлять некого. Сбросьте
-                выбор, чтобы слать всем привязанным администраторам.</p>
-              <Button type="button" variant="outline" size="sm" onClick={() => tg.selectAllNotifyRecipients()}>
+              <p>
+                Ни у одного из выбранных администраторов нет привязанного Telegram — уведомлять некого.
+                Сбросьте выбор, чтобы слать всем привязанным администраторам.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => tg.selectAllNotifyRecipients()}
+              >
                 Сбросить выбор
               </Button>
             </div>
@@ -87,7 +94,10 @@ export default function TelegramAlerts({ tg }: TelegramAlertsProps) {
         (tg.linkedAdmins.length === 0 ? (
           <SettingsAlert variant="info" title="Уведомления включены, но получателей нет">
             Ни у одного администратора не указан Telegram ID — уведомлять некого. Привяжите Telegram в{' '}
-            <Link to="/settings/users" className="font-medium text-primary underline-offset-4 hover:underline">
+            <Link
+              to="/settings/users"
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
               Настройки → Пользователи панели
             </Link>{' '}
             или отправьте боту <code>/link</code>.

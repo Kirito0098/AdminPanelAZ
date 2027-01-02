@@ -2,6 +2,8 @@
 
 > Справочник для навигации по кодовой базе. Обновлять при значительных архитектурных изменениях.
 
+**Relay:** [карта переноса, критерии приёмки и журнал проверок](RELAY_TRANSFER.md).
+
 **AdminPanel AntiZapret** — веб-панель для администрирования VPN-сервера [AntiZapret](https://github.com/GubernievS/AntiZapret-VPN): клиенты (OpenVPN / WG/AWG 1.5 / AWG 2.0), маршрутизация CIDR, мониторинг, бэкапы, Telegram-бот и Mini App.
 
 **Пользовательские инструкции** (без жаргона, для админов и клиентов VPN): [`docs/README.md`](README.md).
@@ -126,24 +128,25 @@
 
 | Маршрут | Страница | User doc |
 |---------|----------|----------|
-| `/` | `DashboardPage` | [`konfiguracii.md`](konfiguracii.md) |
-| `/users` | `UsersPage` (вкладки **Абоненты** / **Портал и коды**) | [`abonenty.md`](abonenty.md), [`podpiska.md`](podpiska.md) |
-| `/monitoring` | `MonitoringPage` (вкладки **Подключения · Службы · Трафик · Ресурсы · Журналы**; у «Ресурсов» чипы **Узел · Панель · Хост**) | [`monitoring.md`](monitoring.md), [`traffic-monitoring.md`](traffic-monitoring.md), [`logs.md`](logs.md), [`server-monitor.md`](server-monitor.md) |
-| `/routing` | `RoutingPage` | [`routing-cidr.md`](routing-cidr.md) |
+| `/` | `DashboardPage` → `ConfigCardsSection` → `bulk_config_ops` (фиксированный набор профилей, повтор с проверкой целей) | [`konfiguracii.md`](konfiguracii.md) |
+| `/users` | `UsersPage` → `AccessRequestsDialog` (очередь и история заявок, `status=history`), `BulkUsersActionDialog` → `user_delete_preview` и `block_for_transfer` (массовая передача без плана); вкладки **Абоненты** / **Портал и коды** | [`abonenty.md`](abonenty.md), [`podpiska.md`](podpiska.md) |
+| `/monitoring` | `MonitoringPage` (вкладки **Подключения · Службы · Трафик · Ресурсы · Журналы и история инцидентов**; у «Ресурсов» чипы **Узел · Панель · Хост**) | [`monitoring.md`](monitoring.md), [`traffic-monitoring.md`](traffic-monitoring.md), [`logs.md`](logs.md), [`server-monitor.md`](server-monitor.md) |
+| `/dns` | `DnsPage` → `dns_servers`, `dns_restore` (сверка подтверждённых адресов по узлу) | [DNS](antizapret-config.md#dns-серверы) |
+| `/routing` | `RoutingPage`, `SnapshotStatus`, `CidrScheduleCard`, `RouteDesk` → `cidr.route_forecast` | [`routing-cidr.md`](routing-cidr.md) |
 | `/protocols/antizapret` | `AntizapretConfigPage` | [`antizapret-config.md`](antizapret-config.md) |
-| `/protocols/openvpn` | `OpenVpnPanelPage` | [`antizapret-config.md`](antizapret-config.md#openvpn-профили-логи-и-состояние-установки) |
-| `/protocols/warper` | `WarperPage` | [`warper.md`](warper.md) |
-| `/protocols/awg2` | `Awg2Page` | [`awg2.md`](awg2.md) |
-| `/proxy` | `ProxyHubPage` | [`proxy-nodes.md`](proxy-nodes.md) |
-| `/telegram` | `TelegramPage` (вкладки **Бот и авторизация · Приложение · Команды бота · Связь через узел · Уведомления**) | [`Telegram.md`](Telegram.md) |
+| `/protocols/openvpn` | `OpenVpnPanelPage`, `OpenVpnComparisonPanel` → `openvpn_install`, `openvpn_comparison` | [`antizapret-config.md`](antizapret-config.md#openvpn-профили-логи-и-состояние-установки) |
+| `/protocols/warper` | `WarperPage`, `DoctorSection` → `warper_history` (сводки по узлам, без вывода агента) | [`warper.md`](warper.md) |
+| `/protocols/awg2` | `Awg2Page`, `Awg2InstallDialog` → `awg2` (проверка UDP на целевом узле) | [`awg2.md`](awg2.md) |
+| `/nodes?tab=proxy` (раньше `/proxy`) | `NodesPage`, `ProxyHubView`, `ProxyNodePanel` → `GET/PUT /nodes/{node_id}/proxy/status` | [`proxy-nodes.md`](proxy-nodes.md) |
+| `/telegram` | `TelegramPage`, `TelegramPreview`, `DeliveryHistory` → `telegram_preview`, `notification_delivery`, `noc_report_image` | [`Telegram.md`](Telegram.md) |
 | `/subscription` | редирект → `/users?tab=portal` при `user_provisioning`; иначе `SubscriptionPage` | [`podpiska.md`](podpiska.md) |
-| `/p/:token` | `PortalPage` (публичный портал, без входа) | [`podpiska.md`](podpiska.md#клиентский-портал) |
-| `/edit-files` | `EditFilesPage` | [`edit-files.md`](edit-files.md) |
+| `/p/:token` | `PortalPage` (публичный портал, сохраняет доступный протокол при смене профиля и узла) | [`podpiska.md`](podpiska.md#клиентский-портал) |
+| `/edit-files` | `EditFilesPage`, `TransferFilesDialog` → `edit_files_transfer` (обратное чтение при ручной передаче) | [`edit-files.md`](edit-files.md) |
 | `/traffic` | редирект → `/monitoring?tab=traffic` | [`traffic-monitoring.md`](traffic-monitoring.md) |
 | `/logs` | редирект → `/monitoring?tab=logs` | [`logs.md`](logs.md) |
 | `/server-monitor` | редирект → `/monitoring?tab=resources&scope=host` | [`server-monitor.md`](server-monitor.md) |
-| `/nodes` | `NodesPage` | [`uzly.md`](uzly.md) |
-| `/settings` | `SettingsPage` | [`nastrojki/README.md`](nastrojki/README.md) |
+| `/nodes` | `NodesPage`, `FleetHistory`, `routeReports` → `action_log.infrastructure_outcomes` | [`uzly.md`](uzly.md) |
+| `/settings` и `?scope=node` | `SettingsPage`, `SettingsDesk` | [`nastrojki/README.md`](nastrojki/README.md) |
 | `/login` | `LoginPage` | [`nastrojki/profil.md`](nastrojki/profil.md) (2FA, passkey) |
 
 ### Настройки: UI ↔ компонент ↔ user doc
@@ -151,21 +154,22 @@
 | `SettingsSection` | Компонент | User doc |
 |-------------------|-----------|----------|
 | `personal` | `PersonalTab`, `TwoFactorTab`, `PasskeysTab`, `NocScheduleCard` (admin) | [`nastrojki/profil.md`](nastrojki/profil.md), [Telegram — расписание NOC](Telegram.md#расписание-noc-сводок) |
-| `users` — «Пользователи панели» | `UsersTab` | [`nastrojki/polzovateli.md`](nastrojki/polzovateli.md) |
-| `security` | `SecurityTab`, `SecretsRotationWizard` | [`nastrojki/bezopasnost.md`](nastrojki/bezopasnost.md) |
-| `config_delivery` | `ConfigDeliveryTab` | [`nastrojki/razdacha-konfigov.md`](nastrojki/razdacha-konfigov.md) |
-| `maintenance` | `MaintenanceTab` | [`nastrojki/obsluzhivanie.md`](nastrojki/obsluzhivanie.md) |
-| `vpn_network` | `VpnNetworkTab` | [`nastrojki/set-i-publikaciya.md`](nastrojki/set-i-publikaciya.md) |
-| `backup` | `BackupTab` | [`nastrojki/rezervnye-kopii.md`](nastrojki/rezervnye-kopii.md) |
-| `monitoring` | `MonitoringTab`, `AlertRulesCard` | [`nastrojki/monitoring-i-alerty.md`](nastrojki/monitoring-i-alerty.md) |
+| `users` — «Пользователи панели» | `UsersTab`, `PanelAccountList`, `SettingsPage` (выбор передачи профилей, отслеживание очистки) | [`nastrojki/polzovateli.md`](nastrojki/polzovateli.md) |
+| `security` | `SecurityTab`, `SecretsRotationWizard`; `security.revoke_active_session` запрещает отзыв текущей сессии | [`nastrojki/bezopasnost.md`](nastrojki/bezopasnost.md) |
+| `config_delivery` · `part=apps/public/routes` | `ConfigDeliveryTab` · без `part` — приложения, из «Доступ по IP» — `part=public`, файлы активного узла — `part=routes` | [`nastrojki/razdacha-konfigov.md`](nastrojki/razdacha-konfigov.md) |
+| `maintenance` · VPN, `part=services/reboot/storage` | `MaintenanceTab`, `StorageDesk` → `server_reboot`, `admin_maintenance_operations`, `storage_metrics`, `retention_worker` | [`nastrojki/obsluzhivanie.md`](nastrojki/obsluzhivanie.md) |
+| `maintenance?part=storage` · диск, прогноз, сроки и GeoIP | `StorageDesk`, `GeoIpPanel` → `settings.py`, `retention.py`, `retention_worker.py`, `storage_metrics.py`, `geoip_updates.py` | [Хранение данных](nastrojki/obsluzhivanie.md#проверить-объём-и-очистить-старые-записи) |
+| `vpn_network` | `VpnNetworkTab`, `PublicationBanner` → `settings_vpn_network` → `publication` и отдельная служба `adminpanelaz-publication` (120 с) | [`nastrojki/set-i-publikaciya.md`](nastrojki/set-i-publikaciya.md) |
+| `backup` | `BackupTab`, `RestoreBackupDialog` → `backup_operations` (сравнение, явный выбор VPN, `detail.snapshot_id` для отката) | [`nastrojki/rezervnye-kopii.md`](nastrojki/rezervnye-kopii.md) |
+| `monitoring` | `MonitoringTab`, `AlertHub`, `AlertRulesCard` → `alert_telemetry`, `notification_policy.preview` (получатели по всем администраторам), `notification_delivery` | [`nastrojki/monitoring-i-alerty.md`](nastrojki/monitoring-i-alerty.md) |
 | `panel_notify` — «Уведомления в панели» | `BellNotifyMatrix` | [`nastrojki/monitoring-i-alerty.md`](nastrojki/monitoring-i-alerty.md) |
-| `modules` | `FeatureTogglesTab` | [`nastrojki/moduli.md`](nastrojki/moduli.md) |
-| `updates` | `UpdatesTab` | [`nastrojki/obnovleniya.md`](nastrojki/obnovleniya.md) |
-| `panel_ops` | `PanelOpsTab` | [`nastrojki/perezapusk-i-peresborka.md`](nastrojki/perezapusk-i-peresborka.md) |
-| `tests` | `RunbookTab` | [`nastrojki/diagnostika.md`](nastrojki/diagnostika.md) |
-| `support` — «Поддержка проекта» | `SupportTab` | — (только ссылки на GitHub и обратную связь) |
+| `modules` — «Функции панели» | `FeatureTogglesTab` (группы, зависимости, черновик и история вкладки), `ModuleProfiles` (сравнение сценариев и наборы в браузере), `ModuleInsights` (ресурсы, рекомендации и изменения) | [`nastrojki/moduli.md`](nastrojki/moduli.md) |
+| `updates` | `UpdatesTab` → `create_update_backup`, CLI `APAZ_PRE_UPDATE_BACKUP=1` → `BackupManager.create_backup(pinned=True)` | [`nastrojki/obnovleniya.md`](nastrojki/obnovleniya.md) |
+| `panel_ops` | `PanelOpsTab` → `system._restart_conflict` (409 при незавершённой установке) | [`nastrojki/perezapusk-i-peresborka.md`](nastrojki/perezapusk-i-peresborka.md) |
+| `tests` | `DiagnosticsTabs`, `RunbookTab`, `ServerConfigTab` → `siteDiagnosticsReport` (12 отчётов, повтор ошибок) | [`nastrojki/diagnostika.md`](nastrojki/diagnostika.md) |
+| `support` — «Поддержка проекта» | `SupportTab` | Шаблоны обращений и внешние ссылки |
 
-Разделы сгруппированы: **Личное** (`personal`), **Доступ** (`users`, `security`), **VPN** (`config_delivery`, `maintenance`), **Сервер** (`vpn_network`, `backup`, `monitoring`), **Панель** (`panel_notify`, `modules`, `updates`, `panel_ops`, `tests`, `support`); список — `components/settings/SettingsNav.tsx`. Раздела `notifications` больше нет: получатели и события Telegram — вкладка «Уведомления» на `/telegram`, матрица колокольчика — `panel_notify`; `/settings/notifications` редиректит на `/settings/panel_notify`.
+Права на разделы определяет `components/settings/SettingsNav.tsx`. В `SettingsDesk.tsx` область **Панель** объединяет аккаунты, доступ и управление, а **Узел** (`?scope=node`) — VPN, файлы и обслуживание сервера. Подразделы используют `?part=`. Хранение данных открывается в области панели по `/settings/maintenance?part=storage`. Адрес `/settings/notifications` перенаправляет на `/settings/panel_notify`. Получатели и события Telegram остаются на вкладке «Уведомления» страницы `/telegram`.
 
 ---
 
@@ -173,29 +177,30 @@
 
 | Маршрут | Страница | Feature toggle | User doc | Назначение |
 |---------|----------|----------------|----------|------------|
-| `/` | `DashboardPage` | — | [konfiguracii](konfiguracii.md) | VPN-клиенты, карточки конфигов |
-| `/users` | `UsersPage` (вкладки **Абоненты** / **Портал и коды**) | `user_provisioning`; вкладка портала — `client_portal` / `unlock_codes` | [abonenty](abonenty.md), [podpiska](podpiska.md) | Абоненты VPN, заявки, сроки, портал и unlock-коды |
-| `/messages` | `MessagesPage` | `user_messaging` | — | Чат абонент ↔ администратор |
+| `/` | `DashboardPage` | — | [konfiguracii](konfiguracii.md) | VPN-клиенты, устройство и ОС, действия, доступ, профиль и файлы |
+| `/users` | `UsersPage` → `AccessRequestsDialog` (очередь и история заявок, `status=history`), панель (вкладки **Абоненты** / **Портал и коды**) | `user_provisioning`; вкладка портала — `client_portal` / `unlock_codes` | [abonenty](abonenty.md), [podpiska](podpiska.md) | Абоненты VPN, заявки, сроки, портал и unlock-коды |
+| `/messages` | `MessagesPage`, `ChatThread` → `message_attachments.send_reply`, `message_send_receipts` | `user_messaging` | [Обращения](abonenty.md#ответы-цитаты-и-вложения) | Статусы, заметки, цитаты, вложения и повтор с `Idempotency-Key` |
 | `/monitoring` | `MonitoringPage` (вкладки; `?tab=connections\|services\|traffic\|resources\|logs`, ресурсы — `?scope=node\|panel\|host`, журналы — `?log=…`) | `anyOf(logs_dashboard, traffic_sync, server_monitor, action_logs)` | [monitoring](monitoring.md), [traffic-monitoring](traffic-monitoring.md), [logs](logs.md), [server-monitor](server-monitor.md) | Подключения, службы, трафик, ресурсы, журналы |
 | `/traffic` | редирект → `/monitoring?tab=traffic` (query переносится) | — | [traffic-monitoring](traffic-monitoring.md) | Старый URL |
 | `/logs` | редирект → `/monitoring?tab=logs` (`?tab=` → `?log=`) | — | [logs](logs.md) | Старый URL |
 | `/server-monitor` | редирект → `/monitoring?tab=resources&scope=host` | — | [server-monitor](server-monitor.md) | Старый URL |
-| `/routing` | `RoutingPage` | `routing` | [routing-cidr](routing-cidr.md) | CIDR-провайдеры, pipeline |
+| `/routing` | `RoutingPage` | `routing` | [routing-cidr](routing-cidr.md) | CIDR-провайдеры, конвейер и снимки GitHub |
 | `/protocols/antizapret` | `AntizapretConfigPage` (`AntizapretConfigTab`: секция «Адреса подключения» / список remote OpenVPN) | `antizapret_config` | [antizapret-config](antizapret-config.md) | Конфиг AntiZapret (admin); multi-remote OpenVPN per-node |
-| `/protocols/openvpn` | `OpenVpnPanelPage` (`OpenVpnPanelTab`) | `openvpn` | [antizapret-config](antizapret-config.md#openvpn-профили-логи-и-состояние-установки) | OpenVPN-панель: адреса, multihome, DNS, тюнинг (бывшая вкладка `/antizapret?tab=openvpn-panel`) |
-| `/proxy` | `ProxyHubPage` (`ProxyHubView`: прокси-узлы + `RemoteHostsCard` + ссылки) | `proxy_nodes` | [proxy-nodes](proxy-nodes.md) | Сводка прокси (admin); DESTINATION / remote / NOC links |
-| `/protocols/warper` | `WarperPage` | `warper` | [warper](warper.md) | AZ-WARP / Cloudflare WARP |
-| `/protocols/awg2` | `Awg2Page` | `awg2` | [awg2](awg2.md) | AZ-AWG2: health, клиенты, обфускация, мониторинг `amneziawg2` |
+| `/protocols/openvpn` | `OpenVpnPanelPage` (`OpenVpnPanelTab`) | `openvpn` | [antizapret-config](antizapret-config.md#openvpn-профили-логи-и-состояние-установки) | OpenVPN-панель: адреса, multihome, тюнинг (бывшая вкладка `/antizapret?tab=openvpn-panel`) |
+| `/dns` | `DnsPage` | `openvpn` | [DNS](antizapret-config.md#dns-серверы) | Наборы резолверов и ответы AAAA для выбранного узла |
+| `/nodes?tab=proxy` | `ProxyHubView` | `proxy_nodes` | [proxy-nodes](proxy-nodes.md) | Назначение прокси и адреса профилей. Переход с `/proxy` сохраняет параметры. |
+| `/protocols/warper` | `WarperPage` | `warper` | [warper](warper.md) | AZ-WARP / Cloudflare WARP, дополнительные выходы (ExitsTab, ExitRules, warper_exits.py), транспорт DNS (DnsTransport), сбой warper-resolve (service_failure.py) |
+| `/protocols/awg2` | `Awg2Page` | `awg2` | [awg2](awg2.md) | AZ-AWG2: health, клиенты, обфускация, мониторинг `amneziawg2`, сбой awg-expire (service_failure.py) |
 | `/antizapret`, `/warper`, `/awg2` | редиректы → `/protocols/*` (у `/antizapret` `?tab=openvpn-panel` → `/protocols/openvpn`) | — | — | Старые URL |
-| `/telegram` | `TelegramPage` (вкладки **Бот и авторизация · Приложение · Команды бота · Связь через узел · Уведомления**) | `telegram` | [Telegram](Telegram.md) | Настройки бота, Mini App и Telegram-уведомлений |
+| `/telegram` | `TelegramPage` (вкладки **Бот и вход · Mini App · Команды и связь · Уведомления**) | `telegram` | [Telegram](Telegram.md) | Настройки бота, Mini App, диагностика и журнал доставки (`TelegramPreview`, `telegram_preview.py`) |
 | `/subscription` | `SubscriptionPage` либо редирект → `/users?tab=portal` при `user_provisioning` | `client_portal` / `unlock_codes` | [podpiska](podpiska.md) | Клиентский портал, портал пользователей, unlock-ключи (admin) |
 | `/p/:token` | `PortalPage` | — (API проверяет `client_portal`) | [podpiska](podpiska.md) | Публичный портал `c_…` / `u_…` на хосте портала |
 | `/edit-files` | `EditFilesPage` | `edit_files` | [edit-files](edit-files.md) | Редактор файлов AntiZapret |
-| `/nodes` | `NodesPage` | — (admin); UI прокси при `proxy_nodes` | [proxy-nodes](proxy-nodes.md), [uzly](uzly.md), [proxy-agent](proxy-agent.md) | VPN-узлы, sync groups (HA); при toggle — прокси-узлы (`node_kind=proxy`) |
-| `/settings` | `SettingsPage` | — | [nastrojki](nastrojki/README.md) | Пользователи панели, бэкапы, безопасность… |
+| `/nodes` | `NodesPage` | `nodes` или `proxy_nodes` | [Инфраструктура](uzly.md) | VPN, прокси, мастер HA, проверка маршрутов, история и настройки. Только для администратора. |
+| `/settings` и `?scope=node` | `SettingsPage`, `SettingsDesk` | — | [nastrojki](nastrojki/README.md) | Пользователи панели, бэкапы, безопасность… |
 | `/login` | `LoginPage` | — | [profil](nastrojki/profil.md) | JWT + 2FA + passkey |
 
-**Ключевые контексты:** `AuthContext`, `NodeContext` (активный узел), `FeatureModulesContext`, `ThemeContext`.
+**Ключевые контексты:** `AuthContext`, `NodeContext` (узел этой вкладки и основной узел для пользователей), `FeatureModulesContext`, `ThemeContext`.
 
 **Навигация:** модель меню — `frontend/src/components/nav/sidebarNav.ts` (pinned-пункты, группы, футер, фильтрация по роли и feature-флагам), аккордеон группы — `components/nav/SidebarNavGroup.tsx`, вёрстка и бейджи — `components/Layout.tsx`. Вкладки страниц живут в URL через `hooks/usePageTab.ts` (Наблюдение, Абоненты, Telegram, карточка абонента, Routing, AWG2 — `?tab=`, у вложенных — `?scope=` / `?log=`); настройки адресуются путём `/settings/<section>`.
 
@@ -243,6 +248,7 @@
 ## Сервисный слой (где искать логику)
 
 ### VPN и узлы
+- `expected_node.py` — узел запроса: `X-Work-Node-Id` (свой узел администратора панели, 409 `work_node_unavailable`) и `X-Expected-Node-Id` (остальные, 409 `active_node_changed`)
 - `node_manager.py` — активный узел, CRUD узлов; activate / `get_active_node` только `node_kind=vpn`
 - `node_adapter.py`: абстракция **LocalAdapter** / **RemoteAdapter** (HTTP к VPN node agent :9100); потоковое чтение ответов с лимитами (JSON 16 МБ, monitoring overview 8 МБ, бинарные/архивы 256 МБ)
 - `proxy_node_adapter.py` — HTTP к **proxy_agent** `:9101` (health, `/proxy/status`, `/proxy/destination`, `/proxy/mappings`)
@@ -259,7 +265,7 @@
 - `profile_files.py` — конфиги
 
 ### Мониторинг и трафик
-- `monitoring_overview.py`, `ip_geo.py`, `geoip_local.py` — NOC-сводка, GeoIP ([`GeoIP.md`](GeoIP.md))
+- `monitoring_overview.py`, `ip_geo.py`, `geoip_local.py`, `geoip_updates.py`, `GeoIpPanel.tsx` — NOC-сводка, обновление локальных баз GeoIP по расписанию ([`GeoIP.md`](GeoIP.md))
 - `noc_schedule.py`, `noc_report.py`, `noc_report_scheduler.py` — персональное расписание и доставка NOC-сводок в Telegram
 - `admin_panel_notifications.py`, `admin_notify.py`, `admin_notify_settings_text.py`, `notify_backends.py`, `notify_time.py` — колокольчик панели (лента, состояние и SSE-снимок), доставка уведомлений администраторам в Telegram, тексты изменений настроек, часовые пояса получателей
 - `traffic/` — collector, sessions, chart, worker, `rollup.py` (свёртка поминутных сэмплов старше `TRAFFIC_SAMPLE_RAW_DAYS` (7) в 15-минутные; вызывается из `retention_worker`)
@@ -277,7 +283,7 @@
 - `services/node_sync/drift_notify.py` — переходы HA-дрейфа: уведомление о расхождении и приостановке авто-лечения, парное уведомление о восстановлении, состояние хранится в `AppSetting`
 
 ### Telegram
-- `telegram_bot.py` + `telegram_bot_handlers/` — команды бота
+- `telegram_bot.py` + `telegram_bot_handlers/` — команды бота, меню гостя (`guest.py`), абонента (`subscriber.py`) и администратора (`operator_menu.py`), подтверждение чеков (`access_requests.py`), очереди заявок и обращений. Права кнопок задаёт `menu_matrix.py`, карточки формирует `telegram_widgets/hub.py`.
 - `telegram_webhook.py`, `telegram_config_send.py`
 - `telegram_widgets/` — интерактивные карточки: `common.py` (`push_state`/`apply_state` — единая правка chatData и caption, `last_state` пишется только после успеха, удаление строки при постоянной ошибке Telegram; `edit_widget_data` возвращает `WidgetEditResult` с признаком `permanent`), `hub.py`, `access_request.py`, `portal.py`
 - `tg_mini/` (router package) — API для Mini App
@@ -368,7 +374,10 @@
 ## Telegram Mini App
 
 - Сборка: `vite build --mode tg-mini` → `backend/app/static/tg_mini/`
-- Роуты (`frontend/src/tg-mini/App.tsx`): Configs (`/configs`), Messages (`/messages`), AccessRequests (`/requests`), Clients (`/clients`), UnlockCodes (`/unlock-codes`), Settings (`/settings`); AdminConfigs подгружается лениво для админа
+- В `frontend/src/tg-mini/App.tsx` маршрут `/` открывает Overview для администратора и «Мой VPN» для абонента. До привязки Telegram доступен GuestEntry с переходами в бот.
+- Администратор использует `/configs`, `/clients`, `/requests`, `/more` и `/unlock-codes`. Сводку `GET /overview` формирует `backend/app/services/tg_mini_overview.py`. У абонента список устройств открывается по `/devices`.
+- Общие маршруты — `/settings` и `/messages`. В чате история загружается по `before_id`, идентификаторы видимых сообщений передаются в `/messages/{user_id}/read` и `/me/messages/read`.
+- Оформление Relay задают `frontend/src/styles/relay-theme.css` и `frontend/src/tg-mini/styles/`. Навигацию по ролям формируют `MiniShell` и `MiniBottomNav`.
 - Auth: `TgAuthContext` + initData Telegram
 - API: `frontend/src/tg-mini/api.ts` → `/api/tg-mini/...` и допущенные панельные маршруты (`/api/me/plan-configs`, `/api/configs/...` и др.)
 

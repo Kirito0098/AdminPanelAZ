@@ -4,6 +4,7 @@ const HA_GROUP_SCOPE_PREFIXES = [
   '/monitoring',
   '/traffic',
   '/routing',
+  '/dns',
   '/antizapret',
   '/protocols',
   '/proxy',

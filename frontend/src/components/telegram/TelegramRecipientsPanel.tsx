@@ -1,8 +1,7 @@
-import { Archive, Bell, Info, Users } from 'lucide-react'
+import { Archive, Bell } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import SettingsAlert from '@/components/settings/SettingsAlert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -57,7 +56,6 @@ export default function TelegramRecipientsPanel({
     onChatIdsChange(next)
   }
 
-  const selectAllNotify = () => onRecipientsAllChange(true)
   const selectAllBackup = () =>
     onChatIdsChange([...new Set([...admins.map((admin) => admin.telegram_id!), ...manualChatIds])])
   const clearNotify = () => {
@@ -97,7 +95,7 @@ export default function TelegramRecipientsPanel({
   const manualChatIdsBlock = (
     <div className="space-y-2 rounded-lg border border-dashed bg-background/40 p-3">
       <Label htmlFor="manual-chat-ids" className="text-xs font-medium">
-        Группа или канал для бэкапов <span className="font-normal text-muted-foreground">(необязательно)</span>
+        Группа или канал для архивов <span className="font-normal text-muted-foreground">(необязательно)</span>
       </Label>
       <Input
         id="manual-chat-ids"
@@ -113,8 +111,7 @@ export default function TelegramRecipientsPanel({
         className="h-9 w-full font-mono text-sm"
       />
       <p className="text-xs text-muted-foreground">
-        Chat ID через запятую — применится после ухода из поля или Enter. Если архивы нужны в общий чат, а не в
-        личку администратора.
+        Укажите Chat ID через запятую. Оставьте поле пустым, если архивы нужны только в личных сообщениях.
       </p>
     </div>
   )
@@ -122,10 +119,6 @@ export default function TelegramRecipientsPanel({
   if (admins.length === 0) {
     return (
       <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
-        <div className="flex items-center gap-2">
-          <Users size={16} className="text-muted-foreground" />
-          <p className="text-sm font-semibold">Получатели</p>
-        </div>
         {linkedUsersError ? (
           <SettingsAlert variant="danger" title="Не удалось загрузить администраторов">
             <div className="space-y-2">
@@ -155,7 +148,6 @@ export default function TelegramRecipientsPanel({
   const notifyCount = notifyRecipientIds.filter((id) => linkedAdminIds.has(id)).length
   const staleNotifyCount = notifyRecipientIds.length - notifyCount
   const backupAdminCount = adminChatIds.length
-  const backupTotalCount = chatIds.length
 
   return (
     <div className="space-y-4 rounded-lg border bg-muted/20 p-4">
@@ -171,50 +163,21 @@ export default function TelegramRecipientsPanel({
           </div>
         </SettingsAlert>
       )}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <Users size={16} className="text-muted-foreground" />
-            <p className="text-sm font-semibold">Получатели</p>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Отметьте, кто получает алерты и архивы бэкапов. Можно выбрать нескольких.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {notifyCount > 0 && (
-            <Badge variant="outline" className="gap-1">
-              <Bell size={12} />
-              {notifyCount}
-            </Badge>
-          )}
-          {backupTotalCount > 0 && (
-            <Badge variant="outline" className="gap-1">
-              <Archive size={12} />
-              {backupTotalCount}
-            </Badge>
-          )}
-        </div>
-      </div>
-
       <label htmlFor="notify-all-admins" className="flex cursor-pointer items-center gap-2 text-sm">
         <Checkbox
           id="notify-all-admins"
           checked={recipientsAll}
           onCheckedChange={(value) => onRecipientsAllChange(value === true)}
         />
-        <span>Всем привязанным администраторам</span>
+        <span>Уведомления всем привязанным администраторам</span>
       </label>
 
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" size="sm" onClick={selectAllNotify}>
-          Всем — уведомления
-        </Button>
         <Button type="button" variant="outline" size="sm" onClick={selectAllBackup}>
-          Все — бэкапы
+          Архивы всем
         </Button>
         <Button type="button" variant="ghost" size="sm" onClick={syncBackupFromNotify}>
-          Бэкапы как уведомления
+          Архивы тем же получателям
         </Button>
         {(notifyRecipientIds.length > 0 || backupAdminCount > 0) && (
           <Button
@@ -246,7 +209,7 @@ export default function TelegramRecipientsPanel({
         </SettingsAlert>
       )}
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className="nt-accounts">
         {admins.map((admin) => {
           const notifyChecked = recipientsAll || notifyRecipientIds.includes(admin.id)
           const backupChecked = chatIds.includes(admin.telegram_id!)
@@ -268,7 +231,7 @@ export default function TelegramRecipientsPanel({
                   className={cn(
                     'flex w-full cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors sm:min-w-[7.5rem] sm:flex-1',
                     notifyChecked
-                      ? 'border-sky-500/40 bg-sky-500/10 text-foreground'
+                      ? 'border-primary/40 bg-primary/10 text-foreground'
                       : 'border-transparent bg-muted/40 text-muted-foreground hover:bg-muted/60',
                   )}
                 >
@@ -298,7 +261,7 @@ export default function TelegramRecipientsPanel({
                     className="h-3.5 w-3.5 rounded-[3px]"
                   />
                   <Archive size={13} className="shrink-0" />
-                  <span>Бэкапы</span>
+                  <span>Архивы</span>
                 </label>
               </div>
             </div>
@@ -308,13 +271,7 @@ export default function TelegramRecipientsPanel({
 
       {manualChatIdsBlock}
 
-      {notifyCount === 0 && recipientsAll && (
-        <p className="flex items-start gap-1.5 rounded-md bg-sky-500/10 px-2.5 py-2 text-xs text-muted-foreground">
-          <Info size={14} className="mt-0.5 shrink-0" />
-          Получатели не выбраны — уведомления уходят всем привязанным администраторам (сейчас {admins.length}).
-          Отметьте конкретных, чтобы ограничить рассылку.
-        </p>
-      )}
+
     </div>
   )
 }

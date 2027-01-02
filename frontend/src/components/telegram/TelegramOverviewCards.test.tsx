@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import TelegramOverviewCards from './TelegramOverviewCards'
@@ -48,10 +48,7 @@ describe('TelegramOverviewCards: готовность Mini App и режим б�
   it('не показывает «Готово» для Mini App без настроенного бота', () => {
     renderCards(cardsStub({ miniAppReady: false }))
 
-    expect(screen.getByText('Приложение')).toBeTruthy()
-    expect(screen.getByText('Не готово')).toBeTruthy()
-    expect(screen.getByText('Сначала настройте бота')).toBeTruthy()
-    expect(screen.queryByText('Готово')).toBeNull()
+    expect(document.querySelector('[data-section="miniapp"] b')?.getAttribute('data-ready')).toBe('false')
   })
 
   it('при «Без входа через Telegram» карточка бота завершена и объясняет режим', () => {
@@ -68,8 +65,6 @@ describe('TelegramOverviewCards: готовность Mini App и режим б�
       }),
     )
 
-    expect(screen.getByText('Готов')).toBeTruthy()
-    expect(screen.queryByText('Почти готов')).toBeNull()
-    expect(screen.getByText(/@testbot · Вход через Telegram выключен/)).toBeTruthy()
+    expect(document.querySelector('[data-section="bot"] b')?.getAttribute('data-ready')).toBe('true')
   })
 })

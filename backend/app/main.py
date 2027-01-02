@@ -25,7 +25,7 @@ from app.middleware.http_security import (
     is_scanner_probe_path,
 )
 from app.middleware.active_session import ActiveSessionMiddleware
-from app.services.expected_node import EXPECTED_NODE_HEADER, ExpectedNodeMiddleware
+from app.services.expected_node import EXPECTED_NODE_HEADER, WORK_NODE_HEADER, ExpectedNodeMiddleware
 from app.services.security_bootstrap import (
     restrict_backup_dir_permissions,
     restrict_sensitive_file_permissions,
@@ -430,6 +430,9 @@ async def lifespan(_: FastAPI):
     background_tasks = start_leader_workers(
         leader_lock, start=_start_workers, on_startup=run_leader_startup_actions
     )
+    from app.services.publication_watchdog import panel_started
+
+    panel_started()
     yield
     await stop_leader_workers(leader_lock, background_tasks, db_path=db_path)
     configure_background_gate(None)
@@ -458,6 +461,7 @@ app.add_middleware(
         "X-Captcha-Id",
         "X-Web-Session-Id",
         EXPECTED_NODE_HEADER,
+        WORK_NODE_HEADER,
         "Accept",
     ],
     expose_headers=["Content-Disposition"],

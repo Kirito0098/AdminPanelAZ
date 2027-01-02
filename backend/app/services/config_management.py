@@ -101,6 +101,12 @@ def update_managed_config(
         cert_renew_warning = revoke_superseded_client_certs(adapter, client_name)
 
     metadata_changed = False
+    if "device" in payload.model_fields_set:
+        config.device = payload.device or None
+        metadata_changed = True
+    if "os" in payload.model_fields_set:
+        config.os = payload.os or None
+        metadata_changed = True
     if payload.description is not None:
         config.description = payload.description
         metadata_changed = True

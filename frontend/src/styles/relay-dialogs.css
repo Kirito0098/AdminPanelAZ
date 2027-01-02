@@ -1,0 +1,93 @@
+body[data-clients], .rx-confirm, .rx-key, [data-relay-toast]{
+ --rx-edge:hsl(var(--foreground)/.11);--rx-dim:hsl(var(--muted-foreground));
+ --rx-surface:hsl(var(--card));--rx-hover:hsl(var(--foreground)/.055);
+ --rx-accent:hsl(var(--primary));--rx-tint:hsl(var(--primary)/.10);
+ --rx-shadow:0 12px 45px #0004,0 2px 6px #0002;
+}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt){
+ display:flex;flex-direction:column;gap:20px;max-width:458px;width:calc(100vw - 24px);
+ max-height:92dvh;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+ padding:23px;background:var(--rx-surface);border:1px solid var(--rx-edge);border-radius:19px;
+ font-variant-numeric:tabular-nums;box-shadow:0 24px 96px #0008;
+}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt)>*{flex:none;min-width:0}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt)>div:first-child{text-align:left;gap:6px}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt) h2{display:flex;align-items:center;gap:12px;padding-right:30px;font-size:19px;font-weight:610;line-height:1.26;letter-spacing:-.03em;overflow-wrap:anywhere}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt) h2 svg{
+ width:40px;height:40px;flex:none;padding:9px;color:var(--rx-accent);background:var(--rx-tint);
+ border:1px solid hsl(var(--primary)/.2);border-radius:12px;stroke-width:1.8
+}
+.rx-confirm[data-danger=true] h2 svg{color:#ed7977;background:#ef686815;border-color:#ef686832}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt)>div:first-child>p{font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt)>button.absolute{width:36px;height:36px;border-radius:50%;right:14px;top:18px;background:var(--rx-hover)}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt) :is(input:not([type=checkbox]),select,button[role=combobox],button[aria-haspopup=dialog]){
+ min-width:0;min-height:44px;border-radius:10px;border:1px solid var(--rx-edge);background:hsl(var(--background)/.8);font-size:14px;box-shadow:none
+}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt) :is(input,select):focus-visible{outline:2px solid hsl(var(--primary)/.68);outline-offset:1px}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt) label{font-size:13px;line-height:1.35}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt) .flex-col-reverse{
+ display:flex;flex-flow:row wrap-reverse;justify-content:flex-end;align-items:center;gap:9px;border-top:1px solid var(--rx-edge);margin-top:20px;padding-top:16px
+}
+:is(.rx-confirm,.rx-key,[data-clients] .relay-prompt) .flex-col-reverse>button{
+ margin:0;border-radius:10px;min-height:42px;height:auto;white-space:normal;padding:10px 16px;gap:7px;line-height:1.35
+}
+.rx-confirm[data-danger=true] button[type=submit]{background:#ce4547;color:white}
+.rx-confirm[data-danger=true] button[type=submit]:hover{background:#b9383c}
+[data-relay-toast]{background:var(--rx-surface);border:1px solid var(--rx-edge);border-radius:15px;box-shadow:var(--rx-shadow);padding:16px;align-items:center}
+[data-relay-toast]>p{font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+[data-relay-toast]>svg{width:24px;height:24px;margin:0}
+@media(max-width:640px){
+ :is(.rx-confirm,.rx-key,[data-clients] .relay-prompt){padding:17px;gap:16px}
+ :is(.rx-confirm,.rx-key,[data-clients] .relay-prompt) h2{font-size:17px;padding-right:40px}
+ :is(.rx-confirm,.rx-key,[data-clients] .relay-prompt)>button.absolute{top:10px;right:8px;width:44px;height:44px}
+ :is(.rx-confirm,.rx-key,[data-clients] .relay-prompt) .flex-col-reverse>button{min-height:44px;flex:auto;padding-inline:12px;white-space:normal;height:auto}
+}
+
+/* Ключ доступен и без посещения страницы клиентов. Кнопки вне прокрутки полей. */
+.rx-key[role=dialog]{max-width:570px}
+.rx-key[role=dialog]>form{display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
+.rx-key .rx-key-body{min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:4px;margin:-4px;scroll-padding:4px}
+.rx-key form>.flex-col-reverse{flex:none}
+@media(max-height:420px){
+ .rx-key[role=dialog]>form{flex:none}
+ .rx-key .rx-key-body{overflow:visible}
+}
+.rx-key .grid:has(#unlock-grant-days){grid-template-columns:1fr}
+.rx-key .grid>button{border-radius:10px;min-height:42px}
+.rx-key .rx-key-body>div:has(>div>div>p.font-mono){background:var(--rx-tint);border-color:hsl(var(--primary)/.24)}
+.rx-key p.font-mono{color:var(--rx-accent);letter-spacing:.04em}
+.rx-key .grid-cols-2>button{padding-inline:6px;white-space:normal;font-size:13px}
+.rx-key .rx-picker>summary{cursor:pointer;font-size:13px;color:var(--rx-accent);padding:7px 0}
+.rx-key .rx-picker>input{margin:4px 0 8px}
+.rx-key .rx-picker li button{min-height:42px}
+.rx-key .rx-picker li button>span:last-child{max-width:60%}
+.rx-key .rx-picker li button:focus-visible{outline:2px solid var(--rx-accent);outline-offset:-2px}
+.rx-key .rx-picker[open] summary{margin-bottom:4px}
+.rx-days{display:flex;gap:6px;flex-wrap:wrap}
+.rx-days button{flex:1;min-width:44px;border-radius:8px;font-size:12px;min-height:32px;font-weight:500;line-height:1.2;background:var(--rx-hover);color:var(--rx-dim);padding:4px}
+.rx-days button:is(:hover,[aria-pressed=true]){color:var(--rx-accent);background:var(--rx-tint);box-shadow:inset 0 0 0 1px hsl(var(--primary)/.27)}
+@media(max-width:640px){.rx-days button{min-height:39px}}
+@media(max-width:360px){
+ .rx-key .grid-cols-2>button{font-size:12px;padding-inline:3px}
+ .rx-key .rx-key-body>div:has(p.font-mono)>div:first-child{flex-direction:column;align-items:stretch}
+}
+@media(prefers-reduced-motion:no-preference){
+ .rx-days button{transition:background .16s,color .16s,scale .16s}
+ .rx-days button:active{scale:.97}
+}
+@media(prefers-reduced-motion:reduce){.rx-key{animation:none!important;transition:none!important}}
+
+.relay-app-dialog[role=dialog]{background:hsl(var(--card));border-radius:18px;overflow-wrap:anywhere;overscroll-behavior:contain}
+.relay-app-dialog>div:first-child{padding:20px 56px 16px 21px;text-align:left}
+.relay-app-dialog>div:first-child h2{font-size:19px;line-height:1.28;letter-spacing:-.025em}
+.relay-app-dialog>div:first-child h2 svg{color:hsl(var(--primary));flex-shrink:0}
+.relay-app-dialog>div:first-child p{font-size:13px;line-height:1.5}
+.relay-app-dialog>button.absolute{border-radius:50%;right:12px;top:13px;background:hsl(var(--foreground)/.05)}
+.relay-app-dialog>div:nth-child(2){scrollbar-width:thin;overscroll-behavior:contain}
+@media(max-width:600px){
+ .relay-app-dialog[data-size]{width:calc(100vw - 24px)}
+ .relay-app-dialog>div:nth-child(2){padding:14px}
+ .relay-app-dialog>div:first-child{padding:18px 58px 15px 14px}
+ .relay-app-dialog>div:last-of-type.flex-col-reverse{flex-flow:row wrap-reverse;padding:12px;gap:8px}
+ .relay-app-dialog>div:last-of-type.flex-col-reverse>button{flex:auto;min-height:44px;margin:0;height:auto;white-space:normal}
+}

@@ -8,7 +8,7 @@ const auth = vi.hoisted(() => ({ role: 'user' }))
 
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, role: auth.role } }) }))
 vi.mock('@/components/telegram/useTelegramSettings', () => ({
-  useTelegramSettings: () => ({ loading: false }),
+  useTelegramSettings: () => ({ loading: false, dirty: {}, revision: 0 }),
 }))
 vi.mock('@/components/telegram/TelegramHero', () => ({ default: () => <div>telegram-hero</div> }))
 vi.mock('@/components/telegram/TelegramDisableSection', () => ({ default: () => null }))
@@ -16,15 +16,6 @@ vi.mock('@/components/telegram/TelegramOverviewCards', () => ({ default: () => n
 vi.mock('@/components/telegram/TelegramAlerts', () => ({ default: () => null }))
 vi.mock('@/components/telegram/TelegramSettingsPanel', () => ({
   default: () => <div>telegram-settings</div>,
-}))
-vi.mock('@/components/telegram/telegramLabels', () => ({
-  TELEGRAM_TAB_META: {
-    bot: { label: 'Бот', shortLabel: 'Бот', description: '' },
-    miniapp: { label: 'Mini App', shortLabel: 'Mini', description: '' },
-    interactive: { label: 'Интерактив', shortLabel: 'И', description: '' },
-    relay: { label: 'Ретранслятор', shortLabel: 'Р', description: '' },
-    notify: { label: 'Уведомления', shortLabel: 'У', description: '' },
-  },
 }))
 
 vi.stubGlobal(

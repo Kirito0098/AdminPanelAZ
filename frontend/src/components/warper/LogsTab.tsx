@@ -1,3 +1,4 @@
+import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { useCallback, useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { getWarperLogs } from '@/api/client'
@@ -24,6 +25,8 @@ export default function LogsTab({ health }: LogsTabProps) {
   const [loading, setLoading] = useState(false)
   const requests = useLatestRequest(activeNode?.id ?? null)
 
+  const [auto, enable] = useState(false)
+  const [last, stamp] = useState('')
   const load = useCallback(async () => {
     if (!health?.installed) {
       requests.begin()
@@ -34,8 +37,13 @@ export default function LogsTab({ health }: LogsTabProps) {
     const count = Math.min(2000, Math.max(1, Number(lineCount) || 200))
     setLoading(true)
     await runLatest(requests, () => getWarperLogs(count), {
-      apply: (response) => setLines(response.lines ?? []),
+      apply: (response) => {
+        setLines(response.lines ?? [])
+        stamp(new Date().toLocaleTimeString('ru-RU'))
+      },
       fail: (err) => {
+        enable(false)
+        stamp('')
         notifyError(err instanceof Error ? err.message : 'Не удалось загрузить логи')
         setLines([])
       },
@@ -47,6 +55,7 @@ export default function LogsTab({ health }: LogsTabProps) {
     void load()
   }, [load, activeNode?.id])
 
+  useIntervalWhenVisible(load, 5000, { enabled: auto && !!health?.installed && !loading, onBecomeVisible: load })
   const filtered = filter.trim()
     ? lines.filter((line) => line.toLowerCase().includes(filter.trim().toLowerCase()))
     : lines
@@ -92,7 +101,13 @@ export default function LogsTab({ health }: LogsTabProps) {
         </Button>
       </div>
 
-      {loading ? (
+      <div className="wp-live">
+        <label>
+          <input type="checkbox" checked={auto} onChange={(e) => enable(e.target.checked)} /> Обновлять каждые 5 с
+        </label>
+        <span>{last && 'Обновлено в ' + last}</span>
+      </div>
+      {loading && !lines.length ? (
         <div className="flex justify-center py-6">
           <Spinner />
         </div>

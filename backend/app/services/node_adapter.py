@@ -31,6 +31,7 @@ from app.services.node_mtls_certs import MtlsProvisionBundle
 from app.services.antizapret import (
     AntiZapretService,
     apply_agent_timeout_seconds,
+    checked_client_list,
     client_subnets_agent_timeout_seconds,
     dns_servers_agent_timeout_seconds,
     openvpn_conf_patch_agent_timeout_seconds,
@@ -521,7 +522,10 @@ class NodeAdapter(ABC):
         """Выбор DNS-резолверов: есть только у VPN-узлов (LocalAdapter / RemoteAdapter)."""
         raise NotImplementedError("выбор DNS-серверов доступен только на VPN-узле")
 
-    def apply_dns_servers(self, *, antizapret: int, vpn: int) -> dict[str, Any]:
+    def apply_dns_servers(
+        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None,
+        expected_revision: str | None = None,
+    ) -> dict[str, Any]:
         raise NotImplementedError("выбор DNS-серверов доступен только на VPN-узле")
 
     def apply_client_subnets(
@@ -529,6 +533,9 @@ class NodeAdapter(ABC):
     ) -> dict[str, Any]:
         """Подсети клиентов в kresd.conf, fake-IP в proxy.py и services.env AZ-AWG2."""
         raise NotImplementedError("подсети клиентов доступны только на VPN-узле")
+
+    def get_antizapret_update_status(self) -> dict[str, Any]:
+        raise NotImplementedError("Обновление списков доступно только на VPN-узле")
 
     def get_openvpn_tuning(self) -> dict[str, Any]:
         """Состояние server conf OpenVPN: дубликаты, логи, MTU, DCO, патч."""
@@ -673,6 +680,9 @@ class NodeAdapter(ABC):
     def get_openvpn_multihome_status(self) -> dict: ...
 
     @abstractmethod
+    def warper_exits_action(self, action: str, payload: dict) -> dict: ...
+
+    @abstractmethod
     def get_warper_health(self) -> dict: ...
 
     @abstractmethod
@@ -728,6 +738,8 @@ class NodeAdapter(ABC):
         preset: str | None = None,
         template: str | None = None,
         mtu: int | None = None,
+        az_port: int | None = None,
+        vpn_port: int | None = None,
     ): ...
 
     @abstractmethod
@@ -1121,9 +1133,13 @@ class LocalNodeAdapter(NodeAdapter):
         preset: str | None = None,
         template: str | None = None,
         mtu: int | None = None,
+        az_port: int | None = None,
+        vpn_port: int | None = None,
     ):
         return self._awg2.iter_install_stream_events(
             mode,
+            az_port=az_port,
+            vpn_port=vpn_port,
             preset=preset,
             template=template,
             mtu=mtu,
@@ -1165,8 +1181,13 @@ class LocalNodeAdapter(NodeAdapter):
     def get_dns_servers(self) -> dict[str, Any]:
         return self._service.get_dns_servers()
 
-    def apply_dns_servers(self, *, antizapret: int, vpn: int) -> dict[str, Any]:
-        return self._service.apply_dns_servers(antizapret=antizapret, vpn=vpn)
+    def apply_dns_servers(
+        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None,
+        expected_revision: str | None = None,
+    ) -> dict[str, Any]:
+        return self._service.apply_dns_servers(
+            antizapret=antizapret, vpn=vpn, custom=custom, expected_revision=expected_revision
+        )
 
     def apply_client_subnets(
         self, *, alternative_client_ip: bool, alternative_fake_ip: bool
@@ -1175,6 +1196,11 @@ class LocalNodeAdapter(NodeAdapter):
             alternative_client_ip=alternative_client_ip,
             alternative_fake_ip=alternative_fake_ip,
         )
+
+    def get_antizapret_update_status(self) -> dict[str, Any]:
+        from app.services.antizapret_updates import timer_status
+
+        return timer_status()
 
     def get_openvpn_tuning(self) -> dict[str, Any]:
         return self._service.get_openvpn_tuning()
@@ -1371,6 +1397,9 @@ class LocalNodeAdapter(NodeAdapter):
 
     def get_openvpn_multihome_status(self) -> dict:
         return self._service.get_openvpn_multihome_status()
+
+    def warper_exits_action(self, action: str, payload: dict) -> dict:
+        return self._warper.exits_action(action, payload)
 
     def get_warper_health(self) -> dict:
         return self._warper.get_health()
@@ -1591,8 +1620,11 @@ class RemoteNodeAdapter(NodeAdapter):
         *,
         mtls_enabled: bool = False,
         node_id: int | None = None,
+        ssh_tunnel: bool = False,
     ):
         self._mtls_enabled = mtls_enabled
+        # A plain loopback URL is not sufficient proof of a managed SSH tunnel.
+        self._ssh_tunnel = ssh_tunnel and host == "127.0.0.1"
         self.node_id = node_id
         scheme = node_agent_base_scheme(mtls_enabled=mtls_enabled)
         self.base_url = f"{scheme}://{url_host(host)}:{port}"
@@ -1742,7 +1774,7 @@ class RemoteNodeAdapter(NodeAdapter):
 
     def list_openvpn_clients(self) -> list[str]:
         data = self._request("GET", "/clients/openvpn")
-        return data.get("clients", [])
+        return checked_client_list(data.get("clients"))
 
     def add_wireguard_client(self, client_name: str) -> str:
         data = self._request(
@@ -1756,7 +1788,7 @@ class RemoteNodeAdapter(NodeAdapter):
 
     def list_wireguard_clients(self) -> list[str]:
         data = self._request("GET", "/clients/wireguard")
-        return data.get("clients", [])
+        return checked_client_list(data.get("clients"))
 
     def awg2_add_client(self, client_name: str, ttl: str | None = None) -> str:
         # Агенты до 1.18.4 при отказе «имя занято» откатом удаляют чужого клиента.
@@ -2085,8 +2117,18 @@ class RemoteNodeAdapter(NodeAdapter):
     def get_dns_servers(self) -> dict[str, Any]:
         return self._dns_servers_request("GET")
 
-    def apply_dns_servers(self, *, antizapret: int, vpn: int) -> dict[str, Any]:
-        return self._dns_servers_request("PUT", {"antizapret": antizapret, "vpn": vpn})
+    def apply_dns_servers(
+        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None,
+        expected_revision: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"antizapret": antizapret, "vpn": vpn}
+        if expected_revision:
+            payload["expected_revision"] = expected_revision
+        if custom:
+            if not self.get_dns_servers().get("custom_supported"):
+                raise HTTPException(status_code=409, detail="Для своих DNS обновите агент и проверьте kresd.conf на узле")
+            payload["custom"] = custom
+        return self._dns_servers_request("PUT", payload)
 
     def apply_client_subnets(
         self, *, alternative_client_ip: bool, alternative_fake_ip: bool
@@ -2116,6 +2158,9 @@ class RemoteNodeAdapter(NodeAdapter):
             if exc.status_code == status.HTTP_404_NOT_FOUND:
                 raise OpenVpnTuningUnsupportedError() from exc
             raise
+
+    def get_antizapret_update_status(self) -> dict[str, Any]:
+        return self._request("GET", "/routing/antizapret-settings/updates")
 
     def get_openvpn_tuning(self) -> dict[str, Any]:
         return self._openvpn_request("GET", "/openvpn/tuning")
@@ -2371,6 +2416,28 @@ class RemoteNodeAdapter(NodeAdapter):
     def get_openvpn_multihome_status(self) -> dict:
         return self._request("GET", "/openvpn/multihome", timeout=30.0)
 
+    def _require_warper_secret_transport(self) -> None:
+        if not (self._mtls_enabled or self._ssh_tunnel):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Для передачи данных подключения AZ-WARP настройте mTLS или SSH на VPN-узле.",
+            )
+
+    def warper_exits_action(self, action: str, payload: dict) -> dict:
+        # Validate before sending, including invalid requests rejected later by the agent.
+        source = payload.get("source", "")
+        local_source = source in ("", "system", "root", "wgcf") or (
+            isinstance(source, str) and source.startswith("/") and "://" not in source
+        )
+        if payload.get("password") or payload.get("username") or not local_source:
+            self._require_warper_secret_transport()
+        try:
+            return self._request("POST", f"/warper/exits/{action}", json=payload, timeout=180.0)
+        except HTTPException as exc:
+            if exc.status_code in (404, 405):
+                raise HTTPException(501, "Обновите агент VPN-узла для управления выходами AZ-WARP") from exc
+            raise
+
     def get_warper_health(self) -> dict:
         return self._request("GET", "/warper/health")
 
@@ -2526,8 +2593,17 @@ class RemoteNodeAdapter(NodeAdapter):
         preset: str | None = None,
         template: str | None = None,
         mtu: int | None = None,
+        az_port: int | None = None,
+        vpn_port: int | None = None,
     ):
         params: dict[str, str] = {"mode": mode}
+        if az_port is not None or vpn_port is not None:
+            if mode != "install" or az_port is None or vpn_port is None:
+                raise ValueError("Оба UDP-порта задаются только при первой установке")
+            # Older FastAPI agents silently ignore unknown query parameters.
+            if self.get_awg2_health().get("install_ports_supported") is not True:
+                raise ValueError("Для выбора UDP-портов обновите агент узла")
+            params.update(az_port=str(az_port), vpn_port=str(vpn_port))
         if preset is not None:
             params["preset"] = preset
         if template is not None:
@@ -2687,6 +2763,8 @@ class RemoteNodeAdapter(NodeAdapter):
         *,
         link: str | None = None,
     ) -> dict:
+        if link or key:
+            self._require_warper_secret_transport()
         if link:
             return self._warper_agent_request(
                 "POST",
@@ -2706,9 +2784,11 @@ class RemoteNodeAdapter(NodeAdapter):
         return self._request("POST", "/warper/settings/mode/wg", json={"config_path": config_path}, timeout=180.0)
 
     def set_warper_mode_vless(self, link: str) -> dict:
+        self._require_warper_secret_transport()
         return self._warper_agent_request("POST", "/warper/settings/mode/vless", json={"link": link}, timeout=180.0)
 
     def set_warper_mode_hy2(self, link: str) -> dict:
+        self._require_warper_secret_transport()
         return self._warper_agent_request("POST", "/warper/settings/mode/hy2", json={"link": link}, timeout=180.0)
 
     def set_warper_mode_openvpn(
@@ -2717,6 +2797,8 @@ class RemoteNodeAdapter(NodeAdapter):
         username: str | None = None,
         password: str | None = None,
     ) -> dict:
+        if username or password:
+            self._require_warper_secret_transport()
         return self._warper_agent_request(
             "POST",
             "/warper/settings/mode/openvpn",

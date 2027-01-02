@@ -89,6 +89,12 @@ setApiTransport({
   },
   onUnauthorized: ({ sentToken }) => renewAfterUnauthorized(sentToken),
   networkError: () => new ApiError(SERVER_UNREACHABLE_MESSAGE, 0),
+  errorPayload(payload) {
+    if (!payload || typeof payload !== 'object' || !('detail' in payload)) return undefined
+    const detail = payload.detail
+    if (!detail || typeof detail !== 'object' || !('code' in detail)) return undefined
+    return typeof detail.code === 'string' ? { code: detail.code } : undefined
+  },
   onConflict(payload) {
     if (isActiveNodeChangedPayload(payload)) notifyActiveNodeChanged()
   },
@@ -158,18 +164,31 @@ export async function getTgConfigs(): Promise<{ configs: TgMiniConfig[] }> {
   return tgFetch<{ configs: TgMiniConfig[] }>('/configs')
 }
 
-export async function getTgMeConfigs(): Promise<{
+export interface SubscriberRequest {
+  id: number
+  state: 'pending' | 'approved' | 'rejected' | 'expired'
+  reason: string | null
+  receipt_received: boolean
+}
+
+export interface SubscriberActions {
+  renew: SubscriberRequest | null
+  device: SubscriberRequest | null
+  can_redeem: boolean
+  pay_url: string | null
+  device_url: string | null
+}
+
+interface SubscriberConfigs {
   configs: TgMeConfig[]
   closed_access: ClosedAccessView | null
   status: TgMeStatus
   plan_names?: TgMePlanName[]
-}> {
-  return tgFetch<{
-    configs: TgMeConfig[]
-    closed_access: ClosedAccessView | null
-    status: TgMeStatus
-    plan_names?: TgMePlanName[]
-  }>('/me/configs')
+  subscriber_actions?: SubscriberActions | null
+}
+
+export async function getTgMeConfigs(): Promise<SubscriberConfigs> {
+  return tgFetch<SubscriberConfigs>('/me/configs')
 }
 
 /** Продление доступа ключом (owner scope) — Mini App. */
@@ -348,7 +367,7 @@ export async function sendTgAdminConfig(
 
 /* ------------------- Чат абонент ↔ администратор ------------------- */
 
-/** Свой диалог абонента (owner scope), новые сообщения первыми. */
+/** Свой диалог абонента, новые сообщения в конце. */
 export async function getTgMeMessages(
   params: { limit?: number; beforeId?: number } = {},
 ): Promise<UserMessageItem[]> {
@@ -372,16 +391,23 @@ export async function getTgMessageLimits(): Promise<MessageLimits> {
   return tgFetch<MessageLimits>('/me/messages/limits')
 }
 
-export async function markTgMeMessagesRead(): Promise<{ marked: number }> {
-  return tgFetch<{ marked: number }>('/me/messages/read', { method: 'POST' })
+export async function markTgMeMessagesRead(ids: number[]): Promise<{ marked: number }> {
+  return tgFetch<{ marked: number }>('/me/messages/read', { method: 'POST', body: JSON.stringify({ ids }) })
+}
+
+export async function markTgThreadRead(userId: number, ids: number[]): Promise<{ marked: number }> {
+  return tgFetch(`/messages/${userId}/read`, { method: 'POST', body: JSON.stringify({ ids }) })
 }
 
 /** Админ: список диалогов (поиск по логину). */
 export async function getTgMessageThreads(
-  params: { q?: string } = {},
+  params: { q?: string; filter?: string; limit?: number; before?: number } = {},
 ): Promise<MessageThread[]> {
   return tgFetch<MessageThread[]>(
-    `/messages/threads${queryString({ q: params.q })}`,
+    `/messages/threads${queryString({
+      q: params.q, limit: params.limit, before_last_message_id: params.before,
+      unread: params.filter === 'unread' ? 1 : undefined, pending: params.filter === 'pending' ? 1 : undefined,
+    })}`,
   )
 }
 
@@ -398,10 +424,16 @@ export async function getTgMessageThread(
   )
 }
 
-export async function sendTgMessageThread(userId: number, text: string): Promise<SendMessageResult> {
+export async function sendTgMessageThread(
+  userId: number,
+  text: string,
+  key: string,
+  replyToId?: number,
+): Promise<SendMessageResult> {
   return tgFetch<SendMessageResult>(`/messages/${userId}`, {
     method: 'POST',
-    body: JSON.stringify({ text }),
+    headers: { 'Idempotency-Key': key },
+    body: JSON.stringify({ text, reply_to_id: replyToId }),
   })
 }
 
@@ -422,3 +454,19 @@ export async function rotateTgPortalLink(): Promise<TgPortalLink> {
   return tgFetch<TgPortalLink>('/me/portal-link/rotate', { method: 'POST' })
 }
 
+
+export interface TgAdminOverview {
+  updated_at: string
+  subscribers: { total: number; online: number | null; expiring: number; expired: number; blocked: number } | null
+  pending: number | null
+  unread: number | null
+  nodes: {
+    total: number
+    online: number
+    problems: { name: string; status: 'offline' | 'unknown'; last_seen_at: string | null }[]
+  } | null
+}
+
+export function getTgAdminOverview() {
+  return tgFetch<TgAdminOverview>('/overview')
+}

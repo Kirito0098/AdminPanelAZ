@@ -36,13 +36,13 @@ export const DEFAULT_CONFIG_CARD_VIEW_PREFS: ConfigCardViewPrefs = {
   fields: {
     description: true,
     tags: true,
-    profileBadges: true,
-    metaCreated: true,
+    profileBadges: false,
+    metaCreated: false,
     metaCert: true,
     metaOwner: true,
     metaLocalIp: true,
     metaTraffic: true,
-    metaBlock: true,
+    metaBlock: false,
     metaConnection: true,
     downloadButtons: true,
     trafficLink: true,
@@ -140,7 +140,7 @@ export function gridColsClass(cols: CardGridCols): string {
 }
 
 const accentButtonClasses: Record<Exclude<CardButtonAccent, 'default'>, string> = {
-  cyan: 'border-primary/40 text-primary hover:bg-primary/10',
+  cyan: 'border-cyan-500/40 text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-400',
   amber: 'border-amber-500/40 text-amber-700 hover:bg-amber-500/10 dark:text-amber-400',
   emerald: 'border-emerald-500/40 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400',
   red: 'border-destructive/40 text-destructive hover:bg-destructive/10',
@@ -148,7 +148,7 @@ const accentButtonClasses: Record<Exclude<CardButtonAccent, 'default'>, string> 
 }
 
 const accentBadgeClasses: Record<Exclude<CardButtonAccent, 'default'>, string> = {
-  cyan: 'border-primary/25 bg-primary/10 text-primary',
+  cyan: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-800 dark:text-cyan-400',
   amber: 'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-400',
   emerald: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
   red: 'border-destructive/35 bg-destructive/10 text-destructive',
@@ -231,7 +231,7 @@ export const FIELD_LABELS: Record<keyof ConfigCardFieldVisibility, string> = {
 
 export const ACCENT_OPTIONS: { value: CardButtonAccent; label: string; swatchClass: string }[] = [
   { value: 'default', label: 'По умолчанию', swatchClass: 'bg-muted border-border' },
-  { value: 'cyan', label: 'Cyan', swatchClass: 'bg-primary' },
+  { value: 'cyan', label: 'Cyan', swatchClass: 'bg-cyan-500' },
   { value: 'amber', label: 'Amber', swatchClass: 'bg-amber-500' },
   { value: 'emerald', label: 'Emerald', swatchClass: 'bg-emerald-500' },
   { value: 'red', label: 'Red', swatchClass: 'bg-destructive' },

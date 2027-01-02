@@ -19,6 +19,8 @@ from app.database import SessionLocal, get_db
 from app.models import User
 from app.schemas import Awg2ObfuscationApply, Awg2RoutesRefresh
 from app.services.action_log import log_action
+from app.services.awg2_traffic import hourly_traffic
+from app.services.feature_guards import get_feature_service
 from app.services.async_iter import iterate_in_thread
 from app.services.awg2 import Awg2ClientNotFoundError, Awg2NotInstalledError
 from app.services.config_apply_queue import enqueue_ha_awg2_sync
@@ -59,6 +61,26 @@ def _node_meta(node) -> dict:
     return {"node_id": node.id, "node_name": node.name, "node_host": node.host}
 
 
+def _install_event_outcome(event: Any) -> tuple[str, str] | None:
+    """Audit outcome and whether the operation continues; EOF alone proves neither."""
+    if not isinstance(event, dict):
+        return None
+    if event.get("event") == "error":
+        # The remote adapter attaches a link error code when it loses contact with the agent.
+        return "error", "unknown" if event.get("code") else "false"
+    if event.get("event") != "done":
+        return None
+    # Accept either result field alone, but never let a positive flag mask a failing exit code.
+    success = event.get("success")
+    rc = event.get("return_code")
+    valid_code = isinstance(rc, int) and not isinstance(rc, bool)
+    if success is False or (valid_code and rc != 0):
+        return "error", "false"
+    if ("success" in event and success is not True) or ("return_code" in event and not valid_code):
+        return "unknown", "unknown"
+    return ("completed", "false") if success is True or valid_code else ("unknown", "unknown")
+
+
 def _iter_awg2_install_sse(
     adapter,
     mode: str,
@@ -66,15 +88,18 @@ def _iter_awg2_install_sse(
     preset: str | None = None,
     template: str | None = None,
     mtu: int | None = None,
-) -> Iterator[str]:
+    az_port: int | None = None,
+    vpn_port: int | None = None,
+) -> Iterator[tuple[str, tuple[str, str] | None]]:
     for event in adapter.awg2_iter_install_stream(
         mode,
+        az_port=az_port,
+        vpn_port=vpn_port,
         preset=preset,
         template=template,
         mtu=mtu,
     ):
-        yield f"data: {json.dumps(event, default=str)}\n\n"
-
+        yield f"data: {json.dumps(event, default=str)}\n\n", _install_event_outcome(event)
 
 
 def _enqueue_ha_awg2_from_active(db: Session, *, username: str | None = None) -> dict[str, Any]:
@@ -117,6 +142,13 @@ def awg2_status(db: Session = Depends(get_db), _: User = Depends(require_admin))
     except Awg2NotInstalledError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return {**data, **_node_meta(node)}
+
+
+@router.get("/traffic")
+def awg2_traffic(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    if not get_feature_service().is_enabled("traffic_sync"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Сбор трафика отключён")
+    return hourly_traffic(db, get_active_node(db).id)
 
 
 @router.post("/clients/routes/refresh")
@@ -295,6 +327,9 @@ def awg2_install_stream(
     preset: str | None = Query(None),
     template: str | None = Query(None),
     mtu: int | None = Query(None),
+    az_port: int | None = None,
+    vpn_port: int | None = None,
+    expected_node_id: int | None = None,
 ):
     db = SessionLocal()
     try:
@@ -305,6 +340,9 @@ def awg2_install_stream(
         node = get_active_node(db)
         require_ha_primary_for_config_ops(db, node=node)
         node_id = node.id
+        if expected_node_id is not None and node_id != expected_node_id:
+            raise HTTPException(status_code=409, detail="Выбран другой узел. Обновите данные AWG 2.0")
+        adapter = get_active_adapter(db)
         remote_addr = (
             ip_restriction_service.get_client_ip(request) if request is not None else None
         )
@@ -316,6 +354,7 @@ def awg2_install_stream(
             remote_addr=remote_addr,
             details=(
                 f"mode={mode};node_id={node_id};preset={preset or '—'};"
+                f"az_port={az_port};vpn_port={vpn_port};"
                 f"template={template or '—'};mtu={mtu if mtu is not None else '—'}"
             ),
         )
@@ -329,10 +368,9 @@ def awg2_install_stream(
         finally:
             check_db.close()
 
-    def _log_stream_complete(outcome: str) -> None:
+    def _log_stream_complete(outcome: str, continues: str) -> None:
         log_db = SessionLocal()
         try:
-            continues = outcome in {"access_revoked", "cancelled"}
             log_action(
                 log_db,
                 action="awg2_install_complete",
@@ -341,7 +379,7 @@ def awg2_install_stream(
                 remote_addr=remote_addr,
                 details=(
                     f"mode={mode};node_id={node_id};outcome={outcome};"
-                    f"operation_continues={'true' if continues else 'false'}"
+                    f"operation_continues={continues}"
                 ),
             )
         except Exception as exc:  # noqa: BLE001 — журнал не должен ломать закрытие потока
@@ -349,47 +387,44 @@ def awg2_install_stream(
         finally:
             log_db.close()
 
-    def _open_adapter():
-        adapter_db = SessionLocal()
-        try:
-            return get_active_adapter(adapter_db)
-        finally:
-            adapter_db.close()
-
     async def event_generator():
         last_auth_check = 0.0
-        outcome = "cancelled"
+        outcome, continues = "cancelled", "true"
         try:
-            adapter = await asyncio.to_thread(_open_adapter)
             chunks = iterate_in_thread(
                 _iter_awg2_install_sse(
                     adapter,
                     mode,
+                    az_port=az_port,
+                    vpn_port=vpn_port,
                     preset=preset,
                     template=template,
                     mtu=mtu,
                 )
             )
             try:
-                async for chunk in chunks:
+                async for chunk, result in chunks:
                     if await request.is_disconnected():
-                        outcome = "cancelled"
                         break
                     if stream_ctx is not None and monotonic() - last_auth_check >= 5.0:
                         last_auth_check = monotonic()
                         if not await asyncio.to_thread(_stream_access_ok):
-                            outcome = "access_revoked"
+                            outcome, continues = "access_revoked", "true"
                             break
+                    # The client may close the stream immediately after receiving the terminal frame.
+                    if result is not None and outcome != "error":
+                        outcome, continues = result
                     yield chunk
                 else:
-                    outcome = "completed"
+                    if outcome == "cancelled":
+                        outcome, continues = "unknown", "unknown"
             finally:
                 await chunks.aclose()
         except Exception as exc:
-            outcome = "error"
+            outcome, continues = "error", "unknown"
             yield f"data: {json.dumps({'event': 'error', 'detail': str(exc)}, default=str)}\n\n"
         finally:
-            _log_stream_complete(outcome)
+            _log_stream_complete(outcome, continues)
 
     return StreamingResponse(
         event_generator(),

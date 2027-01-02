@@ -1,24 +1,33 @@
-import { useMemo, useState } from 'react'
-import { Route, Search, Pencil, Play } from 'lucide-react'
-import DbipAttribution from '@/components/routing/DbipAttribution'
-import ProviderEditorDialog from '@/components/routing/ProviderEditorDialog'
-import ProviderFilterBar, { type ProviderFilterStatusOption } from '@/components/routing/ProviderFilterBar'
-import ProviderGeoSource from '@/components/routing/ProviderGeoSource'
-import { filterProviders, type ProviderQuickFilter } from '@/components/routing/providerFilters'
-import { ROUTING_TAB_UPDATE, STAGE_BUILD, STAGE_DEPLOY } from '@/components/routing/routingLabels'
-import type { RoutingTab, RoutingWorkflowState } from '@/components/routing/routingWorkflow'
-import { hasControllerArtifact, providerNeedsCompile, providerNeedsDeploy } from '@/components/routing/routingWorkflow'
-import StatusPanel from '@/components/noc/StatusPanel'
-import EmptyState from '@/components/ui/EmptyState'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
+import { useState } from 'react'
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ChevronDown,
+  Cloud,
+  Globe2,
+  Layers,
+  LayoutGrid,
+  List,
+  Network,
+  Pencil,
+  Search,
+  Server,
+  X,
+} from 'lucide-react'
 import { Switch } from '@/components/ui/switch'
-import { cn } from '@/lib/utils'
-import type { CidrDbStatus, CidrProviderInfo, Node } from '@/types'
-import { formatDt, formatCompactCount, parseProviderGeoSource, pluralProviders, providerCategoryLabel, providerSlug, statusBadgeVariant, statusLabel } from './utils'
+import { Button } from '@/components/ui/button'
+import ProviderEditorDialog from '@/components/routing/ProviderEditorDialog'
+import ProviderGeoSource from '@/components/routing/ProviderGeoSource'
+import DbipAttribution from '@/components/routing/DbipAttribution'
+import { filterProviders } from '@/components/routing/providerFilters'
+import { formatDt, providerCategoryLabel, parseProviderGeoSource } from '@/components/routing/utils'
 
+import type { CidrDbStatus, CidrProviderInfo, Node } from '@/types'
+import type { RoutingTab } from './routingWorkflow'
+import { previewCidrDeploy, ApiError } from '@/api/client'
 interface ProvidersTabProps {
+  onSaved?: () => void
   providers: CidrProviderInfo[]
   cidrDb: CidrDbStatus | null
   activeNode: Node | null
@@ -28,170 +37,53 @@ interface ProvidersTabProps {
   onToggle: (filename: string, enabled: boolean, name: string) => void
   pipelineBusy?: boolean
   onNavigateTab?: (tab: RoutingTab, anchor?: string) => void
-  onApplyRouting?: () => void
-  workflow?: RoutingWorkflowState
 }
 
-const STATUS_OPTIONS: readonly ProviderFilterStatusOption[] = [
-  { value: 'all', label: 'Все статусы' },
-  { value: 'ok', label: 'OK' },
-  { value: 'partial', label: 'Частично' },
-  { value: 'error', label: 'Ошибка' },
-  { value: 'never', label: 'Нет данных' },
-]
-
-function controllerCidrCount(cidrDb: CidrDbStatus | null, filename: string): number | null {
-  const artifact = cidrDb?.compile_artifacts?.[filename]
-  if (!artifact?.exists) return null
-  return artifact.cidr_count ?? 0
+const icons: Record<string, typeof Globe2> = { cdn: Globe2, hosting: Server, cloud: Cloud, custom: Network }
+const labels = ['В базе', 'Собрано', 'На узле']
+const states: Record<string, string> = {
+  all: 'Все статусы',
+  ok: 'Успешно',
+  partial: 'Частично',
+  error: 'Ошибка',
+  never: 'Нет данных',
 }
+const groups = { all: 'Все', enabled: 'Включены', disabled: 'Выключены', issue: 'Требуют внимания' }
+const steps = ['Обновить базу', 'Подготовить файлы', 'Сравнить файлы']
+const choices = { all: 'Все этапы', 1: 'Нужна загрузка', 2: 'Нужна сборка', 3: 'Есть отличия' }
 
-function dbCidrCount(cidrDb: CidrDbStatus | null, filename: string): number | null {
-  const dbMeta = cidrDb?.providers?.[filename]
-  if (dbMeta?.cidr_count == null) return null
-  return dbMeta.cidr_count
-}
-
-function CidrCountsGrid({
-  cidrDb,
-  provider,
-}: {
-  cidrDb: CidrDbStatus | null
-  provider: CidrProviderInfo
-}) {
-  const db = dbCidrCount(cidrDb, provider.filename)
-  const controller = controllerCidrCount(cidrDb, provider.filename)
-  const node = provider.has_source ? provider.cidr_count : null
-
-  const items = [
-    { label: 'БД', value: db },
-    { label: 'Контр.', value: controller },
-    { label: 'Узел', value: node },
+function describe(p: CidrProviderInfo, db: CidrDbStatus | null, changed?: boolean) {
+  const meta = db?.providers?.[p.filename],
+    built = db?.compile_artifacts?.[p.filename]
+  const counts = [
+    meta?.cidr_count,
+    built?.exists ? built.cidr_count : null,
+    p.has_source ? p.cidr_count : null,
   ]
-
-  return (
-    <div className="grid grid-cols-3 divide-x divide-border rounded-md border bg-muted/20">
-      {items.map(({ label, value }) => (
-        <div key={label} className="px-2 py-1.5 text-center">
-          <div className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</div>
-          <div className="font-mono text-xs tabular-nums text-foreground">
-            {value != null ? formatCompactCount(value) : '—'}
-          </div>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-interface ProviderListItemProps {
-  provider: CidrProviderInfo
-  cidrDb: CidrDbStatus | null
-  readonly: boolean
-  actionLoading: boolean
-  pipelineBusy: boolean
-  onToggle: (filename: string, enabled: boolean, name: string) => void
-  onEdit: (filename: string, name: string) => void
-}
-
-function ProviderListItem({
-  provider: p,
-  cidrDb,
-  readonly,
-  actionLoading,
-  pipelineBusy,
-  onToggle,
-  onEdit,
-}: ProviderListItemProps) {
-  const dbMeta = cidrDb?.providers?.[p.filename]
-  const onController = hasControllerArtifact(cidrDb, p.filename)
-  const enableBlocked = !p.has_source && !p.enabled
-  const toggleDisabled = readonly || actionLoading || enableBlocked
-  const switchId = `provider-enabled-${providerSlug(p.filename)}`
-  const rowHint = !p.has_source
-    ? onController
-      ? 'нет на узле — нужно развёртывание'
-      : (dbMeta?.cidr_count ?? 0) > 0
-        ? 'нет файла — сборка'
-        : 'нет источника'
-    : null
-  const toggleTitle =
-    enableBlocked && onController
-      ? `Сначала выполните ${STAGE_DEPLOY.toLowerCase()} на активный узел`
-      : enableBlocked
-        ? 'Сначала соберите списки на контроллере (этап 2)'
-        : p.enabled
-          ? 'Выключить провайдера'
-          : 'Включить провайдера'
-
-  return (
-    <article
-      className={cn(
-        'flex flex-col gap-2 rounded-lg border px-3 py-2.5 transition-colors',
-        p.enabled
-          ? 'border-emerald-500/35 bg-emerald-500/[0.06]'
-          : 'border-border/70 bg-muted/15 opacity-85',
-      )}
-      title={`ID: ${providerSlug(p.filename)} · ${p.filename}`}
-    >
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <h3
-              className={cn(
-                'truncate text-sm font-medium',
-                !p.enabled && 'text-muted-foreground',
-              )}
-            >
-              {p.name}
-            </h3>
-            <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[10px] font-normal">
-              {providerCategoryLabel(p.category)}
-            </Badge>
-          </div>
-        </div>
-        <Label htmlFor={switchId} className="sr-only">
-          {p.enabled ? 'Включён' : 'Выключен'}
-        </Label>
-        <Switch
-          id={switchId}
-          checked={p.enabled}
-          disabled={toggleDisabled}
-          title={toggleTitle}
-          aria-label={`${p.name}: ${p.enabled ? 'включён' : 'выключен'}`}
-          className={p.enabled ? 'bg-emerald-600' : undefined}
-          onCheckedChange={(next) => {
-            if (readonly || next === p.enabled) return
-            onToggle(p.filename, next, p.name)
-          }}
-        />
-        {!readonly && (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7 w-7 shrink-0 p-0 text-muted-foreground hover:text-foreground"
-            disabled={actionLoading || pipelineBusy}
-            title="Редактировать файл на узле"
-            aria-label={`Редактировать ${p.name}`}
-            onClick={() => onEdit(p.filename, p.name)}
-          >
-            <Pencil size={13} />
-          </Button>
-        )}
-      </div>
-
-      <CidrCountsGrid cidrDb={cidrDb} provider={p} />
-
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
-        <Badge variant={statusBadgeVariant(dbMeta?.refresh_status)} className="text-[10px]">
-          {statusLabel(dbMeta?.refresh_status)}
-        </Badge>
-        <span>{formatDt(dbMeta?.last_refreshed_at)}</span>
-        {rowHint && <span className="text-amber-600 dark:text-amber-400">{rowHint}</span>}
-      </div>
-
-      <ProviderGeoSource source={dbMeta?.source_used} className="text-[11px]" />
-    </article>
-  )
+  const status = meta?.refresh_status || 'never'
+  const phase = !db
+    ? 0
+    : !meta || ['never', 'error', 'partial'].includes(status)
+      ? 1
+      : !built?.exists
+        ? 2
+        : !p.has_source || changed || counts[1] !== counts[2]
+          ? 3
+          : 0
+  const message = !db
+    ? 'Нет данных'
+    : phase === 1
+      ? states[status] || 'Нет данных'
+      : phase === 2
+        ? 'Нужна сборка'
+        : phase === 3
+          ? p.has_source
+            ? 'Есть отличия'
+            : 'Нет на узле'
+          : changed === false
+            ? 'Совпадают'
+            : 'Сверить состав'
+  return { p, meta, counts, status, phase, message }
 }
 
 export default function ProvidersTab({
@@ -200,305 +92,334 @@ export default function ProvidersTab({
   activeNode,
   readonly = false,
   actionLoading,
-  onToggle,
   pipelineBusy = false,
+  onToggle,
   onNavigateTab,
-  onApplyRouting,
-  workflow,
+  onSaved,
 }: ProvidersTabProps) {
-  const [query, setQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState('all')
-  const [categoryFilter, setCategoryFilter] = useState('all')
-  const [quickFilter, setQuickFilter] = useState<ProviderQuickFilter>('all')
-  const [editorFilename, setEditorFilename] = useState<string | null>(null)
-  const [editorName, setEditorName] = useState('')
-
-  const categories = useMemo(
-    () => [...new Set(providers.map((p) => p.category))].sort(),
-    [providers],
-  )
-
-  const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = {}
-    for (const provider of providers) {
-      counts[provider.category] = (counts[provider.category] ?? 0) + 1
+  const [checking, setChecking] = useState(false)
+  const [error, setError] = useState('')
+  const [comparison, setComparison] = useState<{ scope: string; changes: Map<string, boolean> }>()
+  const scope = JSON.stringify([
+    activeNode?.id,
+    providers,
+    cidrDb?.last_compile_at,
+    cidrDb?.last_deploy,
+    cidrDb?.last_refresh_finished,
+  ])
+  const changes = comparison?.scope === scope ? comparison.changes : undefined
+  async function compare() {
+    if (!activeNode || locked) return
+    setChecking(true)
+    setError('')
+    try {
+      const result = await previewCidrDeploy({ target_node_ids: [activeNode.id] })
+      const node = result.per_node?.find((item) => item.node_id === activeNode.id)
+      if (!result.success || !node?.files?.length || node.error) {
+        setError(node?.error || result.message || 'Нет файлов для сравнения')
+        return
+      }
+      const next = new Map<string, boolean>()
+      for (const file of node.files) if (file.diff && !file.error) next.set(file.file, file.diff.changed)
+      if (!next.size) setError('Нет данных для сравнения файлов')
+      setComparison({ scope, changes: next })
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Не удалось сравнить файлы')
+    } finally {
+      setChecking(false)
     }
-    return counts
-  }, [providers])
-
-  const needsCompile = (workflow?.pendingCompileCount ?? 0) > 0
-  const needsDeploy = (workflow?.pendingDeployCount ?? 0) > 0
-
-  const quickFilterCounts = useMemo(() => {
-    let enabled = 0
-    let disabled = 0
-    let errors = 0
-    let needsDeployCount = 0
-    let needsCompileCount = 0
-    for (const p of providers) {
-      const dbMeta = cidrDb?.providers?.[p.filename]
-      if (p.enabled) enabled++
-      else disabled++
-      if (dbMeta?.refresh_status === 'error') errors++
-      if (providerNeedsCompile(cidrDb, p)) needsCompileCount++
-      if (providerNeedsDeploy(cidrDb, p)) needsDeployCount++
-    }
-    return { enabled, disabled, errors, needsDeployCount, needsCompileCount }
-  }, [providers, cidrDb])
-
-  const filtered = useMemo(
-    () =>
-      filterProviders(providers, {
-        query,
-        category: categoryFilter,
-        status: statusFilter,
-        quickFilter,
-        statusOf: (provider) => cidrDb?.providers?.[provider.filename]?.refresh_status,
-        tagsOf: (provider) => cidrDb?.providers?.[provider.filename]?.tags,
-        needsCompile: (provider) => providerNeedsCompile(cidrDb, provider),
-        needsDeploy: (provider) => providerNeedsDeploy(cidrDb, provider),
-      }),
-    [providers, cidrDb, query, statusFilter, categoryFilter, quickFilter],
-  )
-
-  const hasDbipGeo = useMemo(
-    () =>
-      providers.some(
-        (provider) =>
-          parseProviderGeoSource(cidrDb?.providers?.[provider.filename]?.source_used)?.provider === 'dbip',
-      ),
-    [providers, cidrDb],
-  )
-
-  if (providers.length === 0) {
+  }
+  const [query, search] = useState(''),
+    [category, choose] = useState('all'),
+    [status, setStatus] = useState('all')
+  const [group, select] = useState('all'),
+    [stage, setStage] = useState('all'),
+    [opened, expand] = useState(''),
+    [editor, edit] = useState<CidrProviderInfo | null>(null)
+  const [cards, view] = useState(false),
+    [sort, order] = useState<{ key: number | string; dir: number }>({ key: '', dir: 1 })
+  const locked = readonly || actionLoading || pipelineBusy || checking
+  const reset = () => {
+    search('')
+    choose('all')
+    setStatus('all')
+    select('all')
+    setStage('all')
+  }
+  const dirty = !!query || [category, status, group, stage].some((k) => k !== 'all')
+  const categories = Array.from(new Set(providers.map((p) => p.category)))
+  const meta = (p: CidrProviderInfo) => cidrDb?.providers?.[p.filename]
+  const base = filterProviders(providers, {
+    query,
+    category,
+    status,
+    statusOf: (p) => meta(p)?.refresh_status,
+    tagsOf: (p) => meta(p)?.tags,
+  })
+    .map((p) => describe(p, cidrDb, changes?.get(p.filename)))
+    .filter((r) => stage === 'all' || String(r.phase) === stage)
+  const match = (r: ReturnType<typeof describe>, k: string) =>
+    k === 'all' || (k === 'issue' ? r.phase > 0 : k === 'enabled' ? r.p.enabled : !r.p.enabled)
+  const rows = base.filter((r) => match(r, group))
+  const value = (r: ReturnType<typeof describe>) =>
+    sort.key === 'name'
+      ? r.p.name
+      : sort.key === 'date'
+        ? r.meta?.last_refreshed_at || ''
+        : (r.counts[Number(sort.key)] ?? -1)
+  if (sort.key !== '')
+    rows.sort((a, b) => sort.dir * String(value(a)).localeCompare(String(value(b)), 'ru', { numeric: true }))
+  function sortButton(key: string | number, label: string) {
+    const Arrow = key !== sort.key ? ArrowUpDown : sort.dir === 1 ? ArrowUp : ArrowDown
     return (
-      <EmptyState
-        icon={Search}
-        title="Нет провайдеров"
-        description="Список CIDR-провайдеров пуст. Проверьте конфигурацию AntiZapret."
-      />
+      <button type="button" onClick={() => order({ key, dir: sort.key === key ? -sort.dir : 1 })}>
+        {label}
+        <Arrow size={13} />
+      </button>
     )
   }
-
-  const nodeLabel = activeNode?.name ?? 'активном узле'
-  const onNodeCount = workflow?.onNodeCount ?? providers.filter((p) => p.has_source).length
-  const enabledCount = workflow?.enabledCount ?? providers.filter((p) => p.enabled).length
-  const showApplySection = !readonly && onNodeCount > 0 && !needsDeploy
-
-  const quickFilters: Array<{ id: ProviderQuickFilter; label: string; count?: number }> = [
-    { id: 'all', label: 'Все', count: providers.length },
-    { id: 'enabled', label: 'Включённые', count: quickFilterCounts.enabled },
-    { id: 'disabled', label: 'Выключенные', count: quickFilterCounts.disabled },
-    { id: 'errors', label: 'Ошибки', count: quickFilterCounts.errors },
-    { id: 'needs_deploy', label: `Нужно ${STAGE_DEPLOY.toLowerCase()}`, count: quickFilterCounts.needsDeployCount },
-    { id: 'needs_compile', label: `Нужна ${STAGE_BUILD.toLowerCase()}`, count: quickFilterCounts.needsCompileCount },
-  ]
-
   return (
-    <>
-      <StatusPanel title="CIDR-провайдеры" icon={Route}>
-        <div className="space-y-4">
-          {needsCompile && !readonly && !workflow?.optionalCompileRemaining && (
-            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-950 dark:text-amber-100">
-              Данные провайдеров уже в БД (этап 1), но файлы списков ещё не собраны на контроллере.{' '}
-              {onNavigateTab ? (
-                <button
-                  type="button"
-                  className="font-medium underline underline-offset-2 hover:text-amber-700 dark:hover:text-amber-50"
-                  onClick={() => onNavigateTab('pipeline', 'pipeline-stage-2')}
-                >
-                  Перейти к этапу 2 — Сборка списков
-                </button>
-              ) : (
-                <>
-                  Сначала выполните <strong>Этап 2 — {STAGE_BUILD} списков</strong> на вкладке «{ROUTING_TAB_UPDATE}».
-                </>
-              )}
-            </div>
-          )}
-          {needsCompile && !readonly && workflow?.optionalCompileRemaining && (
-            <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm text-amber-900 dark:text-amber-100">
-              Сборка завершена.{' '}
-              {workflow.pendingCompileNames.length === 1 ? (
-                <>
-                  У «{workflow.pendingCompileNames[0]}» нет файла на контроллере — можно пропустить или{' '}
-                </>
-              ) : (
-                <>
-                  {pluralProviders(workflow.pendingCompileCount)} без файла — необязательно, или{' '}
-                </>
-              )}
-              {onNavigateTab ? (
-                <button
-                  type="button"
-                  className="font-medium underline underline-offset-2"
-                  onClick={() => onNavigateTab('pipeline', 'pipeline-stage-2')}
-                >
-                  собрать отдельно
-                </button>
-              ) : (
-                'собрать на этапе 2'
-              )}
-              . Следующий шаг —{' '}
-              {onNavigateTab ? (
-                <button
-                  type="button"
-                  className="font-medium underline underline-offset-2"
-                  onClick={() => onNavigateTab('pipeline', 'pipeline-stage-3')}
-                >
-                  {STAGE_DEPLOY} на узел
-                </button>
-              ) : (
-                `${STAGE_DEPLOY} на узел`
-              )}
-              .
-            </div>
-          )}
-          {needsDeploy && !needsCompile && !readonly && (
-            <div className="rounded-md border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-sm text-sky-950 dark:text-sky-100">
-              Списки собраны на контроллере.{' '}
-              {onNavigateTab ? (
-                <>
-                  <button
-                    type="button"
-                    className="font-medium underline underline-offset-2 hover:text-sky-700 dark:hover:text-sky-50"
-                    onClick={() => onNavigateTab('pipeline', 'pipeline-stage-3')}
-                  >
-                    Выполните {STAGE_DEPLOY.toLowerCase()}
-                  </button>{' '}
-                  для узла <strong>{nodeLabel}</strong>, затем включите нужных провайдеров.
-                </>
-              ) : (
-                <>
-                  Выполните <strong>Этап 3 — {STAGE_DEPLOY}</strong> на вкладке «{ROUTING_TAB_UPDATE}» для узла{' '}
-                  <strong>{nodeLabel}</strong>.
-                </>
-              )}
-            </div>
-          )}
-
-          {showApplySection && (
-            <div
-              className={cn(
-                'rounded-md border px-4 py-3 text-sm',
-                enabledCount > 0
-                  ? 'border-primary/40 bg-primary/5 text-foreground'
-                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100',
-              )}
+    <div className="pc">
+      <div className="pc-bar">
+        <div className="pc-tabs">
+          {Object.entries(groups).map(([id, title]) => (
+            <button type="button" key={id} aria-pressed={group === id} onClick={() => select(id)}>
+              {title}
+              <b>{base.filter((r) => match(r, id)).length}</b>
+            </button>
+          ))}
+        </div>
+        <div className="pc-view">
+          {[List, LayoutGrid].map((Icon, i) => (
+            <button
+              type="button"
+              key={i}
+              aria-label={i ? 'Карточки' : 'Список'}
+              aria-pressed={cards === !!i}
+              onClick={() => view(!!i)}
             >
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  {enabledCount > 0 ? (
-                    <>
-                      <strong>{enabledCount}</strong> {enabledCount === 1 ? 'провайдер включён' : 'провайдеров включено'}.
-                      Примените маршрутизацию, чтобы активировать маршруты с новыми CIDR на узле{' '}
-                      <strong>{nodeLabel}</strong>.
-                    </>
-                  ) : (
-                    <>
-                      Файлы списков уже на узле <strong>{nodeLabel}</strong>. Включите нужных провайдеров
-                      ниже — затем примените маршрутизацию.
-                    </>
-                  )}
-                </div>
-                {onApplyRouting && enabledCount > 0 && (
-                  <Button
-                    size="sm"
-                    disabled={pipelineBusy || actionLoading}
-                    onClick={onApplyRouting}
-                    className="shrink-0"
-                  >
-                    <Play size={14} className="mr-1.5" />
-                    Применить маршрутизацию
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="flex flex-wrap gap-1.5">
-            {quickFilters.map((item) => {
-              if (item.id !== 'all' && item.count === 0) return null
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setQuickFilter(item.id)}
-                  className={cn(
-                    'rounded-full border px-2.5 py-1 text-xs transition-colors',
-                    quickFilter === item.id
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-transparent bg-muted/60 text-muted-foreground hover:bg-muted',
-                  )}
-                >
-                  {item.label}
-                  {item.count != null && item.id !== 'all' && (
-                    <span className="ml-1 opacity-70">({item.count})</span>
-                  )}
-                </button>
-              )
-            })}
-          </div>
-
-          <ProviderFilterBar
-            query={query}
-            onQueryChange={setQuery}
-            category={categoryFilter}
-            onCategoryChange={setCategoryFilter}
-            categories={categories}
-            categoryCounts={categoryCounts}
-            status={statusFilter}
-            onStatusChange={setStatusFilter}
-            statusOptions={STATUS_OPTIONS}
-            extraFiltersActive={quickFilter !== 'all'}
-            onResetExtra={() => setQuickFilter('all')}
-            resultCount={filtered.length}
-            totalCount={providers.length}
+              <Icon size={16} />
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="pc-filters">
+        <label>
+          <Search size={16} />
+          <input
+            aria-label="Поиск провайдера"
+            placeholder="Название, файл или тег"
+            value={query}
+            onChange={(e) => search(e.target.value)}
           />
-
-          <p className="text-[11px] text-muted-foreground">
-            CIDR: <strong>БД</strong> — SQLite на контроллере · <strong>Контр.</strong> — собранный
-            файл · <strong>Узел</strong> — файл на VPN-сервере
-          </p>
-
-          {hasDbipGeo && <DbipAttribution />}
-
-          {filtered.length === 0 ? (
-            <EmptyState
-              icon={Search}
-              title="Нет провайдеров по выбранным фильтрам"
-              className="py-10"
-            />
-          ) : (
-            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-              {filtered.map((p) => (
-                <ProviderListItem
-                  key={p.filename}
-                  provider={p}
-                  cidrDb={cidrDb}
-                  readonly={readonly}
-                  actionLoading={actionLoading}
-                  pipelineBusy={pipelineBusy}
-                  onToggle={onToggle}
-                  onEdit={(filename, name) => {
-                    setEditorFilename(filename)
-                    setEditorName(name)
-                  }}
-                />
+          {query && (
+            <button type="button" aria-label="Очистить поиск" onClick={() => search('')}>
+              <X size={15} />
+            </button>
+          )}
+        </label>
+        <select aria-label="Категория" value={category} onChange={(e) => choose(e.target.value)}>
+          <option value="all">Все категории</option>
+          {categories.map((k) => (
+            <option key={k} value={k}>
+              {providerCategoryLabel(k)} · {providers.filter((p) => p.category === k).length}
+            </option>
+          ))}
+        </select>
+        <select aria-label="Статус загрузки" value={status} onChange={(e) => setStatus(e.target.value)}>
+          {Object.entries(states).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+        <select aria-label="Этап" value={stage} onChange={(e) => setStage(e.target.value)}>
+          {Object.entries(choices).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className={cards ? 'pc-sort pc-always' : 'pc-sort'}>
+        <select
+          aria-label="Сортировка"
+          value={sort.key}
+          onChange={(e) => {
+            const key = e.target.value
+            order({ key: /^[0-2]$/.test(key) ? Number(key) : key, dir: 1 })
+          }}
+        >
+          <option value="">По умолчанию</option>
+          <option value="name">По названию</option>
+          <option value="date">По дате обновления</option>
+          {labels.map((v, i) => (
+            <option key={i} value={i}>
+              Сети · {v.toLowerCase()}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          aria-label="Изменить порядок"
+          disabled={sort.key === ''}
+          onClick={() => order({ ...sort, dir: -sort.dir })}
+        >
+          {sort.dir === 1 ? <ArrowUp size={15} /> : <ArrowDown size={15} />}
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="my-2 text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <div className="pc-sub">
+        {!readonly && (
+          <button
+            type="button"
+            disabled={locked || activeNode?.status !== 'online'}
+            onClick={() => void compare()}
+          >
+            {checking ? 'Сравниваем…' : 'Сравнить файлы'}
+          </button>
+        )}
+        <span aria-live="polite">
+          Показано {rows.length} из {providers.length} · {activeNode?.name}
+        </span>
+        {dirty && <button onClick={reset}>Сбросить фильтры</button>}
+        <span>Переключатели меняют выбор для следующего применения.</span>
+      </div>
+      <div className={cards ? 'pc-cards' : 'pc-list'}>
+        {!cards && rows.length > 0 && (
+          <div className="pc-header">
+            {sortButton('name', 'Провайдер')}
+            {sortButton('date', 'Обновлено')}
+            <div>
+              {labels.map((v, i) => (
+                <span key={v}>{sortButton(i, v)}</span>
               ))}
             </div>
+            <span>Состав сетей</span>
+            <span>Включён</span>
+          </div>
+        )}
+        {rows.map(({ p, counts, meta, phase, message, status }) => {
+          const Icon = icons[p.category] || Layers,
+            open = opened === p.filename
+          return (
+            <article key={p.filename} className="pc-item" data-open={open}>
+              <div className="pc-row">
+                <button
+                  className="pc-name"
+                  type="button"
+                  aria-expanded={open}
+                  onClick={() => expand(open ? '' : p.filename)}
+                >
+                  <span data-kind={p.category}>
+                    <Icon size={17} />
+                  </span>
+                  <span>
+                    <b>{p.name}</b>
+                    <small>{providerCategoryLabel(p.category)}</small>
+                  </span>
+                  <ChevronDown size={14} />
+                </button>
+                <span className="pc-time">
+                  {meta?.last_refreshed_at ? formatDt(meta.last_refreshed_at).split(',')[0] : '—'}
+                </span>
+                <div className="pc-counts">
+                  {counts.map((n, i) => (
+                    <span key={i}>
+                      <small>{labels[i]}</small>
+                      {n == null ? '—' : n.toLocaleString('ru-RU')}
+                    </span>
+                  ))}
+                </div>
+                <div className="pc-state" data-unknown={!cidrDb || !changes?.has(p.filename)}>
+                  {phase ? (
+                    <button className="pc-alert" onClick={() => expand(open ? '' : p.filename)}>
+                      {message}
+                    </button>
+                  ) : (
+                    <span>{message}</span>
+                  )}
+                </div>
+                <div className="pc-actions">
+                  <Switch
+                    aria-label={p.name + ': ' + (p.enabled ? 'включён' : 'выключен')}
+                    disabled={locked || (!p.has_source && !p.enabled)}
+                    checked={p.enabled}
+                    onCheckedChange={(v) => onToggle(p.filename, v, p.name)}
+                  />
+                  {!readonly && (
+                    <button
+                      type="button"
+                      disabled={locked}
+                      aria-label={'Редактировать ' + p.name}
+                      title="Редактировать файл на узле"
+                      onClick={() => edit(p)}
+                    >
+                      <Pencil size={15} />
+                    </button>
+                  )}
+                </div>
+              </div>
+              {open && (
+                <div className="pc-details">
+                  <b>{p.filename}</b>
+                  <span>{p.description}</span>
+                  <span>
+                    Загрузка · {states[status] || status} · {formatDt(meta?.last_refreshed_at)}
+                  </span>
+                  {meta?.refresh_error && <p role="status">{meta.refresh_error}</p>}
+                  <ProviderGeoSource source={meta?.source_used} />
+                  {phase > 0 && (
+                    <p>
+                      {
+                        [
+                          '',
+                          'Проверьте источник данных.',
+                          'База и собранный файл различаются.',
+                          'Проверьте локальные изменения перед отправкой на узел.',
+                        ][phase]
+                      }
+                    </p>
+                  )}
+                  <button onClick={() => onNavigateTab?.('pipeline', 'pipeline-stage-' + (phase || 1))}>
+                    {phase ? steps[phase - 1] : 'К обновлению'} →
+                  </button>
+                </div>
+              )}
+            </article>
+          )
+        })}
+      </div>
+      {!rows.length && (
+        <div className="pc-empty">
+          <Search size={23} />
+          <b>{providers.length ? 'Нет провайдеров по выбранным фильтрам' : 'Нет провайдеров'}</b>
+          {dirty && (
+            <Button variant="outline" onClick={reset}>
+              Сбросить
+            </Button>
           )}
         </div>
-      </StatusPanel>
-
+      )}
+      {providers.some((p) => parseProviderGeoSource(meta(p)?.source_used)?.provider === 'dbip') && (
+        <DbipAttribution />
+      )}
       <ProviderEditorDialog
-        filename={editorFilename}
-        providerName={editorName}
-        open={editorFilename != null}
-        onOpenChange={(open) => {
-          if (!open) setEditorFilename(null)
+        onSaved={() => {
+          setComparison(undefined)
+          onSaved?.()
+        }}
+        filename={editor?.filename ?? null}
+        providerName={editor?.name || ''}
+        open={!!editor}
+        onOpenChange={(v) => {
+          if (!v) edit(null)
         }}
       />
-    </>
+    </div>
   )
 }

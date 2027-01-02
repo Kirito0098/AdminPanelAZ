@@ -211,8 +211,27 @@ export async function createUserTelegramLinkCode(userId: number) {
 
 /* ------------------------- удаление пользователя ------------------------- */
 
-export async function deleteProvisionedUser(userId: number, deleteConfigs = true) {
-  const qs = deleteConfigs ? '' : '?delete_configs=false'
+export interface UserDeletePreview {
+  mode?: 'individual' | 'bulk-transfer-v2'
+  revision: string
+  remove: number
+  transfer: number
+  nodes: number
+  planned: number
+}
+
+export function previewUserDelete(user_ids: number[], mode: 'individual' | 'bulk' = 'individual') {
+  return apiFetch<UserDeletePreview>('/users/bulk/delete-preview', {
+    method: 'POST',
+    body: JSON.stringify({ user_ids, mode }),
+  })
+}
+
+export async function deleteProvisionedUser(userId: number, deleteConfigs = true, revision?: string) {
+  const query = new URLSearchParams()
+  if (!deleteConfigs) query.set('delete_configs', 'false')
+  if (revision) query.set('delete_revision', revision)
+  const qs = query.size ? '?' + query.toString() : ''
   return apiFetch<{ message: string; task_id?: string | null }>(`/users/${userId}${qs}`, {
     method: 'DELETE',
   })

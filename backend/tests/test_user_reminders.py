@@ -18,10 +18,12 @@ from app.models import (
     NodeStatus,
     OpenVpnAccessPolicy,
     User,
+    UserReminderLog,
     UserRole,
     VpnConfig,
     VpnType,
 )
+from app.schemas import ReminderSettings
 from app.services import user_reminder_service as reminders
 
 
@@ -189,3 +191,39 @@ def test_reminder_pass_cert_window_still_reminds(db, monkeypatch, tmp_path):
 
     assert sent_count == 1
     assert sent == [("cert_expiry", "expiring")]
+
+
+def test_reminder_settings_come_from_env_until_saved(db, monkeypatch, tmp_path):
+    monkeypatch.setattr(reminders, "get_settings", lambda: _settings(tmp_path))
+    assert reminders.get_reminder_settings(db).model_dump() == {
+        "access_days": 7,
+        "cert_days": 7,
+        "repeat_days": 1,
+        "traffic_percent": 80,
+    }
+
+    saved = ReminderSettings(access_days=3, cert_days=30, repeat_days=2, traffic_percent=70)
+    reminders.set_reminder_settings(db, saved)
+    db.commit()
+    assert reminders.get_reminder_settings(db) == saved
+
+
+@pytest.mark.parametrize(("hours_ago", "sent"), [(25, False), (49, True)])
+def test_reminder_repeats_after_the_saved_number_of_days(db, monkeypatch, tmp_path, hours_ago, sent):
+    monkeypatch.setattr(reminders, "get_settings", lambda: _settings(tmp_path))
+    monkeypatch.setattr(reminders.admin_notify_service, "send", lambda *_a, **_k: None)
+    reminders.set_reminder_settings(
+        db, ReminderSettings(access_days=7, cert_days=7, repeat_days=2, traffic_percent=90)
+    )
+    owner = _owner(db)
+    db.add(
+        UserReminderLog(
+            user_id=owner.id,
+            reminder_type=reminders.REMINDER_ACCESS,
+            dedup_key="k",
+            sent_at=datetime.utcnow() - timedelta(hours=hours_ago),
+        )
+    )
+    db.commit()
+
+    assert reminders._send_owner_reminder(db, owner, reminders.REMINDER_ACCESS, "d", "k") is sent

@@ -1,19 +1,26 @@
+import '@/components/nodes/infrastructure.css'
+import '@/components/nodes/node-tools.css'
+import { FleetNav, FleetOverview, RouteCheck, type RouteReport } from '@/components/nodes/Fleet'
+import { loadReports, saveReport } from '@/components/nodes/routeReports'
+import { Topology } from '@/components/nodes/Topology'
+import FleetHistory from '@/components/nodes/FleetHistory'
+import { fleetTabs, type FleetTab } from '@/components/nodes/infrastructure'
+import ProxyHubView from '@/components/proxy/ProxyHubView'
 import { pluralRu } from '@/lib/plural'
 import { FormEvent, Fragment, useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
-  Activity,
+  Search,
   BellOff,
   Check,
   ExternalLink,
   Globe,
   Loader2,
-  MoreHorizontal,
   Pencil,
   Plus,
   RefreshCw,
   Server,
-  Wifi,
+  Star,
   WifiOff,
 } from 'lucide-react'
 import {
@@ -38,7 +45,7 @@ import NodeCard from '@/components/nodes/NodeCard'
 import NodeOfflineNotifyCard from '@/components/nodes/NodeOfflineNotifyCard'
 import NodeSyncGroupSection from '@/components/nodes/NodeSyncGroupSection'
 import NodeTransportBadge from '@/components/nodes/NodeTransportBadge'
-import ProxyNodePanel, { AZ_PROXY_SH_DOCS_URL } from '@/components/nodes/ProxyNodePanel'
+import ProxyNodePanel from '@/components/nodes/ProxyNodePanel'
 import {
   formatLastSeen,
   getNodeMeta,
@@ -51,18 +58,18 @@ import {
 import { isProxyNode, PROXY_DEFAULT_PORT, VPN_DEFAULT_PORT } from '@/components/nodes/nodeKind'
 import ProxyLinkBadge from '@/components/proxy/ProxyLinkBadge'
 import ProxyLinkSelect from '@/components/proxy/ProxyLinkSelect'
-import { NodeBadge, NodeStatusBadge, statusLabels } from '@/components/NodeSelector'
-import ConfirmDialog from '@/components/shared/ConfirmDialog'
+import { NodeStatusBadge, statusLabels } from '@/components/NodeSelector'
+import ConfirmDialog, { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import EmptyState from '@/components/ui/EmptyState'
 import ResponsiveDataView from '@/components/shared/ResponsiveDataView'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
 import Spinner from '@/components/ui/Spinner'
-import MetricCard from '@/components/noc/MetricCard'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import {
   Dialog,
   DialogContent,
@@ -73,33 +80,15 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useBackgroundTaskPoll } from '@/hooks/useBackgroundTaskPoll'
-import {
-  findNodeHaMembership,
-  isNodeHaReplica,
-  nodeDeleteBlockedMessage,
-  nodeHaDeleteBlockedHint,
-} from '@/lib/nodeHa'
+import { findNodeHaMembership, isNodeHaReplica, nodeDeleteBlockedMessage, nodeHaDeleteBlockedHint } from '@/lib/nodeHa'
 import {
   PROXY_LINK_NONE,
   linkedVpnNodeIdFromSelectorValue,
@@ -107,10 +96,7 @@ import {
   resolveProxyLinkSelectorValue,
 } from '@/lib/proxyLinkTarget'
 import { scopeBulkSelection } from '@/lib/nodeBulkSelection'
-import {
-  formatRollingUpdateIssue,
-  parseRollingUpdateSummary,
-} from '@/lib/rollingUpdateSummary'
+import { formatRollingUpdateIssue, parseRollingUpdateSummary } from '@/lib/rollingUpdateSummary'
 import { cn } from '@/lib/utils'
 import type {
   Node,
@@ -122,12 +108,12 @@ import type {
   NodeTransportPatchBody,
 } from '@/types'
 import { Link, Navigate } from 'react-router-dom'
-import { DOCS } from '@/lib/docsUrls'
+import { AZ_PROXY_SH_DOCS_URL, DOCS } from '@/lib/docsUrls'
 
 /** User guide for SSH node transport (GitHub). */
 const NODE_SSH_TRANSPORT_DOCS_URL = DOCS.nodeSsh
 
-type ConfirmAction = 'delete' | 'rotate-key' | 'enable-mtls' | 'switch-http' | 'restart-agent' | null
+type ConfirmAction = 'delete' | 'rotate-key' | 'enable-mtls' | 'switch-http' | 'restart-agent' | 'make-default' | null
 function NodeDeletionNotes() {
   return (
     <ul className="list-disc space-y-0.5 pl-5">
@@ -163,10 +149,19 @@ const EMPTY_SSH_FORM: SshTransportFormState = {
 
 export default function NodesPage() {
   const { user } = useAuth()
+  const { isEnabled, features } = useFeatureModules()
+  if (user?.role !== 'admin') return <Navigate to="/" replace />
+  if (!isEnabled('nodes')) return features.proxy_nodes === true ? <ProxyHubView /> : <Navigate to="/" replace />
+  return <Infrastructure key={JSON.stringify([user.id, user.username])} />
+}
+
+function Infrastructure() {
+  const { user } = useAuth()
   const navigate = useNavigate()
   const {
     activeNode,
-    nodes,
+    defaultNodeId,
+    nodes: rawNodes,
     syncGroups,
     syncGroupsLoaded,
     syncGroupsError,
@@ -175,17 +170,62 @@ export default function NodesPage() {
     refreshSyncGroups,
     applySyncGroups,
     activate,
+    makeDefault,
     deleteNode,
   } = useNode()
   const { features, isEnabled } = useFeatureModules()
   // Default-off toggle: treat missing key as disabled (isEnabled() falls back to true).
   const proxyNodesEnabled = features.proxy_nodes === true
+  const nodes = proxyNodesEnabled ? rawNodes : rawNodes.filter((n) => !isProxyNode(n))
+  const [reports, setReports] = useState<Record<number, RouteReport[]>>({})
+  const historyEnabled = isEnabled('action_logs')
+  const [params, setParams] = useSearchParams()
+  const [query, setQuery] = useState('')
+  const [remotesDirty, setRemotesDirty] = useState(false)
+  const { confirm, dialogProps } = useConfirmDialog()
+  const tab = params.get('tab')
+  const view =
+    fleetTabs.find((t) => t === tab && (t !== 'proxy' || proxyNodesEnabled) && (t !== 'history' || historyEnabled)) ??
+    'overview'
+  const focusId = Number(params.get('node'))
+  const diagnose = params.get('action') === 'diagnose'
+  const go = (key: FleetTab, node?: Node) => {
+    const next = new URLSearchParams(params)
+    next.delete('action')
+    if (node) next.set('node', String(node.id))
+    else next.delete('node')
+    if (key === 'overview') next.delete('tab')
+    else next.set('tab', key)
+    if (remotesDirty && view === 'proxy' && key !== 'proxy') {
+      confirm({
+        title: 'Покинуть вкладку прокси?',
+        description: 'Несохранённые адреса подключения будут потеряны.',
+        confirmLabel: 'Выйти без сохранения',
+        destructive: true,
+        onConfirm: () => {
+          setParams(next)
+        },
+      })
+      return
+    }
+    setParams(next)
+  }
+  const fleet = {
+    nodes,
+    groups: syncGroups,
+    active: activeNode,
+    open: (node: Node) => go(isProxyNode(node) ? 'proxy' : 'nodes', node),
+    setView: go,
+    proxyEnabled: proxyNodesEnabled,
+  }
   const telegramEnabled = isEnabled('telegram')
   const provisioningOn = isEnabled('user_provisioning')
   const { success, warning, error: notifyError } = useNotifications()
   // Узлы обычно уже есть в общем контексте: индикатор нужен, только когда показать нечего.
   const [loading, setLoading] = useState(() => nodes.length === 0)
   const [nodesError, setNodesError] = useState<string | null>(null)
+  const [preview, setPreview] = useState(false)
+  const resumeGroup = useRef<(() => void) | null>(null)
   const [showDialog, setShowDialog] = useState(false)
   const [editing, setEditing] = useState<Node | null>(null)
   const [name, setName] = useState('')
@@ -226,6 +266,11 @@ export default function NodesPage() {
   const [refreshing, setRefreshing] = useState(false)
   const { task: rollTask, polling: rollPolling, startPoll: startRollPoll } = useBackgroundTaskPoll()
 
+  useEffect(() => {
+    setSelectedNodeIds([])
+    setStatusFilter('all')
+    setQuery('')
+  }, [view, focusId])
   const getNodeDeleteBlockedReason = (node: Node): string | null => {
     const membership = findNodeHaMembership(node.id, syncGroups)
     if (!membership) return null
@@ -257,7 +302,9 @@ export default function NodesPage() {
   const reloadNodes = useCallback(async () => {
     setRefreshing(true)
     try {
-      await Promise.all([refreshNodes(), refreshSyncGroups()])
+      // Ошибку HA отдельно показывает syncGroupsError из NodeContext.
+      const [list] = await Promise.allSettled([refreshNodes(), refreshSyncGroups()])
+      if (list.status === 'rejected') throw list.reason
       setNodesError(null)
     } catch (err) {
       setNodesError(err instanceof ApiError ? err.message : 'Не удалось загрузить список узлов')
@@ -330,6 +377,7 @@ export default function NodesPage() {
 
   const openCreate = () => {
     resetDialogForm()
+    if (view === 'proxy') handleNodeKindChange('proxy')
     setShowDialog(true)
   }
 
@@ -350,14 +398,15 @@ export default function NodesPage() {
     setNodeKind(isProxyNode(node) ? 'proxy' : 'vpn')
     setApiKey('')
     setLinkSelectorValue(
-      isProxyNode(node)
-        ? resolveProxyLinkSelectorValue(node.linked_vpn_node_id, nodes, syncGroups)
-        : PROXY_LINK_NONE,
+      isProxyNode(node) ? resolveProxyLinkSelectorValue(node.linked_vpn_node_id, nodes, syncGroups) : PROXY_LINK_NONE,
     )
     setShowDialog(true)
   }
 
   const closeDialog = () => {
+    setPreview(false)
+    resumeGroup.current?.()
+    resumeGroup.current = null
     setShowDialog(false)
     resetDialogForm()
   }
@@ -438,10 +487,13 @@ export default function NodesPage() {
       }
     }
 
+    if (!preview) {
+      setPreview(true)
+      return
+    }
     setSubmitting(true)
     try {
-      const isProxyForm =
-        (editing && isProxyNode(editing)) || (!editing && proxyNodesEnabled && nodeKind === 'proxy')
+      const isProxyForm = (editing && isProxyNode(editing)) || (!editing && proxyNodesEnabled && nodeKind === 'proxy')
       const linkedVpnNodeId = isProxyForm
         ? linkedVpnNodeIdFromSelectorValue(linkSelectorValue, proxyLinkSelectorOptions(nodes, syncGroups))
         : undefined
@@ -485,8 +537,7 @@ export default function NodesPage() {
         closeDialog()
         await reloadNodes()
         if (created.status === 'offline') {
-          const lastError =
-            typeof created.metadata?.last_error === 'string' ? created.metadata.last_error : null
+          const lastError = typeof created.metadata?.last_error === 'string' ? created.metadata.last_error : null
           const agentLabel = kind === 'proxy' ? 'proxy_agent' : 'node agent'
           warning(
             lastError
@@ -550,9 +601,7 @@ export default function NodesPage() {
       const result = await discoverSshHostKey({ ssh_host: trimmedHost, ssh_port: sshPort })
       return result.fingerprint
     } catch (err) {
-      notifyError(
-        err instanceof ApiError ? err.message : 'Не удалось получить отпечаток SSH-сервера',
-      )
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось получить отпечаток SSH-сервера')
       return null
     } finally {
       setDiscoverSshLoading(false)
@@ -605,9 +654,7 @@ export default function NodesPage() {
     }
     if (transport === 'mtls') {
       if (current === 'ssh') {
-        notifyError(
-          'Сначала переключите на HTTP (агент на публичном host:port), затем включите mTLS.',
-        )
+        notifyError('Сначала переключите на HTTP (агент на публичном host:port), затем включите mTLS.')
         return
       }
       openConfirm('enable-mtls', node)
@@ -673,9 +720,7 @@ export default function NodesPage() {
           )
           return
         }
-        const detail = [preflight.message, preflight.hint, preflight.probe_error]
-          .filter(Boolean)
-          .join(' — ')
+        const detail = [preflight.message, preflight.hint, preflight.probe_error].filter(Boolean).join(' — ')
         notifyError(detail || 'Переключение на SSH сейчас невозможно')
         return
       }
@@ -715,12 +760,14 @@ export default function NodesPage() {
         closeConfirm()
         success(`API-ключ узла «${target.name}» обновлён`)
         await reloadNodes()
+      } else if (action === 'make-default') {
+        await makeDefault(target.id)
+        closeConfirm()
+        success(`Основной узел для пользователей: ${target.name}`)
       } else if (action === 'enable-mtls') {
         const preflight = await preflightNodeTransport(target.id, 'mtls')
         if (!preflight.ok) {
-          const detail = [preflight.message, preflight.hint, preflight.probe_error]
-            .filter(Boolean)
-            .join(' — ')
+          const detail = [preflight.message, preflight.hint, preflight.probe_error].filter(Boolean).join(' — ')
           notifyError(detail || 'Включение mTLS сейчас невозможно')
           return
         }
@@ -739,13 +786,8 @@ export default function NodesPage() {
           if (health.status === 'online') {
             success(`Узел «${target.name}»: ${label}`)
           } else {
-            const errDetail =
-              typeof health.health?.error === 'string' ? health.health.error : null
-            notifyError(
-              errDetail
-                ? `Узел «${target.name}»: ${errDetail}`
-                : `Узел «${target.name}»: ${label}`,
-            )
+            const errDetail = typeof health.health?.error === 'string' ? health.health.error : null
+            notifyError(errDetail ? `Узел «${target.name}»: ${errDetail}` : `Узел «${target.name}»: ${label}`)
           }
           await reloadNodes()
         } catch (err) {
@@ -762,9 +804,7 @@ export default function NodesPage() {
           return
         }
         if (!preflight.ok) {
-          const detail = [preflight.message, preflight.hint, preflight.probe_error]
-            .filter(Boolean)
-            .join(' — ')
+          const detail = [preflight.message, preflight.hint, preflight.probe_error].filter(Boolean).join(' — ')
           notifyError(detail || 'Переключение на HTTP сейчас невозможно')
           return
         }
@@ -796,14 +836,11 @@ export default function NodesPage() {
     try {
       const result = await checkNodeHealth(node.id)
       const label = statusLabels[result.status] ?? result.status
-      const errDetail =
-        typeof result.health?.error === 'string' ? result.health.error : null
+      const errDetail = typeof result.health?.error === 'string' ? result.health.error : null
       if (result.status === 'online') {
         success(`Узел «${node.name}»: ${label}`)
       } else {
-        notifyError(
-          errDetail ? `Узел «${node.name}»: ${errDetail}` : `Узел «${node.name}»: ${label}`,
-        )
+        notifyError(errDetail ? `Узел «${node.name}»: ${errDetail}` : `Узел «${node.name}»: ${label}`)
       }
       await reloadNodes()
     } catch (err) {
@@ -817,19 +854,33 @@ export default function NodesPage() {
     setActivateLoading(node.id)
     try {
       await activate(node.id)
-      success(`Активный узел: ${node.name}`)
+      success(`Открыт узел: ${node.name}`)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка активации')
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось открыть узел')
     } finally {
       setActivateLoading(null)
     }
   }
 
-  const onlineCount = nodes.filter((n) => n.status === 'online').length
-  const offlineCount = nodes.filter((n) => n.status === 'offline').length
-  const unknownCount = nodes.filter((n) => n.status === 'unknown').length
-  const filteredNodes =
-    statusFilter === 'all' ? nodes : nodes.filter((n) => n.status === statusFilter)
+  const defaultNode = nodes.find((node) => node.id === defaultNodeId)
+  const scoped = nodes.filter((n) => isProxyNode(n) === (view === 'proxy'))
+  const onlineCount = scoped.filter((n) => n.status === 'online').length
+  const offlineCount = scoped.filter((n) => n.status === 'offline').length
+  const unknownCount = scoped.filter((n) => n.status === 'unknown').length
+  const filteredNodes = scoped.filter(
+    (n) =>
+      (!focusId || n.id === focusId) &&
+      (statusFilter === 'all' || n.status === statusFilter) &&
+      [n.name, n.host, n.destination_ip, getNodeMeta(n).serverIp]
+        .join(' ')
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()),
+  )
+  const resetFilters = () => {
+    setStatusFilter('all')
+    setQuery('')
+    if (focusId) go(view)
+  }
   const visibleSelection = scopeBulkSelection(
     filteredNodes.map((n) => n.id),
     selectedNodeIds,
@@ -837,9 +888,7 @@ export default function NodesPage() {
   const visibleSelectedIds = visibleSelection.selectedIds
 
   const toggleNodeSelection = (nodeId: number) => {
-    setSelectedNodeIds((prev) =>
-      prev.includes(nodeId) ? prev.filter((id) => id !== nodeId) : [...prev, nodeId],
-    )
+    setSelectedNodeIds((prev) => (prev.includes(nodeId) ? prev.filter((id) => id !== nodeId) : [...prev, nodeId]))
   }
 
   const clearNodeSelection = () => {
@@ -864,18 +913,12 @@ export default function NodesPage() {
           onComplete: async (task) => {
             const summary = parseRollingUpdateSummary(task)
             if (summary && summary.failed.length > 0) {
-              notifyError(
-                `Обновление агентов: ошибки — ${summary.failed.map(formatRollingUpdateIssue).join('; ')}`,
-              )
+              notifyError(`Обновление агентов: ошибки — ${summary.failed.map(formatRollingUpdateIssue).join('; ')}`)
               if (summary.skipped.length > 0) {
-                warning(
-                  `Обновление агентов: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
-                )
+                warning(`Обновление агентов: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`)
               }
             } else if (summary && summary.skipped.length > 0) {
-              warning(
-                `Обновление агентов: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`,
-              )
+              warning(`Обновление агентов: пропущено — ${summary.skipped.map(formatRollingUpdateIssue).join('; ')}`)
             } else {
               success(task.message || 'Агенты обновлены')
             }
@@ -916,17 +959,14 @@ export default function NodesPage() {
             online += 1
           } else {
             offline += 1
-            const errDetail =
-              typeof result.health?.error === 'string' ? result.health.error : null
+            const errDetail = typeof result.health?.error === 'string' ? result.health.error : null
             if (errDetail) {
               errors.push(`${node.name}: ${errDetail}`)
             }
           }
         } catch (err) {
           offline += 1
-          errors.push(
-            `${node.name}: ${err instanceof ApiError ? err.message : 'ошибка проверки'}`,
-          )
+          errors.push(`${node.name}: ${err instanceof ApiError ? err.message : 'ошибка проверки'}`)
         }
       }
 
@@ -1039,9 +1079,7 @@ export default function NodesPage() {
           try {
             const preflight = await preflightNodeTransport(node.id, 'mtls')
             if (!preflight.ok) {
-              failed.push(
-                `${node.name}: ${[preflight.message, preflight.hint].filter(Boolean).join(' — ')}`,
-              )
+              failed.push(`${node.name}: ${[preflight.message, preflight.hint].filter(Boolean).join(' — ')}`)
               continue
             }
             await patchNodeTransport(node.id, 'mtls')
@@ -1051,14 +1089,11 @@ export default function NodesPage() {
                 enabled += 1
               } else {
                 const label = statusLabels[health.status] ?? health.status
-                const errDetail =
-                  typeof health.health?.error === 'string' ? health.health.error : null
+                const errDetail = typeof health.health?.error === 'string' ? health.health.error : null
                 unhealthy.push(`${node.name}: ${errDetail ?? label}`)
               }
             } catch (err) {
-              unhealthy.push(
-                `${node.name}: ${err instanceof ApiError ? err.message : 'ошибка проверки здоровья'}`,
-              )
+              unhealthy.push(`${node.name}: ${err instanceof ApiError ? err.message : 'ошибка проверки здоровья'}`)
             }
           } catch (err) {
             failed.push(`${node.name}: ${err instanceof ApiError ? err.message : 'ошибка'}`)
@@ -1076,9 +1111,7 @@ export default function NodesPage() {
             notifyError(`mTLS включён, но узлы не ответили: ${unhealthy.join('; ')}`)
           }
         } else {
-          warning(
-            `mTLS включён на узлах: ${enabled} из ${mtlsCandidates.length}. ${issues.join('; ')}`,
-          )
+          warning(`mTLS включён на узлах: ${enabled} из ${mtlsCandidates.length}. ${issues.join('; ')}`)
         }
       }
     } finally {
@@ -1087,7 +1120,6 @@ export default function NodesPage() {
     }
   }
 
-
   const bulkDeleteTargets = getSelectedNodes(filteredNodes, visibleSelectedIds).filter(
     (node) => !node.is_local && !getNodeDeleteBlockedReason(node),
   )
@@ -1095,17 +1127,22 @@ export default function NodesPage() {
   const showMtlsStatus = Boolean(mtlsStatus && (!mtlsStatus.ready || !mtlsStatus.writable))
 
   return (
-    <div className="space-y-6">
+    <div className="fl-page">
       <PageSectionHeader
         icon={Server}
-        title="Узлы"
-        titleAddon={<NodeBadge name={activeNode?.name} status={activeNode?.status} />}
+        title="Инфраструктура"
         description={
-          proxyNodesEnabled
-            ? 'VPN-узлы (node agent) и прокси-узлы (proxy_agent). Операции панели идут на активном узле.'
-            : 'VPN-серверы с node agent. Операции панели идут на активном узле.'
+          (view === 'overview' || view === 'nodes') && (
+            <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>Открыт у вас · {activeNode?.name ?? 'не выбран'}</span>
+              <span className="inline-flex items-center gap-1">
+                <Star size={14} className="text-primary" aria-hidden />
+                Основной для пользователей · {defaultNode?.name ?? 'не выбран'}
+              </span>
+            </span>
+          )
         }
-        docsHref={DOCS.nodes}
+        docsHref={view === 'proxy' ? DOCS.proxyNodes : DOCS.nodes}
         actions={
           <>
             <Button variant="outline" onClick={() => void refreshAll()} disabled={loading || refreshing}>
@@ -1114,72 +1151,104 @@ export default function NodesPage() {
             </Button>
             <Button onClick={openCreate}>
               <Plus size={16} />
-              Добавить узел
+              {view === 'proxy' ? 'Добавить прокси' : 'Добавить узел'}
             </Button>
           </>
         }
       />
 
-      {nodes.length > 0 && (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <MetricCard
-            label="Всего"
-            value={<span className="tabular-nums">{nodes.length}</span>}
-            icon={Server}
-            accent="cyan"
-            sub={proxyNodesEnabled ? 'VPN + прокси' : 'VPN-узлы'}
-          />
-          <MetricCard
-            label="В сети"
-            value={<span className="tabular-nums">{onlineCount}</span>}
-            icon={Wifi}
-            accent="green"
-            sub={
-              nodes.length > 0
-                ? `${Math.round((onlineCount / nodes.length) * 100)}% узлов`
-                : undefined
-            }
-          />
-          <MetricCard
-            label="Не в сети"
-            value={<span className="tabular-nums">{offlineCount}</span>}
-            icon={WifiOff}
-            accent={offlineCount > 0 ? 'red' : 'default'}
-            sub={unknownCount > 0 ? `+${unknownCount} неизвестно` : 'по health check'}
-          />
-          <MetricCard
-            label="Активный"
-            value={activeNode?.name ?? '—'}
-            icon={Activity}
-            accent="amber"
-            sub={activeNode ? statusLabels[activeNode.status] : 'не выбран'}
-          />
+      <ConfirmDialogHost dialogProps={dialogProps} />
+      <FleetNav view={view} setView={go} historyEnabled={historyEnabled} proxyEnabled={proxyNodesEnabled} />
+      {nodesError && (
+        <SettingsAlert variant="danger" title="Не удалось загрузить список узлов">
+          {nodesError}
+          <Button variant="outline" size="sm" onClick={() => void reloadNodes()}>
+            Повторить
+          </Button>
+        </SettingsAlert>
+      )}
+      {syncGroupsError && view !== 'ha' && (
+        <SettingsAlert variant="warning" title="Не удалось обновить HA-группы">
+          {syncGroupsError}
+          <Button variant="outline" size="sm" disabled={refreshing} onClick={() => void reloadNodes()}>
+            Повторить
+          </Button>
+        </SettingsAlert>
+      )}
+      {loading && view !== 'nodes' && view !== 'proxy' && <Spinner label="Загрузка узлов…" />}
+      {!loading && view === 'overview' && (!nodesError || !!nodes.length) && (
+        <FleetOverview
+          {...fleet}
+          groupsKnown={syncGroupsLoaded && !syncGroupsError}
+          diagnose={() => setParams({ action: 'diagnose' })}
+        />
+      )}
+      {diagnose && !loading && (
+        <RouteCheck
+          groupsKnown={syncGroupsLoaded && !syncGroupsError}
+          onReport={(report) => {
+            if (!historyEnabled) return
+            const result = saveReport(user, report)
+            if (!result.saved) warning('Браузер не сохранил отчёт. После перезагрузки он будет недоступен.')
+            setReports((prev) => ({ ...prev, [report.nodeId]: result.reports }))
+          }}
+          nodes={nodes}
+          groups={syncGroups}
+          active={activeNode}
+          refresh={reloadNodes}
+          close={() => {
+            const next = new URLSearchParams(params)
+            next.delete('action')
+            setParams(next, { replace: true })
+          }}
+        />
+      )}
+      {view === 'map' &&
+        !loading &&
+        !syncGroupsError &&
+        (syncGroupsLoaded ? <Topology {...fleet} /> : <Spinner label="Проверка состава HA-групп…" />)}
+      {view === 'history' && (
+        <FleetHistory
+          refreshing={refreshing}
+          reports={nodes.flatMap((node) =>
+            reports[node.id]?.[0]?.createdAt === node.created_at && reports[node.id]
+              ? reports[node.id]
+              : loadReports(user, node),
+          )}
+          nodes={nodes}
+        />
+      )}
+      {view === 'settings' && (
+        <div className="fl-settings">
+          {showMtlsStatus && mtlsStatus && <MtlsCaStatusAlert status={mtlsStatus} />}
+
+          {telegramEnabled ? (
+            <NodeOfflineNotifyCard />
+          ) : (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <BellOff size={14} aria-hidden className="shrink-0" />
+              Модуль Telegram отключён — алерты offline не отправляются.{' '}
+              <Link to="/settings/modules" className="underline underline-offset-2">
+                Включить
+              </Link>
+            </p>
+          )}
         </div>
       )}
-
-      {showMtlsStatus && mtlsStatus && <MtlsCaStatusAlert status={mtlsStatus} />}
-
-      {telegramEnabled ? (
-        <NodeOfflineNotifyCard />
-      ) : (
-        <p className="flex items-center gap-2 text-xs text-muted-foreground">
-          <BellOff size={14} aria-hidden className="shrink-0" />
-          Модуль Telegram отключён — алерты offline не отправляются.{' '}
-          <Link to="/settings/modules" className="underline underline-offset-2">
-            Включить
-          </Link>
-        </p>
-      )}
-
-      <NodeSyncGroupSection
-        nodes={nodes}
-        initialGroups={syncGroups}
-        groupsLoaded={syncGroupsLoaded}
-        groupsError={syncGroupsError}
-        onGroupsChanged={applySyncGroups}
-        onRetryGroups={refreshSyncGroups}
-      />
-
+      <div className="fl-settings" hidden={view !== 'ha'}>
+        <NodeSyncGroupSection
+          onAddNode={(resume) => {
+            resumeGroup.current = resume
+            openCreate()
+          }}
+          nodes={nodes}
+          initialGroups={syncGroups}
+          groupsLoaded={syncGroupsLoaded}
+          groupsError={syncGroupsError}
+          onGroupsChanged={applySyncGroups}
+          onRetryGroups={refreshSyncGroups}
+        />
+      </div>
       {rollPolling && (
         <SettingsAlert variant="info" title="Обновление агентов">
           {rollTask?.progress_stage || rollTask?.message || 'Обновление узлов…'}
@@ -1203,371 +1272,372 @@ export default function NodesPage() {
           sshSubmitting
             ? 'Сохранение SSH...'
             : submitting
-            ? 'Сохранение узла...'
-            : bulkBusy
-              ? 'Массовая операция...'
-            : healthLoading !== null
-              ? 'Проверка здоровья узла...'
-              : confirmLoading
-                ? 'Выполнение операции...'
-                : loading
-                  ? 'Загрузка узлов...'
-                  : undefined
+              ? 'Сохранение узла...'
+              : bulkBusy
+                ? 'Массовая операция...'
+                : healthLoading !== null
+                  ? 'Проверка здоровья узла...'
+                  : confirmLoading
+                    ? 'Выполнение операции...'
+                    : loading
+                      ? 'Загрузка узлов...'
+                      : undefined
         }
       />
 
-      <Card className="overflow-hidden border-border/70">
-        <CardHeader className="border-b border-border/60 bg-muted/15 pb-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <MoreHorizontal size={18} className="text-muted-foreground" />
-                Список узлов
-              </CardTitle>
-              <CardDescription>
-                {loading
-                  ? 'Загрузка...'
-                  : nodes.length > 0
-                    ? `${filteredNodes.length} из ${nodes.length} · ${onlineCount} в сети`
-                    : 'Узлы не найдены'}
-              </CardDescription>
-            </div>
-            {nodes.length > 0 && (
-              <div
-                className="flex flex-wrap gap-1 rounded-lg border border-border/60 bg-background/80 p-1"
-                role="tablist"
-                aria-label="Фильтр по статусу"
-              >
-                {(
-                  [
-                    { value: 'all' as const, label: 'Все', count: nodes.length },
-                    { value: 'online' as const, label: 'В сети', count: onlineCount },
-                    { value: 'offline' as const, label: 'Офлайн', count: offlineCount },
-                    { value: 'unknown' as const, label: '?', count: unknownCount },
-                  ] as const
-                ).map((item) => (
-                  <Button
-                    key={item.value}
-                    type="button"
-                    role="tab"
-                    aria-selected={statusFilter === item.value}
-                    size="sm"
-                    variant={statusFilter === item.value ? 'secondary' : 'ghost'}
-                    className={cn(
-                      'h-8 gap-1.5 px-2.5 text-xs max-md:min-h-[44px] max-md:min-w-[44px]',
-                      statusFilter === item.value && 'shadow-sm',
-                    )}
-                    onClick={() => setStatusFilter(item.value)}
-                  >
-                    {item.label}
-                    <span className="tabular-nums text-foreground">{item.count}</span>
+      {(view === 'nodes' || view === 'proxy') && (
+        <Card className="fl-list">
+          <CardHeader className="fl-head">
+            <div className="fl-bar">
+              <div className="fl-tools">
+                {focusId ? (
+                  <Button variant="outline" onClick={resetFilters}>
+                    Показать все · {scoped.length}
                   </Button>
-                ))}
+                ) : (
+                  <label>
+                    <Search size={16} />
+                    <input
+                      aria-label="Поиск по узлам"
+                      type="search"
+                      value={query}
+                      placeholder="Название или IP-адрес"
+                      onChange={(e) => setQuery(e.target.value)}
+                    />
+                  </label>
+                )}
               </div>
-            )}
-          </div>
-        </CardHeader>
-        <CardContent className="pt-4">
-          {loading ? (
-            <Spinner label="Загрузка узлов..." className="py-12" />
-          ) : (
-            <>
-              {nodesError && (
-                <div className="mb-3 space-y-3">
-                  <SettingsAlert variant="danger" title="Не удалось загрузить список узлов">
-                    {nodesError}
-                  </SettingsAlert>
-                  <Button type="button" variant="outline" size="sm" onClick={() => void reloadNodes()}>
-                    Повторить
-                  </Button>
+              {scoped.length > 0 && !focusId && (
+                <div
+                  className="flex flex-wrap gap-1 rounded-lg border border-border/60 bg-background/80 p-1"
+                  role="group"
+                  aria-label="Фильтр по статусу"
+                >
+                  {(
+                    [
+                      { value: 'all' as const, label: 'Все', count: scoped.length },
+                      { value: 'online' as const, label: 'В сети', count: onlineCount },
+                      { value: 'offline' as const, label: 'Офлайн', count: offlineCount },
+                      { value: 'unknown' as const, label: 'Нет данных', count: unknownCount },
+                    ] as const
+                  ).map((item) => (
+                    <Button
+                      key={item.value}
+                      type="button"
+                      aria-pressed={statusFilter === item.value}
+                      size="sm"
+                      variant={statusFilter === item.value ? 'secondary' : 'ghost'}
+                      className={cn(
+                        'h-8 gap-1.5 px-2.5 text-xs max-md:min-h-[44px] max-md:min-w-[44px]',
+                        statusFilter === item.value && 'shadow-sm',
+                      )}
+                      onClick={() => setStatusFilter(item.value)}
+                    >
+                      {item.label}
+                      <span className="tabular-nums text-foreground">{item.count}</span>
+                    </Button>
+                  ))}
                 </div>
               )}
-              {nodes.length === 0 ? (
-                nodesError ? null : (
+            </div>
+          </CardHeader>
+          <CardContent className="pt-4">
+            {loading ? (
+              <Spinner label="Загрузка узлов..." className="py-12" />
+            ) : (
+              <>
+                {scoped.length === 0 ? (
+                  nodesError ? null : (
+                    <EmptyState
+                      icon={Server}
+                      title={view === 'proxy' ? 'Нет прокси' : 'Нет VPN-узлов'}
+                      description={
+                        view === 'proxy'
+                          ? 'Добавьте прокси и укажите назначение.'
+                          : 'Добавьте сервер с установленным агентом VPN.'
+                      }
+                      action={
+                        <Button onClick={openCreate}>
+                          <Plus size={16} />
+                          {view === 'proxy' ? 'Добавить прокси' : 'Добавить первый узел'}
+                        </Button>
+                      }
+                      className="py-8"
+                    />
+                  )
+                ) : filteredNodes.length === 0 ? (
                   <EmptyState
-                    icon={Server}
-                    title="Нет узлов"
-                    description="Добавьте первый VPN-сервер с установленным node agent для управления через панель"
+                    icon={WifiOff}
+                    title="Нет подходящих узлов"
+                    description="Сбросьте фильтр или проверьте здоровье агентов"
                     action={
-                      <Button onClick={openCreate}>
-                        <Plus size={16} />
-                        Добавить первый узел
+                      <Button variant="outline" onClick={resetFilters}>
+                        Показать все
                       </Button>
                     }
                     className="py-8"
                   />
-                )
-              ) : filteredNodes.length === 0 ? (
-            <EmptyState
-              icon={WifiOff}
-              title="Нет узлов с таким статусом"
-              description="Сбросьте фильтр или проверьте здоровье агентов"
-              action={
-                <Button variant="outline" onClick={() => setStatusFilter('all')}>
-                  Показать все
-                </Button>
-              }
-              className="py-8"
-            />
-          ) : (
-            <>
-              <NodeBulkActionsBar
-                nodes={filteredNodes}
-                selectedNodeIds={selectedNodeIds}
-                bulkBusy={bulkBusy}
-                rollingUpdating={rollingUpdating}
-                rollPolling={rollPolling}
-                onSelectAll={() => setSelectedNodeIds(filteredNodes.map((n) => n.id))}
-                onClearSelection={clearNodeSelection}
-                onBulkHealth={() => void handleBulkHealth()}
-                onBulkRollingUpdate={() => openBulkConfirm('update-agents')}
-                onBulkEnableMtls={() => openBulkConfirm('enable-mtls')}
-                onBulkDelete={() => openBulkConfirm('delete')}
-              />
+                ) : (
+                  <>
+                    <NodeBulkActionsBar
+                      nodes={filteredNodes}
+                      selectedNodeIds={selectedNodeIds}
+                      bulkBusy={bulkBusy}
+                      rollingUpdating={rollingUpdating}
+                      rollPolling={rollPolling}
+                      onSelectAll={() => setSelectedNodeIds(filteredNodes.map((n) => n.id))}
+                      onClearSelection={clearNodeSelection}
+                      onBulkHealth={() => void handleBulkHealth()}
+                      onBulkRollingUpdate={() => openBulkConfirm('update-agents')}
+                      onBulkEnableMtls={() => openBulkConfirm('enable-mtls')}
+                      onBulkDelete={() => openBulkConfirm('delete')}
+                    />
 
-              <ResponsiveDataView
-                breakpoint="wide"
-                mobile={filteredNodes.map((node) => (
-                  <NodeCard
-                    key={node.id}
-                    node={node}
-                    isActive={activeNode?.id === node.id}
-                    showProxyUi={proxyNodesEnabled}
-                    nodes={nodes}
-                    syncGroups={syncGroups}
-                    healthLoading={healthLoading === node.id}
-                    activateLoading={activateLoading === node.id}
-                    selected={selectedNodeIds.includes(node.id)}
-                    onToggleSelect={() => toggleNodeSelection(node.id)}
-                    onActivate={() => handleActivate(node)}
-                    onHealth={() => handleHealth(node)}
-                    onUpdate={() => setUpdateNodeTarget(node)}
-                    onRestart={() => handleRestartAgent(node)}
-                    onRotateKey={() => handleRotateKey(node)}
-                    onTransportChange={(transport) => handleTransportChange(node, transport)}
-                    onConfigureSsh={() => openSshDialog(node)}
-                    onEdit={() => openEdit(node)}
-                    onDelete={() => handleDelete(node)}
-                    onAssignToUsers={
-                      canAssignToUsers(node)
-                        ? () => void navigate(`/users?bulkAddNode=${node.id}`)
-                        : undefined
-                    }
-                    onProxyUpdated={() => void reloadNodes()}
-                  />
-                ))}
-                desktop={
-                  <div className="overflow-x-auto rounded-lg border border-border/50">
-                    <Table>
-                      <TableHeader>
-                        <TableRow className="hover:bg-transparent">
-                          <TableHead className="w-10 bg-muted/30">
-                            <input
-                              type="checkbox"
-                              checked={
-                                filteredNodes.length > 0 &&
-                                filteredNodes.every((n) => selectedNodeIds.includes(n.id))
-                              }
-                              ref={(el) => {
-                                if (el) {
-                                  const selectedVisible = filteredNodes.filter((n) =>
-                                    selectedNodeIds.includes(n.id),
-                                  ).length
-                                  el.indeterminate =
-                                    selectedVisible > 0 && selectedVisible < filteredNodes.length
-                                }
-                              }}
-                              onChange={() => {
-                                const allVisibleSelected =
-                                  filteredNodes.length > 0 &&
-                                  filteredNodes.every((n) => selectedNodeIds.includes(n.id))
-                                if (allVisibleSelected) {
-                                  const visibleIds = new Set(filteredNodes.map((n) => n.id))
-                                  setSelectedNodeIds((prev) =>
-                                    prev.filter((id) => !visibleIds.has(id)),
-                                  )
-                                } else {
-                                  setSelectedNodeIds((prev) => [
-                                    ...new Set([...prev, ...filteredNodes.map((n) => n.id)]),
-                                  ])
-                                }
-                              }}
-                              aria-label="Выбрать все узлы"
-                              className="h-4 w-4 rounded border"
-                            />
-                          </TableHead>
-                          <TableHead className="bg-muted/30">Имя</TableHead>
-                          <TableHead className="bg-muted/30">Адрес</TableHead>
-                          <TableHead className="bg-muted/30">IP сервера</TableHead>
-                          <TableHead className="bg-muted/30">Agent</TableHead>
-                          <TableHead className="bg-muted/30">Службы</TableHead>
-                          <TableHead className="bg-muted/30">Статус</TableHead>
-                          <TableHead className="bg-muted/30">Тип</TableHead>
-                          <TableHead className="bg-muted/30">Транспорт</TableHead>
-                          <TableHead className="bg-muted/30 text-right">Действия</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {filteredNodes.map((node) => {
-                          const isActive = activeNode?.id === node.id
-                          const meta = getNodeMeta(node)
-                          const lastSeen = formatLastSeen(node.last_seen_at)
-                          const address = node.is_local ? 'local' : `${node.host}:${node.port}`
-                          const isProxy = isProxyNode(node)
-                          const showProxyAffordance = proxyNodesEnabled && isProxy
-
-                          return (
-                            <Fragment key={node.id}>
-                              <TableRow
-                                className={cn(
-                                  'border-l-2 border-l-transparent transition-colors',
-                                  isActive && 'border-l-primary bg-primary/[0.04]',
-                                  node.status === 'offline' && !isActive && 'bg-destructive/[0.03]',
-                                )}
-                              >
-                                <TableCell>
+                    <ResponsiveDataView
+                      breakpoint="wide"
+                      mobile={filteredNodes.map((node) => (
+                        <NodeCard
+                          key={node.id}
+                          node={node}
+                          isActive={activeNode?.id === node.id}
+                          isDefault={defaultNodeId === node.id}
+                          showProxyUi={proxyNodesEnabled}
+                          nodes={nodes}
+                          syncGroups={syncGroups}
+                          healthLoading={healthLoading === node.id}
+                          activateLoading={activateLoading === node.id}
+                          selected={selectedNodeIds.includes(node.id)}
+                          onToggleSelect={() => toggleNodeSelection(node.id)}
+                          onActivate={() => handleActivate(node)}
+                          onMakeDefault={() => openConfirm('make-default', node)}
+                          onHealth={() => handleHealth(node)}
+                          onUpdate={() => setUpdateNodeTarget(node)}
+                          onRestart={() => handleRestartAgent(node)}
+                          onRotateKey={() => handleRotateKey(node)}
+                          onTransportChange={(transport) => handleTransportChange(node, transport)}
+                          onConfigureSsh={() => openSshDialog(node)}
+                          onEdit={() => openEdit(node)}
+                          onDelete={() => handleDelete(node)}
+                          onAssignToUsers={
+                            canAssignToUsers(node) ? () => void navigate(`/users?bulkAddNode=${node.id}`) : undefined
+                          }
+                          onProxyUpdated={() => void reloadNodes()}
+                        />
+                      ))}
+                      desktop={
+                        <div className="overflow-x-auto rounded-lg border border-border/50">
+                          <Table>
+                            <TableHeader>
+                              <TableRow className="hover:bg-transparent">
+                                <TableHead className="w-10 bg-muted/30">
                                   <input
                                     type="checkbox"
-                                    checked={selectedNodeIds.includes(node.id)}
-                                    onChange={() => toggleNodeSelection(node.id)}
-                                    aria-label={`Выбрать ${node.name}`}
+                                    checked={
+                                      filteredNodes.length > 0 &&
+                                      filteredNodes.every((n) => selectedNodeIds.includes(n.id))
+                                    }
+                                    ref={(el) => {
+                                      if (el) {
+                                        const selectedVisible = filteredNodes.filter((n) =>
+                                          selectedNodeIds.includes(n.id),
+                                        ).length
+                                        el.indeterminate = selectedVisible > 0 && selectedVisible < filteredNodes.length
+                                      }
+                                    }}
+                                    onChange={() => {
+                                      const allVisibleSelected =
+                                        filteredNodes.length > 0 &&
+                                        filteredNodes.every((n) => selectedNodeIds.includes(n.id))
+                                      if (allVisibleSelected) {
+                                        const visibleIds = new Set(filteredNodes.map((n) => n.id))
+                                        setSelectedNodeIds((prev) => prev.filter((id) => !visibleIds.has(id)))
+                                      } else {
+                                        setSelectedNodeIds((prev) => [
+                                          ...new Set([...prev, ...filteredNodes.map((n) => n.id)]),
+                                        ])
+                                      }
+                                    }}
+                                    aria-label="Выбрать все узлы"
                                     className="h-4 w-4 rounded border"
                                   />
-                                </TableCell>
-                                <TableCell className="font-medium">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-[15px] font-semibold tracking-tight">
-                                      {node.name}
-                                    </span>
-                                    {isProxy && (
-                                      <Badge
-                                        variant="outline"
-                                        className="border-amber-500/40 text-[10px] text-amber-800 dark:text-amber-100"
-                                      >
-                                        Прокси
-                                      </Badge>
-                                    )}
-                                    {isProxy && !proxyNodesEnabled && (
-                                      <Badge variant="secondary" className="text-[10px]">
-                                        модуль выкл
-                                      </Badge>
-                                    )}
-                                    {showProxyAffordance && (
-                                      <ProxyLinkBadge
-                                        linkedVpnNodeId={node.linked_vpn_node_id}
-                                        nodes={nodes}
-                                        syncGroups={syncGroups}
-                                        showUnlinked
-                                      />
-                                    )}
-                                    {isActive && (
-                                      <Badge variant="default" className="text-[10px]">
-                                        <Check size={10} />
-                                        активный
-                                      </Badge>
-                                    )}
-                                  </div>
-                                </TableCell>
-                                <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
-                                  {address}
-                                </TableCell>
-                                <TableCell className="font-mono text-xs tabular-nums">
-                                  {meta.serverIp ?? '—'}
-                                </TableCell>
-                                <TableCell className="font-mono text-xs tabular-nums">
-                                  {meta.agentVersion ?? '—'}
-                                </TableCell>
-                                <TableCell className="text-xs tabular-nums">
-                                  {meta.servicesLabel ?? '—'}
-                                </TableCell>
-                                <TableCell>
-                                  <NodeStatusBadge status={node.status} />
-                                  {lastSeen && (
-                                    <div className="mt-1 text-[10px] text-muted-foreground">
-                                      {lastSeen}
-                                    </div>
-                                  )}
-                                  {node.status === 'offline' && meta.lastError && (
-                                    <div
-                                      className="mt-1 max-w-xs text-[10px] text-destructive"
-                                      title={meta.lastError}
-                                    >
-                                      {isWrongVersionSslError(meta.lastError)
-                                        ? 'Протокол не совпал: панель и агент ходят по-разному (HTTP и HTTPS). Смените «Способ связи» в действиях узла.'
-                                        : meta.lastError}
-                                    </div>
-                                  )}
-                                </TableCell>
-                                <TableCell>
-                                  {node.is_local ? (
-                                    <Badge variant="secondary">Локальный</Badge>
-                                  ) : (
-                                    <Badge variant="outline">
-                                      <Globe size={10} />
-                                      Удалённый
-                                    </Badge>
-                                  )}
-                                </TableCell>
-                                <TableCell>
-                                  <NodeTransportBadge node={node} />
-                                </TableCell>
-                                <TableCell>
-                                  <NodeActions
-                                    node={node}
-                                    isActive={isActive}
-                                    isReplica={isNodeHaReplica(node.id, syncGroups)}
-                                    isProxy={isProxy}
-                                    healthLoading={healthLoading === node.id}
-                                    activateLoading={activateLoading === node.id}
-                                    onActivate={() => handleActivate(node)}
-                                    onHealth={() => handleHealth(node)}
-                                    onUpdate={() => setUpdateNodeTarget(node)}
-                                    onRestart={() => handleRestartAgent(node)}
-                                    onRotateKey={() => handleRotateKey(node)}
-                                    onTransportChange={(transport) =>
-                                      handleTransportChange(node, transport)
-                                    }
-                                    onConfigureSsh={() => openSshDialog(node)}
-                                    onEdit={() => openEdit(node)}
-                                    onDelete={() => handleDelete(node)}
-                                    onAssignToUsers={
-                                      canAssignToUsers(node)
-                                        ? () => void navigate(`/users?bulkAddNode=${node.id}`)
-                                        : undefined
-                                    }
-                                    compact
-                                  />
-                                </TableCell>
+                                </TableHead>
+                                <TableHead className="bg-muted/30">Имя</TableHead>
+                                <TableHead className="bg-muted/30">Адрес</TableHead>
+                                <TableHead className="bg-muted/30">IP сервера</TableHead>
+                                <TableHead className="bg-muted/30">Agent</TableHead>
+                                <TableHead className="bg-muted/30">Службы</TableHead>
+                                <TableHead className="bg-muted/30">Статус</TableHead>
+                                <TableHead className="bg-muted/30">Тип</TableHead>
+                                <TableHead className="bg-muted/30">Транспорт</TableHead>
+                                <TableHead className="bg-muted/30 text-right">Действия</TableHead>
                               </TableRow>
-                              {showProxyAffordance && (
-                                <TableRow>
-                                  <TableCell colSpan={10} className="bg-muted/20 py-3">
-                                    <ProxyNodePanel
-                                      node={node}
-                                      nodes={nodes}
-                                      syncGroups={syncGroups}
-                                      onUpdated={() => void reloadNodes()}
-                                    />
-                                  </TableCell>
-                                </TableRow>
-                              )}
-                            </Fragment>
-                          )
-                        })}
-                      </TableBody>
-                    </Table>
-                  </div>
-                }
-                mobileClassName="space-y-4"
-                desktopClassName="overflow-x-auto"
-              />
-            </>
-              )}
-            </>
-          )}
-        </CardContent>
-      </Card>
+                            </TableHeader>
+                            <TableBody>
+                              {filteredNodes.map((node) => {
+                                const isActive = activeNode?.id === node.id
+                                const meta = getNodeMeta(node)
+                                const lastSeen = formatLastSeen(node.last_seen_at)
+                                const address = node.is_local ? 'local' : `${node.host}:${node.port}`
+                                const isProxy = isProxyNode(node)
+                                const showProxyAffordance = proxyNodesEnabled && isProxy
 
+                                return (
+                                  <Fragment key={node.id}>
+                                    <TableRow
+                                      className={cn(
+                                        'border-l-2 border-l-transparent transition-colors',
+                                        isActive && 'border-l-primary bg-primary/[0.04]',
+                                        node.status === 'offline' && !isActive && 'bg-destructive/[0.03]',
+                                      )}
+                                    >
+                                      <TableCell>
+                                        <input
+                                          type="checkbox"
+                                          checked={selectedNodeIds.includes(node.id)}
+                                          onChange={() => toggleNodeSelection(node.id)}
+                                          aria-label={`Выбрать ${node.name}`}
+                                          className="h-4 w-4 rounded border"
+                                        />
+                                      </TableCell>
+                                      <TableCell className="font-medium">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="text-[15px] font-semibold tracking-tight">{node.name}</span>
+                                          {isProxy && (
+                                            <Badge
+                                              variant="outline"
+                                              className="border-amber-500/40 text-[10px] text-amber-800 dark:text-amber-100"
+                                            >
+                                              Прокси
+                                            </Badge>
+                                          )}
+                                          {isProxy && !proxyNodesEnabled && (
+                                            <Badge variant="secondary" className="text-[10px]">
+                                              модуль выкл
+                                            </Badge>
+                                          )}
+                                          {showProxyAffordance && (
+                                            <ProxyLinkBadge
+                                              linkedVpnNodeId={node.linked_vpn_node_id}
+                                              nodes={nodes}
+                                              syncGroups={syncGroups}
+                                              showUnlinked
+                                            />
+                                          )}
+                                          {isActive && (
+                                            <Badge variant="default" className="text-[10px]">
+                                              <Check size={10} />
+                                              открыт у вас
+                                            </Badge>
+                                          )}
+                                          {defaultNodeId === node.id && (
+                                            <Badge variant="secondary" className="text-[10px]">
+                                              <Star size={10} />
+                                              основной для пользователей
+                                            </Badge>
+                                          )}
+                                        </div>
+                                      </TableCell>
+                                      <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
+                                        {address}
+                                      </TableCell>
+                                      <TableCell className="font-mono text-xs tabular-nums">
+                                        {meta.serverIp ?? '—'}
+                                      </TableCell>
+                                      <TableCell className="font-mono text-xs tabular-nums">
+                                        {meta.agentVersion ?? '—'}
+                                      </TableCell>
+                                      <TableCell className="text-xs tabular-nums">
+                                        {meta.servicesLabel ?? '—'}
+                                      </TableCell>
+                                      <TableCell>
+                                        <NodeStatusBadge status={node.status} />
+                                        {lastSeen && (
+                                          <div className="mt-1 text-[10px] text-muted-foreground">{lastSeen}</div>
+                                        )}
+                                        {node.status === 'offline' && meta.lastError && (
+                                          <div
+                                            className="mt-1 max-w-xs text-[10px] text-destructive"
+                                            title={meta.lastError}
+                                          >
+                                            {isWrongVersionSslError(meta.lastError)
+                                              ? 'Протокол не совпал: панель и агент ходят по-разному (HTTP и HTTPS). Смените «Способ связи» в действиях узла.'
+                                              : meta.lastError}
+                                          </div>
+                                        )}
+                                      </TableCell>
+                                      <TableCell>
+                                        {node.is_local ? (
+                                          <Badge variant="secondary">Локальный</Badge>
+                                        ) : (
+                                          <Badge variant="outline">
+                                            <Globe size={10} />
+                                            Удалённый
+                                          </Badge>
+                                        )}
+                                      </TableCell>
+                                      <TableCell>
+                                        <NodeTransportBadge node={node} />
+                                      </TableCell>
+                                      <TableCell>
+                                        <NodeActions
+                                          node={node}
+                                          isActive={isActive}
+                                          isDefault={defaultNodeId === node.id}
+                                          isReplica={isNodeHaReplica(node.id, syncGroups)}
+                                          isProxy={isProxy}
+                                          healthLoading={healthLoading === node.id}
+                                          activateLoading={activateLoading === node.id}
+                                          onActivate={() => handleActivate(node)}
+                                          onMakeDefault={() => openConfirm('make-default', node)}
+                                          onHealth={() => handleHealth(node)}
+                                          onUpdate={() => setUpdateNodeTarget(node)}
+                                          onRestart={() => handleRestartAgent(node)}
+                                          onRotateKey={() => handleRotateKey(node)}
+                                          onTransportChange={(transport) => handleTransportChange(node, transport)}
+                                          onConfigureSsh={() => openSshDialog(node)}
+                                          onEdit={() => openEdit(node)}
+                                          onDelete={() => handleDelete(node)}
+                                          onAssignToUsers={
+                                            canAssignToUsers(node)
+                                              ? () => void navigate(`/users?bulkAddNode=${node.id}`)
+                                              : undefined
+                                          }
+                                          compact
+                                        />
+                                      </TableCell>
+                                    </TableRow>
+                                    {showProxyAffordance && (
+                                      <TableRow>
+                                        <TableCell colSpan={10} className="bg-muted/20 py-3">
+                                          <ProxyNodePanel
+                                            node={node}
+                                            nodes={nodes}
+                                            syncGroups={syncGroups}
+                                            onUpdated={() => void reloadNodes()}
+                                          />
+                                        </TableCell>
+                                      </TableRow>
+                                    )}
+                                  </Fragment>
+                                )
+                              })}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      }
+                      mobileClassName="space-y-4"
+                      desktopClassName="overflow-x-auto"
+                    />
+                  </>
+                )}
+              </>
+            )}
+          </CardContent>
+        </Card>
+      )}
+      {view === 'proxy' && !loading && (
+        <ProxyHubView embedded onDirtyChange={setRemotesDirty} proxyId={focusId || undefined} />
+      )}
       <Dialog
         open={showDialog}
         onOpenChange={(open) => {
@@ -1576,14 +1646,20 @@ export default function NodesPage() {
       >
         <DialogContent
           className={cn(
-            'gap-0 overflow-hidden p-0 sm:max-w-lg',
+            'nx-node flex flex-col gap-0 overflow-hidden p-0 sm:max-w-lg',
             !editing && createTransport === 'ssh' && 'sm:max-w-xl',
           )}
         >
           <DialogHeader className="space-y-1 border-b border-border/60 px-6 py-4">
             <DialogTitle className="flex items-center gap-2">
               {editing ? <Pencil size={18} /> : <Plus size={18} />}
-              {editing ? 'Редактировать узел' : 'Добавить узел'}
+              {nodeKind === 'proxy'
+                ? editing
+                  ? 'Изменить прокси'
+                  : 'Добавить прокси'
+                : editing
+                  ? 'Изменить VPN-узел'
+                  : 'Добавить VPN-узел'}
             </DialogTitle>
             <DialogDescription>
               {editing
@@ -1598,24 +1674,48 @@ export default function NodesPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <form noValidate onSubmit={handleSubmit} className="flex max-h-[min(80vh,720px)] flex-col">
-            <div className="space-y-5 overflow-y-auto px-6 py-4">
-              {!editing && (
-                <div
-                  className={cn(
-                    'grid gap-3',
-                    proxyNodesEnabled ? 'sm:grid-cols-2' : 'grid-cols-1',
+          <form noValidate onSubmit={handleSubmit} className="flex min-h-0 flex-col">
+            <div className="fl-step px-6 py-3" role="status">
+              <strong>{preview ? '2 из 2 · Проверка параметров' : '1 из 2 · Параметры узла'}</strong>
+            </div>
+            {preview && (
+              <div className="fl-preview overflow-y-auto">
+                <div className="nx-summary">
+                  <b>
+                    {name.trim()} · {nodeKind === 'proxy' ? 'Прокси' : 'VPN'}
+                  </b>
+                  {editing && editing.name !== name.trim() && <p>Прежнее имя · {editing.name}</p>}
+                  {editing && !editing.is_local && (editing.host !== host || editing.port !== port) && (
+                    <p>
+                      Было · {editing.host}:{editing.port}
+                    </p>
                   )}
-                >
+                  {editing && nodeKind === 'vpn' && <p>Имя в портале · {portalLabel.trim() || name.trim()}</p>}
+                  {nodeKind === 'proxy' && (
+                    <p>
+                      Привязка ·{' '}
+                      {proxyLinkSelectorOptions(nodes, syncGroups).find((opt) => opt.key === linkSelectorValue)
+                        ?.label || 'нет'}
+                    </p>
+                  )}
+                  <p>
+                    {editing?.is_local
+                      ? 'Локальный сервер'
+                      : host.trim() + ':' + port + ' · ' + (editing?.transport || createTransport).toUpperCase()}
+                  </p>
+                  {editing && !editing.is_local && <p>{apiKey ? 'Ключ будет заменён' : 'Ключ сохранится'}</p>}
+                </div>
+              </div>
+            )}
+            <div hidden={preview} className="nx-fields space-y-5 overflow-y-auto px-6 py-4">
+              {!editing && (
+                <div className={cn('grid gap-3', proxyNodesEnabled ? 'sm:grid-cols-2' : 'grid-cols-1')}>
                   {proxyNodesEnabled && (
                     <div className="grid gap-1.5">
                       <Label htmlFor="node-kind" className="text-xs text-muted-foreground">
                         Тип
                       </Label>
-                      <Select
-                        value={nodeKind}
-                        onValueChange={(value) => handleNodeKindChange(value as NodeKind)}
-                      >
+                      <Select value={nodeKind} onValueChange={(value) => handleNodeKindChange(value as NodeKind)}>
                         <SelectTrigger id="node-kind">
                           <SelectValue />
                         </SelectTrigger>
@@ -1671,9 +1771,9 @@ export default function NodesPage() {
                 <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-100">
                   <p className="font-medium">HTTP — связь открытым текстом</p>
                   <p className="mt-1">
-                    API-ключ и данные узла идут без шифрования. Агент должен быть доступен панели на
-                    порту {VPN_DEFAULT_PORT}. После добавления переключите узел на «HTTPS + mTLS» —
-                    панель сама выдаст сертификаты, — или выберите SSH-туннель.
+                    API-ключ и данные узла идут без шифрования. Агент должен быть доступен панели на порту{' '}
+                    {VPN_DEFAULT_PORT}. После добавления переключите узел на «HTTPS + mTLS» — панель сама выдаст
+                    сертификаты, — или выберите SSH-туннель.
                   </p>
                 </div>
               )}
@@ -1700,15 +1800,11 @@ export default function NodesPage() {
                 <p className="text-xs text-muted-foreground">Хост и порт локального узла задаёт панель.</p>
               )}
               {editing && !editing.is_local && (
-                <p className="text-xs text-muted-foreground">
-                  API-ключ оставьте пустым, если не меняете.
-                </p>
+                <p className="text-xs text-muted-foreground">API-ключ оставьте пустым, если не меняете.</p>
               )}
 
               <section className="space-y-3">
-                <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                  Узел
-                </p>
+                <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Узел</p>
                 <div className="grid gap-3">
                   <div className="grid gap-1.5">
                     <Label htmlFor="node-name">Имя</Label>
@@ -1717,11 +1813,7 @@ export default function NodesPage() {
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder={
-                        editing?.is_local
-                          ? 'Локальный сервер'
-                          : nodeKind === 'proxy'
-                            ? 'proxy-ru-1'
-                            : 'vpn-eu-1'
+                        editing?.is_local ? 'Локальный сервер' : nodeKind === 'proxy' ? 'proxy-ru-1' : 'vpn-eu-1'
                       }
                     />
                   </div>
@@ -1754,11 +1846,7 @@ export default function NodesPage() {
                             onChange={(e) => {
                               const next = e.target.value
                               setHost(next)
-                              if (
-                                !editing &&
-                                createTransport === 'ssh' &&
-                                !createSshForm.ssh_host.trim()
-                              ) {
+                              if (!editing && createTransport === 'ssh' && !createSshForm.ssh_host.trim()) {
                                 setCreateSshForm((prev) => ({ ...prev, ssh_host: next }))
                               }
                             }}
@@ -1790,8 +1878,7 @@ export default function NodesPage() {
                       </div>
                     </>
                   )}
-                  {((editing && isProxyNode(editing)) ||
-                    (!editing && proxyNodesEnabled && nodeKind === 'proxy')) && (
+                  {((editing && isProxyNode(editing)) || (!editing && proxyNodesEnabled && nodeKind === 'proxy')) && (
                     <ProxyLinkSelect
                       value={linkSelectorValue}
                       onChange={setLinkSelectorValue}
@@ -1807,9 +1894,7 @@ export default function NodesPage() {
               {!editing && createTransport === 'ssh' && (
                 <section className="space-y-3 rounded-lg border border-border/70 bg-muted/15 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                      SSH-туннель
-                    </p>
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">SSH-туннель</p>
                     <a
                       href={NODE_SSH_TRANSPORT_DOCS_URL}
                       target="_blank"
@@ -1866,9 +1951,7 @@ export default function NodesPage() {
                     <Input
                       id="create-ssh-username"
                       value={createSshForm.ssh_username}
-                      onChange={(e) =>
-                        setCreateSshForm((prev) => ({ ...prev, ssh_username: e.target.value }))
-                      }
+                      onChange={(e) => setCreateSshForm((prev) => ({ ...prev, ssh_username: e.target.value }))}
                       placeholder="root"
                       disabled={submitting}
                     />
@@ -1878,9 +1961,7 @@ export default function NodesPage() {
                     <Textarea
                       id="create-ssh-private-key"
                       value={createSshForm.ssh_private_key}
-                      onChange={(e) =>
-                        setCreateSshForm((prev) => ({ ...prev, ssh_private_key: e.target.value }))
-                      }
+                      onChange={(e) => setCreateSshForm((prev) => ({ ...prev, ssh_private_key: e.target.value }))}
                       placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
                       className="min-h-28 font-mono text-xs"
                       disabled={submitting}
@@ -1892,18 +1973,14 @@ export default function NodesPage() {
                       id="create-ssh-passphrase"
                       type="password"
                       value={createSshForm.ssh_passphrase}
-                      onChange={(e) =>
-                        setCreateSshForm((prev) => ({ ...prev, ssh_passphrase: e.target.value }))
-                      }
+                      onChange={(e) => setCreateSshForm((prev) => ({ ...prev, ssh_passphrase: e.target.value }))}
                       placeholder="Необязательно"
                       disabled={submitting}
                     />
                   </div>
                   <div className="grid gap-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <Label htmlFor="create-ssh-host-key-fingerprint">
-                        Отпечаток SSH-сервера (SHA256)
-                      </Label>
+                      <Label htmlFor="create-ssh-host-key-fingerprint">Отпечаток SSH-сервера (SHA256)</Label>
                       <Button
                         type="button"
                         variant="outline"
@@ -1940,12 +2017,19 @@ export default function NodesPage() {
               <Button type="button" variant="outline" onClick={closeDialog} disabled={submitting}>
                 Отмена
               </Button>
+              {preview && (
+                <Button type="button" variant="outline" onClick={() => setPreview(false)} disabled={submitting}>
+                  Назад
+                </Button>
+              )}
               <Button type="submit" disabled={submitting}>
                 {submitting ? (
                   <>
                     <Loader2 size={16} className="animate-spin" />
                     Сохранение...
                   </>
+                ) : !preview ? (
+                  'Проверить'
                 ) : editing ? (
                   'Сохранить'
                 ) : (
@@ -1980,9 +2064,7 @@ export default function NodesPage() {
       >
         <div className="grid gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground">
-              Туннель к agent на 127.0.0.1 · порт узла
-            </p>
+            <p className="text-xs text-muted-foreground">Туннель к agent на 127.0.0.1 · порт узла</p>
             <a
               href={NODE_SSH_TRANSPORT_DOCS_URL}
               target="_blank"
@@ -2090,28 +2172,24 @@ export default function NodesPage() {
             </div>
             {sshDialogNode?.ssh_host_key_fingerprint ? (
               <p className="text-xs text-muted-foreground">
-                Закреплённый отпечаток:{' '}
-                <span className="font-mono">{sshDialogNode.ssh_host_key_fingerprint}</span>
+                Закреплённый отпечаток: <span className="font-mono">{sshDialogNode.ssh_host_key_fingerprint}</span>
               </p>
             ) : (
               <p className="text-xs text-muted-foreground">
-                Отпечаток ещё не подтверждён — панель не подключится к узлу, пока вы не подтвердите
-                отпечаток сервера.
+                Отпечаток ещё не подтверждён — панель не подключится к узлу, пока вы не подтвердите отпечаток сервера.
               </p>
             )}
             <Input
               id="ssh-host-key-fingerprint"
               value={sshForm.ssh_host_key_fingerprint}
-              onChange={(e) =>
-                setSshForm((prev) => ({ ...prev, ssh_host_key_fingerprint: e.target.value }))
-              }
+              onChange={(e) => setSshForm((prev) => ({ ...prev, ssh_host_key_fingerprint: e.target.value }))}
               placeholder="SHA256:…"
               className="font-mono text-xs"
               disabled={sshSubmitting}
             />
             <p className="text-xs text-muted-foreground">
-              Сверьте с сервером: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. Если хост и
-              порт не меняются, поле можно оставить пустым.
+              Сверьте с сервером: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub. Если хост и порт не меняются, поле
+              можно оставить пустым.
             </p>
             {sshHostKeyNotice && (
               <SettingsAlert variant="warning" title="Подтвердите отпечаток SSH-сервера">
@@ -2142,7 +2220,9 @@ export default function NodesPage() {
                     : 'Вернуть узел на HTTP?'
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить node agent?'
-                    : ''
+                    : confirmAction === 'make-default'
+                      ? 'Сделать узел основным для пользователей?'
+                      : ''
         }
         description={
           confirmTarget ? (
@@ -2152,9 +2232,7 @@ export default function NodesPage() {
             </>
           ) : undefined
         }
-        confirmPhrase={
-          confirmAction === 'delete' && confirmTarget?.client_count ? confirmTarget.name : undefined
-        }
+        confirmPhrase={confirmAction === 'delete' && confirmTarget?.client_count ? confirmTarget.name : undefined}
         confirmPhraseLabel="Введите имя узла, чтобы подтвердить удаление"
         alert={
           confirmAction === 'delete'
@@ -2177,8 +2255,8 @@ export default function NodesPage() {
                       title: 'Только флаг в панели',
                       children: (
                         <>
-                          Панель начнёт ходить к proxy_agent по HTTPS. Сертификаты на RU-прокси
-                          ставятся вручную — панель их не provision’ит.{' '}
+                          Панель начнёт ходить к proxy_agent по HTTPS. Сертификаты на RU-прокси ставятся вручную —
+                          панель их не provision’ит.{' '}
                           <a
                             href={DOCS.proxyAgent}
                             target="_blank"
@@ -2227,7 +2305,14 @@ export default function NodesPage() {
                         children:
                           'Node agent перезапустится через несколько секунд (~5–30 сек). VPN-службы на узле не затрагиваются.',
                       }
-                    : undefined
+                    : confirmAction === 'make-default'
+                      ? {
+                          variant: 'warning',
+                          title: confirmTarget?.status === 'offline' ? 'Узел сейчас не в сети' : 'Изменится у всех',
+                          children:
+                            'Пользователи будут создавать новые конфиги на этом узле. На него же перейдут Telegram-бот, Mini App и публичные ссылки на маршруты. Уже выданные конфиги останутся на своих узлах, у администраторов открытый узел не изменится.',
+                        }
+                      : undefined
         }
         confirmLabel={
           confirmAction === 'delete'
@@ -2246,7 +2331,9 @@ export default function NodesPage() {
                       : 'Вернуть HTTP'
                   : confirmAction === 'restart-agent'
                     ? 'Перезапустить'
-                    : 'Подтвердить'
+                    : confirmAction === 'make-default'
+                      ? 'Сделать основным для пользователей'
+                      : 'Подтвердить'
         }
         destructive={confirmAction === 'delete'}
         loading={confirmLoading}
@@ -2269,9 +2356,7 @@ export default function NodesPage() {
         }
         description={
           bulkConfirmAction === 'delete' ? (
-            <>
-              {bulkDeleteTargets.map((node) => `${node.name} (клиентов: ${node.client_count ?? 0})`).join(', ')}
-            </>
+            <>{bulkDeleteTargets.map((node) => `${node.name} (клиентов: ${node.client_count ?? 0})`).join(', ')}</>
           ) : bulkConfirmAction === 'update-agents' ? (
             <>
               Узлы:{' '}
@@ -2283,10 +2368,7 @@ export default function NodesPage() {
               . Агент на каждом узле обновится и перезапустится, VPN-службы не затрагиваются.
             </>
           ) : bulkConfirmAction === 'enable-mtls' ? (
-            <>
-              Node agent на каждом узле будет перезапущен (~5–30 сек). Связь может кратковременно
-              прерваться.
-            </>
+            <>Node agent на каждом узле будет перезапущен (~5–30 сек). Связь может кратковременно прерваться.</>
           ) : undefined
         }
         alert={
@@ -2300,15 +2382,12 @@ export default function NodesPage() {
               ? {
                   variant: 'warning',
                   title: 'Перезапуск node agent',
-                  children:
-                    'Операция выполняется последовательно для каждого выбранного узла без mTLS.',
+                  children: 'Операция выполняется последовательно для каждого выбранного узла без mTLS.',
                 }
               : undefined
         }
         confirmPhrase={
-          bulkConfirmAction === 'delete' && bulkDeleteTargets.some((node) => node.client_count)
-            ? 'УДАЛИТЬ'
-            : undefined
+          bulkConfirmAction === 'delete' && bulkDeleteTargets.some((node) => node.client_count) ? 'УДАЛИТЬ' : undefined
         }
         confirmLabel={
           bulkConfirmAction === 'delete'
@@ -2329,11 +2408,7 @@ export default function NodesPage() {
         onOpenChange={(open) => {
           if (!open) setHaDeleteBlockedNodes([])
         }}
-        title={
-          haDeleteBlockedNodes.length === 1
-            ? 'Невозможно удалить узел'
-            : 'Невозможно удалить выбранные узлы'
-        }
+        title={haDeleteBlockedNodes.length === 1 ? 'Невозможно удалить узел' : 'Невозможно удалить выбранные узлы'}
         description={
           haDeleteBlockedNodes.length === 1 ? (
             <>

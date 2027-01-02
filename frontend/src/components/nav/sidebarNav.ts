@@ -10,7 +10,6 @@ import {
   MessageSquare,
   Network,
   Send,
-  Server,
   Settings,
   Settings2,
   Shield,
@@ -56,7 +55,7 @@ const PINNED: SidebarNavItem[] = [
   },
   {
     to: '/messages',
-    label: 'Сообщения',
+    label: 'Обращения',
     icon: MessageSquare,
     end: false,
     adminOnly: true,
@@ -81,9 +80,17 @@ const GROUPS: SidebarNavGroup[] = [
     label: 'Сеть',
     defaultOpen: true,
     items: [
-      { to: '/nodes', label: 'Узлы', icon: Server, end: false, adminOnly: true, featureKey: 'nodes' },
-      { to: '/proxy', label: 'Прокси', icon: Network, end: false, adminOnly: true, featureKey: 'proxy_nodes' },
+      {
+        to: '/nodes',
+        label: 'Инфраструктура',
+        icon: Network,
+        end: false,
+        adminOnly: true,
+        featureKey: null,
+        featureAnyOf: ['nodes', 'proxy_nodes'],
+      },
       { to: '/routing', label: 'Маршрутизация', icon: GitBranch, end: false, adminOnly: true, featureKey: 'routing' },
+      { to: '/dns', label: 'DNS', icon: Globe, end: true, adminOnly: true, featureKey: 'openvpn' },
     ],
   },
   {
@@ -127,6 +134,8 @@ function isSidebarNavItemVisible(
   userRole: string | undefined,
   isEnabled: (key: string) => boolean,
 ): boolean {
+  // Остальные вкладки «Наблюдения» доступны только администратору.
+  if (item.to === '/monitoring' && userRole !== 'admin') return isEnabled('traffic_sync')
   if (item.featureAnyOf?.length) {
     if (!item.featureAnyOf.some((key) => isEnabled(key))) return false
   } else if (item.featureKey && !isEnabled(item.featureKey)) {
@@ -141,13 +150,31 @@ export function getVisibleSidebarNav(
   isEnabled: (key: string) => boolean,
 ): SidebarNav {
   return {
-    pinned: PINNED.filter((item) => isSidebarNavItemVisible(item, userRole, isEnabled)),
+    pinned: PINNED.filter((item) => isSidebarNavItemVisible(item, userRole, isEnabled))
+      .map((item) => item.to === '/' && userRole !== 'admin' ? { ...item, label: 'Мои конфиги' } : item),
     groups: GROUPS.map((group) => ({
       ...group,
       items: group.items.filter((item) => isSidebarNavItemVisible(item, userRole, isEnabled)),
     })).filter((group) => group.items.length > 0),
     footer: isSidebarNavItemVisible(FOOTER, userRole, isEnabled) ? FOOTER : null,
   }
+}
+
+/** На общих страницах смена активного узла не влияет на показанные данные. */
+export function showNodeSelector(pathname: string, role: string | undefined, search = ''): boolean {
+  const path = pathname.toLowerCase().replace(/\/+$/, '') || '/'
+  if (path === '/') return role === 'admin'
+  if (/^\/(users|messages|subscription|telegram|nodes)(\/|$)/.test(path)) return false
+  if (path === '/settings' || path.startsWith('/settings/')) {
+    if (role !== 'admin') return false
+    const params = new URLSearchParams(search)
+    const part = params.get('part')
+    return (path === '/settings' && params.get('scope') === 'node') ||
+      (path === '/settings/maintenance' && part !== 'storage') ||
+      (path === '/settings/backup' && part === 'nodeBackup') ||
+      (path === '/settings/config_delivery' && part === 'routes')
+  }
+  return true
 }
 
 /** Активность пункта — как у NavLink с его `end`. */

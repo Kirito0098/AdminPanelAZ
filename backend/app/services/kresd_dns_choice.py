@@ -13,9 +13,19 @@ the resolvers instead of writing setup keys that nothing would pick up.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
+import secrets
+import socket
+import stat
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from ipaddress import ip_address
+from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException, status
+from pydantic import BaseModel, Field, model_validator
 
 from app.services.antizapret_settings import split_setup_value
 
@@ -165,3 +175,136 @@ def vpn_option_for_choice(antizapret: int, vpn_dns_in_file: int) -> int:
     if vpn_dns_in_file == antizapret:
         return 1
     return 2
+
+# Only replace a known resolver target. Other rules (RPZ, proxy and alternative DNS)
+# and manually edited policy calls must remain untouched.
+_TARGETS = ("antizapret", "vpn")
+_DNS_POLICY = re.compile(
+    r"^(?P<indent>[ \t]*)policy\.add\(policy\.all\("
+    r"(?:upstream\((?P<default>antizapret|vpn)_dns\)\)\)"
+    r"|policy\.FORWARD\(\{(?P<addresses>[0-9a-fA-F:., ']+)\}\)\)\) -- AdminPanelAZ:(?P<custom>antizapret|vpn|inherit))"
+    r"(?P<end>[ \t]*)$",
+    re.MULTILINE,
+)
+_IPV6_DISABLED = re.compile(r"^\s*net\.ipv6\s*=\s*false\b", re.MULTILINE)
+
+
+def normalize_addresses(values: list[str]) -> list[str]:
+    if not values or len(values) > 16:
+        raise KresdDnsChoiceError("Укажите от 1 до 16 DNS-серверов")
+    normalized: list[str] = []
+    for value in values:
+        try:
+            address = ip_address(value.strip())
+        except ValueError as exc:
+            raise KresdDnsChoiceError("Укажите IPv4 или IPv6 без порта и протокола") from exc
+        if "%" in value or address.is_unspecified or address.is_multicast or str(address) == "255.255.255.255":
+            raise KresdDnsChoiceError("Недопустимый адрес DNS-сервера")
+        if str(address) in normalized:
+            raise KresdDnsChoiceError("Этот адрес уже указан")
+        normalized.append(str(address))
+    return normalized
+
+
+class ResolverChoice(BaseModel):
+    antizapret: Annotated[int, Field(ge=1, le=7)] | Literal["custom"]
+    vpn: Annotated[int, Field(ge=1, le=2)] | Literal["custom"]
+    custom: dict[Literal["antizapret", "vpn"], list[str]] | None = None
+
+    @model_validator(mode="after")
+    def check_custom(self) -> ResolverChoice:
+        self.custom = {
+            key: normalize_addresses((self.custom or {}).get(key, []))
+            for key in _TARGETS if getattr(self, key) == "custom"
+        } or None
+        return self
+
+
+def _target(match: re.Match[str]) -> str:
+    name = match["default"] or match["custom"]
+    return "vpn" if name == "inherit" else name
+
+
+def custom_dns_state(content: str) -> dict[str, Any]:
+    matches = list(_DNS_POLICY.finditer(content))
+    supported = sorted(map(_target, matches)) == list(_TARGETS)
+    custom: dict[str, list[str]] = {}
+    inherited = False
+    for match in matches:
+        if not match["custom"]:
+            continue
+        if match["custom"] == "inherit":
+            inherited = True
+        else:
+            custom[_target(match)] = [s.strip(" '") for s in match["addresses"].split(",")]
+    return {
+        "custom_supported": supported,
+        "custom": custom,
+        "inherited": inherited,
+        "ipv6_disabled": bool(_IPV6_DISABLED.search(content)),
+    }
+
+
+def with_custom_dns(content: str, custom: dict[str, list[str]] | None, vpn: int) -> str:
+    state = custom_dns_state(content)
+    if not state["custom_supported"]:
+        if custom or "-- AdminPanelAZ:" in content:
+            raise KresdDnsChoiceError("В этой конфигурации Knot Resolver нельзя безопасно изменить свои DNS")
+        return content
+
+    def replace(match: re.Match[str]) -> str:
+        key = _target(match)
+        inherited = key == "vpn" and vpn == 1 and custom and "vpn" not in custom
+        addresses = (custom or {}).get("antizapret" if inherited else key)
+        if addresses:
+            values = normalize_addresses(addresses)
+            if state["ipv6_disabled"] and any(":" in value for value in values):
+                raise KresdDnsChoiceError("На узле отключён IPv6 для исходящих запросов DNS. Укажите IPv4")
+            servers = ", ".join(f"'{value}'" for value in values)
+            marker = "inherit" if inherited else key
+            line = f"policy.add(policy.all(policy.FORWARD({{{servers}}}))) -- AdminPanelAZ:{marker}"
+        else:
+            line = f"policy.add(policy.all(upstream({key}_dns)))"
+        return match["indent"] + line + match["end"]
+
+    return _DNS_POLICY.sub(replace, content)
+
+
+def dns_revision(content: str, setup: str) -> str:
+    return hashlib.sha256(f"{content}\0{setup}".encode()).hexdigest()
+
+
+def replace_kresd(path: Path, content: str) -> None:
+    """Atomic replacement without turning the resolver's readable file into root-only 0600."""
+    target = path.resolve(strict=True)
+    old = target.stat()
+    with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+        try:
+            tmp.write(content.encode())
+            tmp.flush()
+            os.fchown(tmp.fileno(), old.st_uid, old.st_gid)
+            os.fchmod(tmp.fileno(), stat.S_IMODE(old.st_mode))
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, target)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+def probe_resolver(unit: str) -> str | None:
+    """Check the local AntiZapret listener, not the controller's system resolver."""
+    address = {"kresd@1": "127.1.1.1", "kresd@2": "127.2.2.2"}[unit]
+    request_id = secrets.token_bytes(2)
+    question = b"\x07example\x03org\x00\x00\x01\x00\x01"
+    query = request_id + b"\x01\x00\x00\x01" + bytes(6) + question
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(3)
+            sock.connect((address, 53))
+            sock.send(query)
+            reply = sock.recv(4096)
+    except OSError as exc:
+        return f"{address}: {exc}"
+    if (reply[:2] != request_id or reply[12:12 + len(question)] != question
+            or not reply[2] & 0x80 or reply[3] & 15 or reply[6:8] == b"\0\0"):
+        return f"{address}: нет ответа A для example.org"
+    return None

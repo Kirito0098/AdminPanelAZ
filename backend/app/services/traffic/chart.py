@@ -21,6 +21,7 @@ from app.services.traffic.period import (
     chart_bucket_for_window,
     normalize_chart_range,
     normalize_retention_days,
+    resolve_traffic_period,
     validate_chart_range,
 )
 
@@ -275,12 +276,11 @@ def fetch_traffic_chart(
         bucket = chart_bucket_for_range(range_key)
         if range_key == "1h":
             since_dt = now - timedelta(hours=1)
-        elif range_key == "1d":
-            since_dt = now - timedelta(hours=24)
-        elif range_key == "7d":
-            since_dt = now - timedelta(days=7)
-        elif range_key == "30d":
-            since_dt = now - timedelta(days=30)
+        elif range_key != "all":
+            window = resolve_traffic_period(
+                period=range_key, from_s=None, to_s=None, retention_days=retention_days, tz_name=tz, now=now,
+            )
+            since_dt, until_dt = window.since_utc, window.until_utc
 
     base_query = db.query(UserTrafficSample).filter(
         UserTrafficSample.node_id.in_(scope_ids),

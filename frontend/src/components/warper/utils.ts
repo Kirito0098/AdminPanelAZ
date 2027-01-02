@@ -2,11 +2,29 @@ import { nodeNameWithHost } from '@/lib/nodeLabels'
 import { resolveWarperDomainsSeedText } from '@/lib/warperDomainsSeed'
 import type { Node, WarperDomainsResponse, WarperHealthResponse } from '@/types'
 
-export const INSTALL_CMD =
-  'curl -fsSL https://raw.githubusercontent.com/Liafanx/AZ-WARP/main/install.sh | bash'
+export const INSTALL_CMD = 'curl -fsSL https://raw.githubusercontent.com/Liafanx/AZ-WARP/main/install.sh | bash'
 
 export function formatNodeLabel(health: WarperHealthResponse | null, activeNode: Node | null): string {
   return nodeNameWithHost(health, activeNode)
+}
+
+export function hasPartialInstallation(health: WarperHealthResponse | null): boolean {
+  if (!health || health.installed) return false
+  if (health.warper_api || health.warper_bin || health.warper_script) return true
+  const missing = health.missing_components ?? []
+  return missing.length > 0 && !(missing.includes('warper_api') && missing.includes('warper_bin'))
+}
+
+export function formatMissingComponents(health: WarperHealthResponse | null): string | null {
+  const missing = health?.missing_components ?? []
+  if (missing.length === 0) return null
+  const labels: Record<string, string> = {
+    warper_api: 'Python API',
+    warper_bin: 'CLI warper',
+    warper_symlink: 'симлинк /usr/local/bin/warper',
+    warper_bin_broken_symlink: 'битый симлинк warper',
+  }
+  return missing.map((key) => labels[key] ?? key).join(', ')
 }
 
 export function isWarperDisabled(health: WarperHealthResponse | null): boolean {
@@ -124,7 +142,7 @@ export function formatOutboundMode(mode: string | null | undefined): string {
   }
 }
 
-export type WarperTab = 'domains' | 'catalog' | 'ip-ranges' | 'monitoring' | 'settings'
+export type WarperTab = 'domains' | 'catalog' | 'ip-ranges' | 'exits' | 'monitoring' | 'settings'
 
 export type WarperOutboundMode = 'warp' | 'slave' | 'wg' | 'vless' | 'hy2' | 'openvpn'
 
@@ -147,7 +165,11 @@ export function extractProxyLink(text: string): string {
 
 export const WARP_KEY_SOURCES = [
   { value: 'auto', label: 'Автовыбор', description: 'WARP сам выберет доступный ключ' },
-  { value: 'system', label: 'AntiZapret', description: 'Ключи встроенного WARP AntiZapret (warp-antizapret / warp-vpn)' },
+  {
+    value: 'system',
+    label: 'AntiZapret',
+    description: 'Ключи встроенного WARP AntiZapret (warp-antizapret / warp-vpn)',
+  },
   { value: 'wgcf', label: 'wgcf (локальный)', description: 'wgcf-profile.conf в каталоге AZ-WARP' },
   { value: 'root', label: 'wgcf в /root', description: '/root/wgcf-profile.conf' },
   { value: 'generate', label: 'Новый ключ', description: 'Сгенерировать новый WARP-ключ' },
@@ -208,4 +230,24 @@ export function formatAzWarpMode(mode: string | null | undefined): string {
     default:
       return '—'
   }
+}
+
+export function parseWarpSubnet(value: string) {
+  const match = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(value.trim())
+  if (!match || Number(match[2]) > 32) return null
+  const octets = match[1].split('.').map(Number)
+  if (octets.some((n) => n > 255)) return null
+  return { address: octets.reduce((n, x) => n * 256 + x, 0), bits: Number(match[2]) }
+}
+
+export function warpSubnetOverlap(value: string, current: string, subnets: Record<string, string>) {
+  const candidate = parseWarpSubnet(value)
+  if (!candidate) return
+  return Object.values(subnets).find((range) => {
+    if (typeof range !== 'string' || range === current) return false
+    const other = parseWarpSubnet(range)
+    if (!other) return false
+    const size = 2 ** (32 - Math.min(candidate.bits, other.bits))
+    return Math.floor(candidate.address / size) === Math.floor(other.address / size)
+  })
 }

@@ -30,14 +30,9 @@ import {
 } from '@/api/client'
 import { getRetentionSettings } from '@/api/settings'
 import { formatHaBadgeLabel, haBadgeTitle } from '@/lib/haBadgeLabel'
-import { formatBytes, protocolLabel } from '@/lib/trafficFormat'
-import TrafficPeriodControls, {
-  CHART_PERIOD_PRESETS,
-  OVERVIEW_PERIOD_PRESETS,
-  presetFitsRetention,
-  widestPresetForRetention,
-  type TrafficPeriodPreset,
-} from '@/components/traffic/TrafficPeriodControls'
+import { formatBytes, formatPeriodBytes, protocolLabel, sumPeriodBytes } from '@/lib/trafficFormat'
+import { triggerFileDownload } from '@/lib/triggerFileDownload'
+import TrafficPeriodControls from '@/components/traffic/TrafficPeriodControls'
 import TrafficUsersView from '@/components/traffic/TrafficUsersView'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import RowToggle from '@/components/shared/RowToggle'
@@ -55,27 +50,9 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
@@ -89,6 +66,13 @@ import { formatDurationShort } from '@/lib/formatTraffic'
 import {
   isAppliedCustomValid,
   isTrafficPeriodHttpError,
+  linkedOverviewPreset,
+  CHART_PERIOD_PRESETS,
+  OVERVIEW_PERIOD_PRESETS,
+  presetFitsRetention,
+  widestPresetForRetention,
+  type TrafficPeriodPreset,
+  type OverviewPreset,
   overviewPeriodSubtitle,
   parseLocalDate,
   validateCustomRange,
@@ -99,6 +83,7 @@ import { groupTrafficRowsByUser } from '@/lib/userGrouping'
 import {
   applyLiveActiveStatus,
   chartIsForClient,
+  matchesTrafficScope,
   countActiveRows,
   countDistinctClients,
   resetWarnings,
@@ -126,7 +111,6 @@ function TrafficClientDetails(props: TrafficClientDetailsProps) {
   )
 }
 
-type OverviewPreset = '1d' | '7d' | '30d'
 type TrafficResetScope = 'all' | 'openvpn' | 'wireguard' | 'amneziawg2'
 
 function ResetScopeField({
@@ -157,9 +141,7 @@ function ResetScopeField({
           <SelectItem value="all">Всю статистику (все протоколы)</SelectItem>
           <SelectItem value="openvpn">Только {protocolLabel('openvpn')}</SelectItem>
           <SelectItem value="wireguard">Только {protocolLabel('wireguard')}</SelectItem>
-          {awg2Enabled && (
-            <SelectItem value="amneziawg2">Только {protocolLabel('amneziawg2')}</SelectItem>
-          )}
+          {awg2Enabled && <SelectItem value="amneziawg2">Только {protocolLabel('amneziawg2')}</SelectItem>}
         </SelectContent>
       </Select>
     </div>
@@ -168,18 +150,15 @@ function ResetScopeField({
 
 function clampOverviewPreset(preset: OverviewPreset, retentionDays: number | null): OverviewPreset {
   if (retentionDays == null || presetFitsRetention(preset, retentionDays)) return preset
-  return widestPresetForRetention(OVERVIEW_PERIOD_PRESETS, retentionDays) as OverviewPreset
+  return widestPresetForRetention(OVERVIEW_PERIOD_PRESETS, retentionDays)
 }
 
-function clampChartPreset(
-  preset: TrafficPeriodPreset,
-  retentionDays: number | null,
-): TrafficPeriodPreset {
+function clampChartPreset(preset: TrafficPeriodPreset, retentionDays: number | null): TrafficPeriodPreset {
   if (retentionDays == null || presetFitsRetention(preset, retentionDays)) return preset
   return widestPresetForRetention(CHART_PERIOD_PRESETS, retentionDays)
 }
 
-type SortKey = 'total_bytes' | 'traffic_period' | 'total_received' | 'total_sent' | 'common_name'
+type SortKey = 'total_bytes' | 'traffic_period' | 'period_received' | 'period_sent' | 'common_name'
 
 type TrafficViewMode = 'configs' | 'users'
 const VIEW_MODE_STORAGE_KEY = 'traffic-monitoring:view-mode'
@@ -196,34 +175,9 @@ function readStoredViewMode(): TrafficViewMode {
 const SORT_LABELS: Record<SortKey, string> = {
   total_bytes: 'Общий объём',
   traffic_period: 'За период',
-  total_received: TRAFFIC_UP,
-  total_sent: TRAFFIC_DOWN,
+  period_received: TRAFFIC_UP,
+  period_sent: TRAFFIC_DOWN,
   common_name: 'Имя клиента',
-}
-
-type SummaryCardProps = {
-  label: string
-  value: string
-  icon: typeof Users
-  sub?: string
-  accent?: string
-}
-
-function SummaryCard({ label, value, icon: Icon, sub, accent }: SummaryCardProps) {
-  return (
-    <Card>
-      <CardContent className="p-4">
-        <div className="flex items-start justify-between">
-          <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</span>
-          <div className={cn('rounded-md bg-muted p-2', accent ?? 'text-muted-foreground')}>
-            <Icon size={16} />
-          </div>
-        </div>
-        <p className="mono mt-2 text-2xl font-bold tracking-tight tabular-nums">{value}</p>
-        {sub && <p className="mt-1 text-xs text-muted-foreground">{sub}</p>}
-      </CardContent>
-    </Card>
-  )
 }
 
 type TrafficClientCardProps = {
@@ -235,27 +189,15 @@ type TrafficClientCardProps = {
   children?: React.ReactNode
 }
 
-function TrafficClientCard({
-  row,
-  totalBytes,
-  expanded,
-  onToggle,
-  periodLabel,
-  children,
-}: TrafficClientCardProps) {
+function TrafficClientCard({ row, totalBytes, expanded, onToggle, periodLabel, children }: TrafficClientCardProps) {
   return (
-    <div
-      className={cn(
-        'overflow-hidden rounded-lg border transition-colors',
-        expanded && 'border-primary/50',
-      )}
-    >
+    <div className={cn('overflow-hidden rounded-lg border transition-colors', expanded && 'border-primary/50')}>
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
         className={cn(
-          'w-full p-4 text-left transition-colors hover:bg-muted/40',
+          'flow-mobile w-full p-4 text-left transition-colors hover:bg-muted/40',
           expanded && 'bg-primary/5',
         )}
       >
@@ -270,43 +212,40 @@ function TrafficClientCard({
               <p className="mt-0.5 text-xs text-muted-foreground">{formatDateTime(row.last_seen_at)}</p>
             </div>
           </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <ProtocolBadge protocol={row.protocol_type} />
-          <Badge variant={row.is_active ? 'success' : 'secondary'} className="text-[10px]">
-            {row.is_active ? 'Онлайн' : 'Офлайн'}
-          </Badge>
-          {row.ha && (
-            <Badge variant="outline" className="text-[10px]" title={haBadgeTitle(row.ha)}>
-              {formatHaBadgeLabel(row.ha)}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <ProtocolBadge protocol={row.protocol_type} />
+            <Badge variant={row.is_active ? 'success' : 'secondary'} className="text-[10px]">
+              {row.is_active ? 'Онлайн' : 'Офлайн'}
             </Badge>
-          )}
+            {row.ha && (
+              <Badge variant="outline" className="text-[10px]" title={haBadgeTitle(row.ha)}>
+                {formatHaBadgeLabel(row.ha)}
+              </Badge>
+            )}
+          </div>
         </div>
-      </div>
-      <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
-        <div>
-          <p className="text-muted-foreground">{TRAFFIC_DOWN} / {TRAFFIC_UP}</p>
-          <p className="mono font-medium">
-            {formatBytes(row.total_sent)} / {formatBytes(row.total_received)}
-          </p>
+        <div className="flow-mobile-data">
+          <span>
+            За период · {periodLabel}
+            <b>{formatPeriodBytes(row, row.traffic_period)}</b>
+          </span>
+          <span>
+            За всё время<b>{formatBytes(row.total_bytes)}</b>
+          </span>
+          <span>
+            {TRAFFIC_DOWN}
+            <b>{formatPeriodBytes(row, row.period_sent)}</b>
+          </span>
+          <span>
+            {TRAFFIC_UP}
+            <b>{formatPeriodBytes(row, row.period_received)}</b>
+          </span>
         </div>
-        <div>
-          <p className="text-muted-foreground">Всего</p>
-          <p className="mono font-medium">{formatBytes(row.total_bytes)}</p>
+        <div className="mt-3">
+          <ShareBar value={row.total_bytes} max={totalBytes} />
         </div>
-        <div>
-          <p className="text-muted-foreground">
-            За период{periodLabel ? ` · ${periodLabel}` : ''}
-          </p>
-          <p className="mono font-medium">{formatBytes(row.traffic_period)}</p>
-        </div>
-      </div>
-      <div className="mt-3">
-        <ShareBar value={row.total_bytes} max={totalBytes} />
-      </div>
       </button>
-      {expanded && children && (
-        <div className="border-t bg-muted/20 p-4">{children}</div>
-      )}
+      {expanded && children && <div className="border-t bg-muted/20 p-4">{children}</div>}
     </div>
   )
 }
@@ -365,7 +304,7 @@ function DeletedTrafficCard({ row, onDelete, disabled }: DeletedTrafficCardProps
 }
 
 export default function TrafficPage() {
-  const { activeNode, loading: nodeLoading } = useNode()
+  const { activeNode, nodes: availableNodes, loading: nodeLoading } = useNode()
   const activeNodeId = activeNode?.id ?? null
   // Ответы запросов, начатых для прежнего активного узла, к текущему не применяются.
   const requests = useLatestRequest(activeNodeId)
@@ -379,25 +318,28 @@ export default function TrafficPage() {
   const awg2Enabled = isEnabled('awg2')
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
   const { startGlobal, doneGlobal, withInline } = useProgress()
-  const { confirm, dialogProps } = useConfirmDialog()
   const haReplicaReadonly = useHaReplicaReadonly()
+  const workNodeId = isAdmin && !nodeLoading && !haReplicaReadonly ? activeNodeId : null
+  const { confirm, dialogProps } = useConfirmDialog(`${workNodeId}:${awg2Enabled}`)
   const [searchParams] = useSearchParams()
   const [data, setData] = useState<TrafficOverview | null>(null)
   const [chartData, setChartData] = useState<TrafficChartData | null>(null)
-  const [selectedClient, setSelectedClient] = useState<string>(
-    () => searchParams.get('client') ?? '',
-  )
-  const [selectedProtocol, setSelectedProtocol] = useState<string>('')
+  const [selectedClient, setSelectedClient] = useState('')
+  const linkedClient = searchParams.get('client')
+  const linkedNode = searchParams.get('node')
+  const linkedProtocol = searchParams.get('protocol')
+  const [followLink, setFollowLink] = useState(!!linkedClient)
+  const [selectedProtocol, setSelectedProtocol] = useState('')
   const [clientPolicy, setClientPolicy] = useState<ClientAccessPolicy | null>(null)
   const [policyLoading, setPolicyLoading] = useState(false)
   const [chartMode, setChartMode] = useState<'preset' | 'custom'>('preset')
-  // Match overview default so deep-link (?client=) does not fetch 7d before sync.
-  const [chartPreset, setChartPreset] = useState<TrafficPeriodPreset>('30d')
+  const linkedPreset = linkedOverviewPreset(searchParams.get('period'))
+  const [chartPreset, setChartPreset] = useState<TrafficPeriodPreset>(linkedPreset)
   const [chartDraftFrom, setChartDraftFrom] = useState('')
   const [chartDraftTo, setChartDraftTo] = useState('')
   const [chartAppliedFrom, setChartAppliedFrom] = useState('')
   const [chartAppliedTo, setChartAppliedTo] = useState('')
-  const [overviewPreset, setOverviewPreset] = useState<OverviewPreset>('30d')
+  const [overviewPreset, setOverviewPreset] = useState<OverviewPreset>(linkedPreset)
   const [overviewMode, setOverviewMode] = useState<'preset' | 'custom'>('preset')
   const [draftFrom, setDraftFrom] = useState('')
   const [draftTo, setDraftTo] = useState('')
@@ -421,9 +363,18 @@ export default function TrafficPage() {
   const [refreshSeq, setRefreshSeq] = useState(0)
   const [visibleCount, setVisibleCount] = useState(TRAFFIC_PAGE_SIZE)
   // Ссылка на клиента сужает список до него: иначе он может оказаться за первыми 50 строками.
-  const [search, setSearch] = useState(() => searchParams.get('client') ?? '')
+  const [search, setSearchValue] = useState(linkedClient ?? '')
+  const [exactName, setExactName] = useState(!!linkedClient)
+  const setSearch = (value: string) => {
+    setExactName(false)
+    setSearchValue(value)
+    setFollowLink(false)
+  }
+  const linkRows = followLink && linkedClient
+    ? (data?.rows ?? []).filter((r) => chartIsForClient(r.common_name, linkedClient))
+    : []
   const [viewMode, setViewMode] = useState<TrafficViewMode>(() => readStoredViewMode())
-  const [sortKey, setSortKey] = useState<SortKey>('total_bytes')
+  const [sortKey, setSortKey] = useState<SortKey>('traffic_period')
   const [resetting, setResetting] = useState(false)
   const [resetScope, setResetScope] = useState<TrafficResetScope>('all')
   const resetScopeRef = useRef<TrafficResetScope>('all')
@@ -438,9 +389,10 @@ export default function TrafficPage() {
   >([])
   const [deletedSummary, setDeletedSummary] = useState<{ users_count: number; total_bytes: number } | null>(null)
   const [neverConnectedRows, setNeverConnectedRows] = useState<TrafficNeverConnectedRow[]>([])
-  const [neverConnectedSummary, setNeverConnectedSummary] = useState<{ users_count: number; rows_count: number } | null>(
-    null,
-  )
+  const [neverConnectedSummary, setNeverConnectedSummary] = useState<{
+    users_count: number
+    rows_count: number
+  } | null>(null)
   const [neverConnectedExpanded, setNeverConnectedExpanded] = useState(false)
   const [maintenanceLoading, setMaintenanceLoading] = useState(false)
   const prevRetentionDaysRef = useRef<number | null>(null)
@@ -499,9 +451,7 @@ export default function TrafficPage() {
       const retentionDays = retentionDaysRef.current
       const effectiveOverviewPreset = clampOverviewPreset(overviewPreset, retentionDays)
       try {
-        const opts = usingCustom
-          ? { from: appliedFrom, to: appliedTo }
-          : { period: effectiveOverviewPreset }
+        const opts = usingCustom ? { from: appliedFrom, to: appliedTo } : { period: effectiveOverviewPreset }
         await fetchOverview(opts)
       } catch (err) {
         // Ответ устаревшего запроса не должен гасить/показывать состояние живого.
@@ -523,8 +473,7 @@ export default function TrafficPage() {
             failure = retryErr
           }
         } else if (isTrafficPeriodHttpError(err)) {
-          const fallback: OverviewPreset =
-            retentionDays != null ? clampOverviewPreset('30d', retentionDays) : '1d'
+          const fallback: OverviewPreset = retentionDays != null ? clampOverviewPreset('30d', retentionDays) : '1d'
           if (fallback !== effectiveOverviewPreset) {
             setOverviewPreset(fallback)
             notifyWarning('Период уменьшен: он больше срока хранения данных трафика.')
@@ -572,8 +521,15 @@ export default function TrafficPage() {
     setSelectedProtocol('')
   }, [selectedClient])
 
+  const selectedRow = data?.rows.find((r) =>
+    r.common_name === selectedClient && r.protocol_type === selectedProtocol &&
+    (data.node_id == null || data.node_id === activeNodeId),
+  )
+  const hasSelection = Boolean(selectedRow)
+  const selectedHa = selectedRow?.ha_aggregated
+
   useEffect(() => {
-    if (!selectedClient || !selectedProtocol) {
+    if (!hasSelection) {
       setClientPolicy(null)
       return
     }
@@ -607,23 +563,29 @@ export default function TrafficPage() {
     return () => {
       cancelled = true
     }
-  }, [selectedClient, selectedProtocol, activeNodeId, notifyError])
+  }, [hasSelection, selectedClient, selectedProtocol, activeNodeId, notifyError])
 
   // Resolve URL deep links (?client=<name>) which carry only the name into a
   // concrete protocol so clients that exist for both OpenVPN and WireGuard
   // expand the correct row instead of an arbitrary first match.
   useEffect(() => {
-    if (!selectedClient || selectedProtocol) return
-    const matches = (data?.rows ?? []).filter((r) => r.common_name === selectedClient)
-    if (matches.length === 0) return
-    const best = matches.reduce((a, b) => (b.total_bytes > a.total_bytes ? b : a))
-    setSelectedProtocol(best.protocol_type)
-  }, [selectedClient, selectedProtocol, data?.rows])
+    if (!followLink || !linkedClient || !data || nodeLoading || (data.node_id != null && data.node_id !== activeNodeId))
+      return
+    if (linkedNode && (linkedNode !== String(activeNodeId) || data.node_id !== activeNodeId)) return
+    const matches = data.rows.filter(
+      (r) => chartIsForClient(r.common_name, linkedClient) && (!linkedProtocol || r.protocol_type === linkedProtocol),
+    )
+    if (matches.length !== 1) return
+    setSelectedClient(matches[0].common_name)
+    setSelectedProtocol(matches[0].protocol_type)
+    setFollowLink(false)
+  }, [followLink, linkedClient, linkedNode, linkedProtocol, data, activeNodeId, nodeLoading])
 
   const loadChart = useCallback(async () => {
     // begin() и без клиента отменяет ответ запроса, начатого для прежнего выбора.
     const isCurrent = chartRequests.begin()
-    if (!selectedClient || !selectedProtocol) {
+    setChartData(null)
+    if (!hasSelection) {
       setChartLoading(false)
       return
     }
@@ -634,7 +596,12 @@ export default function TrafficPage() {
     // График строится по протоколу раскрытой строки: имя клиента бывает сразу в нескольких протоколах.
     const protocol = selectedProtocol
     const applyChart = (chart: TrafficChartData) => {
-      if (!isCurrent() || !chartIsForClient(chart.client, selectedClient)) return
+      if (!isCurrent()) return
+      const expected = { common_name: selectedClient, protocol_type: protocol, ha_aggregated: selectedHa }
+      if (!matchesTrafficScope(chart, expected, activeNodeId)) {
+        setChartError('Ответ не соответствует выбранному клиенту, протоколу или узлу.')
+        return
+      }
       setChartData(chart)
       if (typeof chart.retention_days === 'number' && chart.retention_days >= 1) {
         setRetentionDays(chart.retention_days)
@@ -649,12 +616,7 @@ export default function TrafficPage() {
     } catch (err) {
       if (!isCurrent()) return
       let failure: unknown = err
-      if (
-        isTrafficPeriodHttpError(err) &&
-        chartMode === 'custom' &&
-        chartAppliedFrom &&
-        chartAppliedTo
-      ) {
+      if (isTrafficPeriodHttpError(err) && chartMode === 'custom' && chartAppliedFrom && chartAppliedTo) {
         setChartAppliedFrom('')
         setChartAppliedTo('')
         setChartDraftFrom('')
@@ -669,8 +631,7 @@ export default function TrafficPage() {
           failure = retryErr
         }
       } else if (isTrafficPeriodHttpError(err) && chartMode === 'preset') {
-        const safe: TrafficPeriodPreset =
-          retentionDays != null ? clampChartPreset('30d', retentionDays) : '1d'
+        const safe: TrafficPeriodPreset = retentionDays != null ? clampChartPreset('30d', retentionDays) : '1d'
         if (safe !== fallbackPreset) {
           setChartPreset(safe)
           notifyWarning('Период графика уменьшен: он больше срока хранения данных трафика.')
@@ -690,6 +651,9 @@ export default function TrafficPage() {
     }
   }, [
     chartRequests,
+    activeNodeId,
+    hasSelection,
+    selectedHa,
     selectedClient,
     selectedProtocol,
     chartMode,
@@ -704,6 +668,8 @@ export default function TrafficPage() {
   useEffect(() => {
     if (stateNodeIdRef.current === activeNodeId) return
     stateNodeIdRef.current = activeNodeId
+    setSelectedClient('')
+    setSelectedProtocol('')
     setData(null)
     setRetentionDays(null)
     retentionDaysRef.current = null
@@ -749,6 +715,11 @@ export default function TrafficPage() {
     try {
       const result = await getDeletedClientTraffic()
       if (!isCurrent()) return
+      if (result.node_id != null && result.node_id !== activeNodeId) {
+        setDeletedRows([])
+        setDeletedSummary(null)
+        return
+      }
       setDeletedRows(result.rows)
       setDeletedSummary(result.summary)
     } catch {
@@ -756,7 +727,7 @@ export default function TrafficPage() {
       setDeletedRows([])
       setDeletedSummary(null)
     }
-  }, [isAdmin, deletedRequests])
+  }, [isAdmin, deletedRequests, activeNodeId])
 
   const loadNeverConnectedClients = useCallback(async () => {
     const isCurrent = neverConnectedRequests.begin()
@@ -777,11 +748,6 @@ export default function TrafficPage() {
     void loadDeletedClients()
     void loadNeverConnectedClients()
   }, [loadDeletedClients, loadNeverConnectedClients, nodeLoading, activeNode?.id])
-
-  // График прежнего клиента/протокола не показываем, пока не пришёл график нового.
-  useEffect(() => {
-    setChartData(null)
-  }, [selectedClient, selectedProtocol])
 
   useEffect(() => {
     loadChart()
@@ -806,11 +772,7 @@ export default function TrafficPage() {
       didReset = true
     }
 
-    if (
-      chartAppliedFrom &&
-      chartAppliedTo &&
-      !isAppliedCustomValid(chartAppliedFrom, chartAppliedTo, retentionDays)
-    ) {
+    if (chartAppliedFrom && chartAppliedTo && !isAppliedCustomValid(chartAppliedFrom, chartAppliedTo, retentionDays)) {
       setChartAppliedFrom('')
       setChartAppliedTo('')
       setChartDraftFrom('')
@@ -824,21 +786,17 @@ export default function TrafficPage() {
     if (didReset) {
       notifyWarning('Период сброшен: изменился срок хранения данных трафика.')
     }
-  }, [
-    retentionDays,
-    appliedFrom,
-    appliedTo,
-    chartAppliedFrom,
-    chartAppliedTo,
-    notifyWarning,
-  ])
+  }, [retentionDays, appliedFrom, appliedTo, chartAppliedFrom, chartAppliedTo, notifyWarning])
 
   // A preset deeper than the stored window would 400; widen the tab back to a valid one.
   useEffect(() => {
     if (retentionDays == null || retentionDays < 1) return
+    if (!presetFitsRetention(overviewPreset, retentionDays)) {
+      notifyWarning('Период уменьшен: он больше срока хранения данных трафика.')
+    }
     setOverviewPreset((prev) => clampOverviewPreset(prev, retentionDays))
     setChartPreset((prev) => clampChartPreset(prev, retentionDays))
-  }, [retentionDays])
+  }, [retentionDays, overviewPreset, notifyWarning])
 
   useEffect(() => {
     if (!awg2Enabled && resetScope === 'amneziawg2') {
@@ -858,10 +816,13 @@ export default function TrafficPage() {
     }
   }, [viewMode])
 
+  const [vpn, setVpn] = useState(linkedProtocol ?? '')
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase()
-    const rows = [...(data?.rows ?? [])]
-    const filtered = q
+    const rows = (data?.rows ?? []).filter((r) => !vpn || r.protocol_type === vpn)
+    const filtered = exactName
+      ? rows.filter((row) => row.common_name.toLowerCase() === q)
+      : q
       ? rows.filter(
           (r) =>
             r.common_name.toLowerCase().includes(q) ||
@@ -878,25 +839,17 @@ export default function TrafficPage() {
       return (b[sortKey] as number) - (a[sortKey] as number)
     })
     return filtered
-  }, [data?.rows, search, sortKey])
+  }, [data?.rows, search, exactName, sortKey, vpn])
 
   const visibleRows = useMemo(() => filteredRows.slice(0, visibleCount), [filteredRows, visibleCount])
 
   useEffect(() => {
     setVisibleCount(TRAFFIC_PAGE_SIZE)
-  }, [search, sortKey, viewMode])
+  }, [search, sortKey, viewMode, vpn])
 
   const userGroups = useMemo(
     () => (viewMode === 'users' ? groupTrafficRowsByUser(filteredRows) : []),
     [filteredRows, viewMode],
-  )
-
-  const selectedRow = useMemo(
-    () =>
-      data?.rows.find(
-        (r) => r.common_name === selectedClient && r.protocol_type === selectedProtocol,
-      ) ?? null,
-    [data?.rows, selectedClient, selectedProtocol],
   )
 
   /** Copy table period into chart controls (open card / overview commit). */
@@ -929,6 +882,7 @@ export default function TrafficPage() {
   }, [overviewMode, overviewPreset, draftFrom, draftTo, appliedFrom, appliedTo])
 
   const toggleClient = (name: string, protocol: string) => {
+    setFollowLink(false)
     if (selectedClient === name && selectedProtocol === protocol) {
       setSelectedClient('')
       setSelectedProtocol('')
@@ -956,33 +910,35 @@ export default function TrafficPage() {
   }, [selectedRow])
 
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (followLink) return
     if (event.key !== 'Enter' || filteredRows.length === 0) return
     toggleClient(filteredRows[0].common_name, filteredRows[0].protocol_type)
   }
 
-  // Доля считается от всех клиентов, а не от результата поиска: иначе при поиске полоски раздуваются.
-  const totalBytes = useMemo(
-    () => (data?.rows ?? []).reduce((sum, row) => sum + row.total_bytes, 0) || 1,
-    [data?.rows],
-  )
+  // Сводка и доли учитывают все отфильтрованные строки, включая ещё не загруженные на экран.
+  const totalBytes = filteredRows.reduce((n, r) => n + r.total_bytes, 0) || 1
+  const down = sumPeriodBytes(filteredRows, 'period_sent')
+  const up = sumPeriodBytes(filteredRows, 'period_received')
+  const volume = down + up
+  const direction = volume ? Math.round((down * 100) / volume) : 0
 
   const topConsumer = useMemo(() => {
     if (!filteredRows.length) return null
-    return [...filteredRows].sort((a, b) => b.traffic_period - a.traffic_period)[0]
+    return filteredRows.filter((r) => r.has_period_samples !== false).sort((a, b) => b.traffic_period - a.traffic_period)[0]
   }, [filteredRows])
 
-  const configsActiveCount = useMemo(() => countActiveRows(data?.rows ?? []), [data?.rows])
-  const distinctClientsCount = useMemo(() => countDistinctClients(data?.rows ?? []), [data?.rows])
-  const configsCount = data?.rows.length ?? 0
+  const configsActiveCount = countActiveRows(filteredRows)
+  const distinctClientsCount = countDistinctClients(filteredRows)
 
   const topUser =
     viewMode === 'users'
       ? userGroups.reduce<TrafficUserGroup | null>(
-          (best, group) => (!best || group.trafficPeriod > best.trafficPeriod ? group : best),
+          (best, group) => group.rows.some((r) => r.has_period_samples !== false) &&
+            (!best || group.trafficPeriod > best.trafficPeriod) ? group : best,
           null,
         )
       : null
-  const topPeriod = viewMode === 'users' ? (topUser?.trafficPeriod ?? 0) : (topConsumer?.traffic_period ?? 0)
+  const topPeriod = viewMode === 'users' ? (topUser?.trafficPeriod ?? NaN) : (topConsumer?.traffic_period ?? NaN)
   const topName = viewMode === 'users' ? (topUser?.username ?? null) : (topConsumer?.common_name ?? null)
 
   const handleRefresh = () => load(false, true)
@@ -1016,11 +972,7 @@ export default function TrafficPage() {
 
   const handleOverviewApplyCustom = () => {
     if (!draftFrom || !draftTo || retentionDays == null) {
-      notifyError(
-        retentionDays == null
-          ? 'Срок хранения ещё не загружен.'
-          : 'Выберите даты начала и конца периода.',
-      )
+      notifyError(retentionDays == null ? 'Срок хранения ещё не загружен.' : 'Выберите даты начала и конца периода.')
       return
     }
     const from = parseLocalDate(draftFrom)
@@ -1067,11 +1019,7 @@ export default function TrafficPage() {
 
   const handleChartApplyCustom = () => {
     if (!chartDraftFrom || !chartDraftTo || retentionDays == null) {
-      notifyError(
-        retentionDays == null
-          ? 'Срок хранения ещё не загружен.'
-          : 'Выберите даты начала и конца периода.',
-      )
+      notifyError(retentionDays == null ? 'Срок хранения ещё не загружен.' : 'Выберите даты начала и конца периода.')
       return
     }
     const from = parseLocalDate(chartDraftFrom)
@@ -1090,16 +1038,22 @@ export default function TrafficPage() {
     setChartMode('custom')
   }
 
+  const refreshAfterWrite = async (target: number) => {
+    if (stateNodeIdRef.current !== target) return
+    await load(false, true)
+    if (stateNodeIdRef.current !== target) return
+    await Promise.all([loadDeletedClients(), loadNeverConnectedClients()])
+  }
+
   const runReset = async () => {
+    if (workNodeId == null || stateNodeIdRef.current !== workNodeId) return
     const scope = resetScopeRef.current
     let warnings: string[] = []
     setResetting(true)
     try {
       await withInline(async () => {
-        warnings = resetWarnings(await resetTraffic(scope))
-        await load(false, true)
-        await loadDeletedClients()
-        await loadNeverConnectedClients()
+        warnings = resetWarnings(await resetTraffic(scope, workNodeId))
+        await refreshAfterWrite(workNodeId)
       }, 'Сброс статистики трафика...')
       if (warnings.length > 0) {
         notifyWarning(`Статистика сброшена не полностью: ${warnings.join('; ')}`)
@@ -1116,31 +1070,29 @@ export default function TrafficPage() {
   // Сброс необратим (см. docs/traffic-monitoring.md) — подтверждаем через общий ConfirmDialog,
   // inline-прогресс стартует только после подтверждения.
   const handleReset = () => {
+    if (workNodeId == null) return
     confirm({
       title: 'Сбросить статистику трафика?',
-      description:
-        `Будет удалена вся накопленная статистика узла «${activeNode?.name ?? 'не выбран'}» по протоколу, который выбран ниже. Если узел в группе HA, статистика сотрётся на всех её узлах.`,
+      description: `Будет удалена вся накопленная статистика узла «${activeNode?.name ?? 'не выбран'}» по протоколу, который выбран ниже. Если узел в группе HA, статистика сотрётся на всех её узлах.`,
       alert: {
         variant: 'danger',
         children: 'Отменить нельзя — восстановить старые цифры невозможно.',
       },
       confirmLabel: 'Сбросить',
       destructive: true,
-      children: (
-        <ResetScopeField initial={resetScope} awg2Enabled={awg2Enabled} onChange={setResetScope} />
-      ),
+      children: <ResetScopeField initial={resetScope} awg2Enabled={awg2Enabled} onChange={setResetScope} />,
       onConfirm: runReset,
     })
   }
 
   const runDeleteDeletedClient = async (clientName: string) => {
+    if (workNodeId == null || stateNodeIdRef.current !== workNodeId) return
     setMaintenanceLoading(true)
     try {
-      await deleteDeletedClientTraffic(clientName)
-      success(`Статистика «${clientName}» удалена`)
-      await load(false, true)
-      await loadDeletedClients()
-      await loadNeverConnectedClients()
+      const warnings = resetWarnings(await deleteDeletedClientTraffic(clientName, workNodeId))
+      if (warnings.length) notifyWarning(`Статистика удалена не полностью: ${warnings.join('; ')}`)
+      else success(`Статистика «${clientName}» удалена`)
+      await refreshAfterWrite(workNodeId)
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления')
     } finally {
@@ -1150,9 +1102,10 @@ export default function TrafficPage() {
 
   // Удаление статистики осиротевшего профиля тоже необратимо — сначала подтверждение.
   const handleDeleteDeletedClient = (clientName: string) => {
+    if (workNodeId == null) return
     confirm({
       title: 'Удалить статистику клиента?',
-      description: `Статистика клиента «${clientName}» (конфиг уже удалён) будет стёрта из БД трафика.`,
+      description: `Статистика клиента «${clientName}» (конфиг уже удалён) будет стёрта на узле «${activeNode?.name}» (№${workNodeId}). Если узел в группе HA, удаление затронет всю группу.`,
       alert: {
         variant: 'danger',
         children: 'Отменить нельзя — восстановить старые цифры невозможно.',
@@ -1166,6 +1119,8 @@ export default function TrafficPage() {
   const renderTrafficDetails = (row: TrafficClientRow) => (
     <TrafficClientDetails
       row={row}
+      nodeId={activeNodeId}
+      nodeName={data?.node_name ?? activeNode?.name}
       chartData={chartData}
       chartLoading={chartLoading}
       chartError={chartError}
@@ -1186,13 +1141,38 @@ export default function TrafficPage() {
     />
   )
 
-  if (loading && !data) {
+  if ((loading && !data) || stateNodeIdRef.current !== activeNodeId) {
     return <Spinner label="Загрузка статистики трафика..." className="py-8" />
   }
 
   const hasRows = (data?.rows?.length ?? 0) > 0
   const showTrafficMaintenance = isAdmin && deletedRows.length > 0
   const periodColumnSubtitle = loadedPeriod
+
+  const exportRows = () => {
+    if (!data) return
+    const snapshot = {
+      timestamp: data.timestamp,
+      node_id: data.node_id,
+      node_name: data.node_name,
+      ha_context: data.ha_context ?? null,
+      period: data.period ?? periodColumnSubtitle,
+      from: data.from_date,
+      to: data.to_date,
+      retention_days: data.retention_days,
+      filters: { search, exact_name: exactName, protocol: vpn || 'all' },
+      rows: filteredRows.map((r) => ({
+        common_name: r.common_name,
+        protocol_type: r.protocol_type,
+        owner_username: r.owner_username,
+        traffic_period: r.has_period_samples === false ? null : r.traffic_period,
+        period_sent: r.has_period_samples === false ? null : r.period_sent,
+        period_received: r.has_period_samples === false ? null : r.period_received,
+        total_bytes: r.total_bytes,
+      })),
+    }
+    triggerFileDownload(JSON.stringify(snapshot, null, 2), 'traffic.json')
+  }
 
   const headerActions = (
     <>
@@ -1206,7 +1186,10 @@ export default function TrafficPage() {
         onBecomeVisible={() => void load()}
         resetKey={refreshSeq}
       />
-      {isAdmin && !haReplicaReadonly && (
+      <Button variant="outline" size="sm" disabled={loading || refreshing || !filteredRows.length} onClick={exportRows}>
+        Скачать JSON
+      </Button>
+      {workNodeId != null && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -1221,10 +1204,7 @@ export default function TrafficPage() {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              className="text-destructive focus:text-destructive"
-              onSelect={handleReset}
-            >
+            <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={handleReset}>
               <RotateCcw size={14} /> Сброс статистики
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -1234,9 +1214,26 @@ export default function TrafficPage() {
   )
 
   return (
-    <div className="space-y-4">
+    <div className="flow space-y-4">
       <ConfirmDialogHost dialogProps={dialogProps} />
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div className="flow-tools">
+        <div className="flow-period">
+          <TrafficPeriodControls
+            retentionDays={retentionDays}
+            mode={overviewMode}
+            preset={overviewPreset}
+            customFrom={draftFrom}
+            customTo={draftTo}
+            onPresetChange={(p) => {
+              if (p === '1h') return
+              handleOverviewPresetChange(p)
+            }}
+            onCustomChange={handleOverviewCustomChange}
+            onApplyCustom={handleOverviewApplyCustom}
+            onNotifyError={notifyError}
+            disabled={refreshing}
+          />
+        </div>
         <div className="mr-auto flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {data?.timestamp && <span>Обновлено {formatDateTime(data.timestamp)}</span>}
           {liveLoading && (
@@ -1255,25 +1252,34 @@ export default function TrafficPage() {
         {headerActions}
       </div>
 
+      {overviewPreset === 'retained' && !usingCustom && (
+        <p className="text-xs text-muted-foreground">
+          «За всё время» — накопленный счётчик. Для разбивки и графика доступны только сохранённые замеры
+          {retentionDays != null ? ` за последние ${retentionDays} дн.` : '.'}
+        </p>
+      )}
       {data?.ha_context ? (
         <SettingsAlert variant="info" title="Суммарный трафик HA-группы">
-          Активный узел входит в HA-группу <strong>{data.ha_context.group_name}</strong> ({data.ha_context.shared_domain}).
-          Показан <strong>суммарный</strong> объём трафика клиентов по всем {data.ha_context.node_count} узлам группы.
-          Лимиты трафика по-прежнему считаются по каждому узлу отдельно. Чтобы работать с другой HA-группой или одиночным
-          узлом, выберите его в селекторе в шапке.
+          Активный узел входит в HA-группу <strong>{data.ha_context.group_name}</strong> (
+          {data.ha_context.shared_domain}). Показан <strong>суммарный</strong> объём трафика клиентов по всем{' '}
+          {data.ha_context.node_count} узлам группы. Лимиты трафика по-прежнему считаются по каждому узлу отдельно.
+          Чтобы работать с другой HA-группой или одиночным узлом, выберите его в селекторе в шапке.
         </SettingsAlert>
       ) : (
-        <SettingsAlert variant="info" title="Данные активного узла">
-          Статистика трафика собирается с <strong>{activeNode?.name ?? data?.node_name ?? 'активного узла'}</strong>
-          {activeNode?.is_local ? ' (локальный controller)' : ' (удалённый node agent)'}.
-          Коллектор обновляет БД каждые 30 с. Переключите узел в шапке или на странице «Узлы».
-        </SettingsAlert>
+        <details className="watch-source">
+          <summary>Источник · {activeNode?.name ?? 'Активный узел'}</summary>
+          <SettingsAlert variant="info" title="Данные активного узла">
+            Статистика трафика собирается с <strong>{activeNode?.name ?? data?.node_name ?? 'активного узла'}</strong>
+            {activeNode?.is_local ? ' (локальный controller)' : ' (удалённый node agent)'}. Коллектор обновляет БД
+            каждые 30 с. Переключите узел в шапке или на странице «Узлы».
+          </SettingsAlert>
+        </details>
       )}
 
       {nodeOffline && (
         <SettingsAlert variant="warning" title="Узел офлайн">
-          Активный узел недоступен. Статистика может быть устаревшей или не обновляться. Проверьте связь с node
-          agent и повторите обновление.
+          Активный узел недоступен. Статистика может быть устаревшей или не обновляться. Проверьте связь с node agent и
+          повторите обновление.
         </SettingsAlert>
       )}
 
@@ -1284,10 +1290,7 @@ export default function TrafficPage() {
         </SettingsAlert>
       )}
 
-      <InlineProgressBar
-        active={refreshing}
-        label={refreshing ? 'Обновление статистики...' : undefined}
-      />
+      <InlineProgressBar active={refreshing} label={refreshing ? 'Обновление статистики...' : undefined} />
 
       {loadError && hasRows && (
         <SettingsAlert variant="danger" title="Не удалось обновить статистику">
@@ -1311,103 +1314,155 @@ export default function TrafficPage() {
                   Повторить
                 </Button>
               }
-              className="py-8"
+              className="py-8 [overflow-wrap:anywhere] [&>p]:max-w-full"
             />
           </CardContent>
         </Card>
       ) : (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <SummaryCard
-              label={viewMode === 'users' ? 'Пользователей' : 'Клиентов'}
-              value={String(viewMode === 'users' ? userGroups.length : distinctClientsCount)}
-              icon={Users}
-              sub={
-                viewMode === 'users'
-                  ? `конфигов: ${filteredRows.length} · активных: ${userGroups.filter((group) => group.isActive).length}`
-                  : configsCount !== distinctClientsCount
-                    ? `конфигов: ${configsCount} · активных: ${configsActiveCount}`
-                    : `активных: ${configsActiveCount}`
-              }
-            />
-            <SummaryCard
-              label={TRAFFIC_DOWN}
-              value={formatBytes(summary?.period_sent ?? 0)}
-              icon={ArrowDownToLine}
-              sub={`за ${periodColumnSubtitle} · всего ${formatBytes(summary?.total_sent ?? 0)}`}
-              accent="text-primary"
-            />
-            <SummaryCard
-              label={TRAFFIC_UP}
-              value={formatBytes(summary?.period_received ?? 0)}
-              icon={ArrowUpFromLine}
-              sub={`за ${periodColumnSubtitle} · всего ${formatBytes(summary?.total_received ?? 0)}`}
-              accent="text-amber-500"
-            />
-            <SummaryCard
-              label="Топ за период"
-              value={topPeriod > 0 ? formatBytes(topPeriod) : '—'}
-              icon={TrendingUp}
-              sub={topName ?? 'нет данных'}
-            />
-          </div>
-
-          <Card ref={clientsCardRef} className="scroll-mt-20">
-            <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-              <div>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  {viewMode === 'users' ? <Users size={18} /> : <HardDrive size={18} />}
-                  {viewMode === 'users' ? 'Пользователи' : 'Клиенты'}
-                </CardTitle>
-                <CardDescription>
-                  {hasRows
-                    ? viewMode === 'users'
-                      ? `${userGroups.length} пользователей · ${filteredRows.length} конфигов${selectedClient ? ` · раскрыт: ${selectedClient}` : ''}`
-                      : `${filteredRows.length} из ${data?.rows.length ?? 0} клиентов · сортировка: ${SORT_LABELS[sortKey]}${selectedClient ? ` · раскрыт: ${selectedClient}` : ''}`
-                    : 'Накопленный трафик и трафик за выбранный период'}
-                  {summary?.latest_sample_at && (
-                    <> · последний снимок {formatDateTime(summary.latest_sample_at)}</>
-                  )}
-                </CardDescription>
+          <section className="flow-stats" aria-label="Сводка трафика">
+            <article>
+              <div className="flow-volume">
+                <span>Трафик · {periodColumnSubtitle}</span>
+                <strong>{formatBytes(volume)}</strong>
               </div>
-              <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:justify-end">
+              <div className="flow-meter" aria-hidden>
+                {volume > 0 && (
+                  <>
+                    <i style={{ width: direction + '%' }} />
+                    <i style={{ width: 100 - direction + '%' }} />
+                  </>
+                )}
+              </div>
+              <div className="flow-pair">
+                <div>
+                  <span>
+                    <ArrowDownToLine size={14} />
+                    {TRAFFIC_DOWN}
+                  </span>
+                  <b>{formatBytes(down)}</b>
+                </div>
+                <div>
+                  <span>
+                    <ArrowUpFromLine size={14} />
+                    {TRAFFIC_UP}
+                  </span>
+                  <b>{formatBytes(up)}</b>
+                </div>
+              </div>
+            </article>
+            <article>
+              <span>
+                <Users size={15} />
+                {viewMode === 'users' ? 'Абоненты' : 'Клиенты'}
+              </span>
+              <strong>{viewMode === 'users' ? userGroups.length : distinctClientsCount}</strong>
+              <small className="flow-online">
+                <i className="flow-live" data-live={configsActiveCount > 0} />
+                {viewMode === 'users'
+                  ? userGroups.filter((g) => g.isActive).length
+                  : new Set(filteredRows.filter((r) => r.is_active).map((r) => r.common_name)).size}{' '}
+                онлайн
+              </small>
+            </article>
+            <article>
+              <span>
+                <TrendingUp size={15} />
+                Лидер
+              </span>
+              <strong>{formatBytes(topPeriod)}</strong>
+              <small title={topName ?? ''}>{topName || 'Нет данных'}</small>
+            </article>
+          </section>
+          <Card ref={clientsCardRef} className="flow-table scroll-mt-20">
+            <CardHeader className="flow-head">
+              {followLink && data && (
+                <div role="status" className="text-sm">
+                  {linkedNode && linkedNode !== String(activeNodeId) ? (
+                    'Узел в ссылке · ' +
+                    (availableNodes.find((n) => String(n.id) === linkedNode)?.name || 'не найден') +
+                    '. Сейчас показан ' +
+                    activeNode?.name +
+                    '. Карточка не открыта.'
+                  ) : linkRows.length > 1 && !linkedProtocol ? (
+                    <>
+                      Выберите протокол для {linkedClient} · {activeNode?.name}
+                      <div className="flex flex-wrap gap-2 mt-2">
+                        {linkRows.map((row) => (
+                          <button
+                            type="button"
+                            className="rounded-md border px-3 py-2"
+                            key={row.protocol_type}
+                            onClick={() => toggleClient(row.common_name, row.protocol_type)}
+                          >
+                            {protocolLabel(row.protocol_type)}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    'Конфигурация из ссылки не найдена на этом узле.'
+                  )}
+                </div>
+              )}
+              <div className="flow-title">
+                <CardTitle>
+                  Расход трафика{' '}
+                  <small title="Число строк в выборке">
+                    {viewMode === 'users' ? userGroups.length : filteredRows.length}
+                  </small>
+                </CardTitle>
                 <ViewModeToggle
                   value={viewMode}
                   onChange={setViewMode}
                   ariaLabel="Группировка статистики трафика"
                   options={[
                     { value: 'configs', label: 'Конфиги', icon: HardDrive },
-                    { value: 'users', label: 'Пользователи', icon: Users },
+                    { value: 'users', label: 'Абоненты', icon: Users },
                   ]}
                 />
-                <TrafficPeriodControls
-                  retentionDays={retentionDays}
-                  mode={overviewMode}
-                  preset={overviewPreset}
-                  customFrom={draftFrom}
-                  customTo={draftTo}
-                  onPresetChange={(p) => {
-                    if (p === '1h') return
-                    handleOverviewPresetChange(p)
+              </div>
+              {filteredRows.some((row) => row.has_period_samples === false) && (
+                <CardDescription>Прочерк — нет замеров за период. В сумме учтены только доступные данные.</CardDescription>
+              )}
+              {summary?.latest_sample_at && (
+                <CardDescription>Последний снимок · {formatDateTime(summary.latest_sample_at)}</CardDescription>
+              )}
+              <div className="flow-filter">
+                <select
+                  className="watch-protocol"
+                  aria-label="Протокол трафика"
+                  value={vpn}
+                  onChange={(e) => {
+                    setVpn(e.target.value)
+                    setFollowLink(false)
                   }}
-                  onCustomChange={handleOverviewCustomChange}
-                  onApplyCustom={handleOverviewApplyCustom}
-                  onNotifyError={notifyError}
-                  disabled={refreshing}
-                />
-                <div className="relative sm:w-56">
+                >
+                  <option value="">Все протоколы</option>
+                  {vpn && !data?.rows.some((row) => row.protocol_type === vpn) && (
+                    <option value={vpn}>{protocolLabel(vpn)}</option>
+                  )}
+                  {Array.from(new Set((data?.rows ?? []).map((row) => row.protocol_type))).map((id) => (
+                    <option key={id} value={id}>
+                      {protocolLabel(id)}
+                    </option>
+                  ))}
+                </select>
+                <div className="flow-search relative">
                   <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     onKeyDown={handleSearchKeyDown}
-                    placeholder={
-                      viewMode === 'users'
-                        ? 'Поиск по пользователю или конфигу...'
-                        : 'Поиск по имени... (Enter — раскрыть)'
-                    }
+                    placeholder="Поиск по клиенту или абоненту"
+                    aria-label="Поиск по клиенту или абоненту"
                     className="h-9 pl-9 text-xs"
                   />
+                  {search && (
+                    <button className="flow-clear" aria-label="Очистить поиск" onClick={() => setSearch('')}>
+                      ×
+                    </button>
+                  )}
                 </div>
                 {viewMode === 'configs' && (
                   <Select value={sortKey} onValueChange={(v) => setSortKey(v as SortKey)}>
@@ -1452,10 +1507,9 @@ export default function TrafficPage() {
                 />
               ) : (
                 <>
-                <ResponsiveDataView
-                  mobile={visibleRows.map((r) => {
-                      const expanded =
-                        selectedClient === r.common_name && selectedProtocol === r.protocol_type
+                  <ResponsiveDataView
+                    mobile={visibleRows.map((r) => {
+                      const expanded = selectedClient === r.common_name && selectedProtocol === r.protocol_type
                       return (
                         <TrafficClientCard
                           key={`${r.common_name}-${r.protocol_type}`}
@@ -1490,137 +1544,114 @@ export default function TrafficPage() {
                         </TrafficClientCard>
                       )
                     })}
-                  desktop={
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead className="w-8" />
-                          <TableHead>Клиент</TableHead>
-                          <TableHead>Протокол</TableHead>
-                          <TableHead className="text-right">{TRAFFIC_DOWN}</TableHead>
-                          <TableHead className="text-right">{TRAFFIC_UP}</TableHead>
-                          <TableHead className="text-right">Всего</TableHead>
-                          <TableHead className="min-w-[8rem]">Доля от всего</TableHead>
-                          <TableHead className="text-right">
-                            За период
-                            <span className="block text-[10px] font-normal text-muted-foreground">
-                              {periodColumnSubtitle}
-                            </span>
-                          </TableHead>
-                          <TableHead>Последний раз</TableHead>
-                          <TableHead>Статус</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {visibleRows.map((r) => {
-                          const expanded =
-                            selectedClient === r.common_name && selectedProtocol === r.protocol_type
-                          return (
-                            <Fragment key={`${r.common_name}-${r.protocol_type}`}>
-                              <TableRow
-                                className={cn(
-                                  'cursor-pointer hover:bg-muted/50',
-                                  expanded && 'bg-primary/5',
-                                )}
-                                onClick={() => toggleClient(r.common_name, r.protocol_type)}
-                              >
-                                <TableCell className="w-8 px-2">
-                                  <ChevronDown
-                                    size={16}
-                                    className={cn(
-                                      'text-muted-foreground transition-transform',
-                                      expanded && 'rotate-180',
-                                    )}
-                                  />
-                                </TableCell>
-                                <TableCell className="font-medium">
-                                  <RowToggle
-                                    open={expanded}
-                                    onToggle={() => toggleClient(r.common_name, r.protocol_type)}
-                                  >
-                                    {r.common_name}
-                                  </RowToggle>
-                                </TableCell>
-                            <TableCell>
-                              <ProtocolBadge protocol={r.protocol_type} />
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-                              {formatBytes(r.total_sent)}
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-                              {formatBytes(r.total_received)}
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap text-right font-mono text-xs font-medium">
-                              {formatBytes(r.total_bytes)}
-                            </TableCell>
-                            <TableCell>
-                              <ShareBar value={r.total_bytes} max={totalBytes} />
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap text-right font-mono text-xs">
-                              {formatBytes(r.traffic_period)}
-                            </TableCell>
-                            <TableCell className="text-xs text-muted-foreground">
-                              <span className="inline-flex items-center gap-1">
-                                <Clock size={12} className="shrink-0" />
-                                {formatDateTime(r.last_seen_at)}
-                              </span>
-                            </TableCell>
-                                <TableCell>
-                                  <Badge variant={r.is_active ? 'success' : 'secondary'} className="text-[10px]">
-                                    {r.is_active ? 'Онлайн' : 'Офлайн'}
-                                  </Badge>
-                                </TableCell>
-                              </TableRow>
-                              {expanded && selectedRow && (
-                                <TableRow className="bg-muted/20 hover:bg-muted/20">
-                                  <TableCell colSpan={10} className="p-0">
-                                    <div className="border-t border-primary/20 p-4">
-                                      <TrafficClientDetails
-                                        row={selectedRow}
-                                        chartData={chartData}
-                                        chartLoading={chartLoading}
-                                        chartError={chartError}
-                                        onChartRetry={() => void loadChart()}
-                                        retentionDays={retentionDays}
-                                        chartMode={chartMode}
-                                        chartPreset={chartPreset}
-                                        chartCustomFrom={chartDraftFrom}
-                                        chartCustomTo={chartDraftTo}
-                                        chartAppliedFrom={chartAppliedFrom}
-                                        chartAppliedTo={chartAppliedTo}
-                                        onChartPresetChange={handleChartPresetChange}
-                                        onChartCustomChange={handleChartCustomChange}
-                                        onChartApplyCustom={handleChartApplyCustom}
-                                        onNotifyError={notifyError}
-                                        policy={clientPolicy}
-                                        policyLoading={policyLoading}
-                                      />
+                    desktop={
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="w-8" />
+
+                            <TableHead>Клиент</TableHead>
+                            <TableHead>Протокол</TableHead>
+                            <TableHead className="text-right">За период · {periodColumnSubtitle}</TableHead>
+                            <TableHead className="text-right">{TRAFFIC_DOWN}</TableHead>
+                            <TableHead className="text-right">{TRAFFIC_UP}</TableHead>
+                            <TableHead className="text-right">За всё время</TableHead>
+                            <TableHead>Доля</TableHead>
+                            <TableHead>Статус</TableHead>
+                            <TableHead>Активность</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {visibleRows.map((r) => {
+                            const expanded = selectedClient === r.common_name && selectedProtocol === r.protocol_type
+                            return (
+                              <Fragment key={`${r.common_name}-${r.protocol_type}`}>
+                                <TableRow
+                                  className={cn('cursor-pointer hover:bg-muted/50', expanded && 'bg-primary/5')}
+                                  onClick={() => toggleClient(r.common_name, r.protocol_type)}
+                                >
+                                  <TableCell className="w-8 px-2">
+                                    <ChevronDown
+                                      size={16}
+                                      className={cn(
+                                        'text-muted-foreground transition-transform',
+                                        expanded && 'rotate-180',
+                                      )}
+                                    />
+                                  </TableCell>
+                                  <TableCell className="font-medium">
+                                    <RowToggle
+                                      open={expanded}
+                                      onToggle={() => toggleClient(r.common_name, r.protocol_type)}
+                                    >
+                                      {r.common_name}
+                                    </RowToggle>
+                                  </TableCell>
+                                  <TableCell className="flow-network">
+                                    <span>{protocolLabel(r.protocol_type)}</span>
+                                  </TableCell>
+                                  <TableCell className="flow-period-value">{formatPeriodBytes(r, r.traffic_period)}</TableCell>
+                                  <TableCell className="flow-num">{formatPeriodBytes(r, r.period_sent)}</TableCell>
+                                  <TableCell className="flow-num">{formatPeriodBytes(r, r.period_received)}</TableCell>
+                                  <TableCell className="flow-num">{formatBytes(r.total_bytes)}</TableCell>
+                                  <TableCell className="flow-share">
+                                    <div title="Доля от общего трафика выборки">
+                                      <ShareBar value={r.total_bytes} max={totalBytes} />
                                     </div>
                                   </TableCell>
+                                  <TableCell>
+                                    <span className="flow-status" data-live={r.is_active}>
+                                      {r.is_active ? 'Онлайн' : 'Офлайн'}
+                                    </span>
+                                  </TableCell>
+                                  <TableCell className="flow-time">{formatDateTime(r.last_seen_at)}</TableCell>
                                 </TableRow>
-                              )}
-                            </Fragment>
-                          )
-                        })}
-                      </TableBody>
-                    </Table>
-                  }
-                  mobileClassName="space-y-3"
-                  desktopClassName="overflow-x-auto rounded-md border"
-                />
-                {filteredRows.length > visibleRows.length && (
-                  <div className="flex justify-center pt-3">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setVisibleCount((v) => v + TRAFFIC_PAGE_SIZE)}
-                    >
-                      Показать ещё ({filteredRows.length - visibleRows.length})
-                    </Button>
-                  </div>
-                )}
-              </>
-            )}
+                                {expanded && selectedRow && (
+                                  <TableRow className="bg-muted/20 hover:bg-muted/20">
+                                    <TableCell colSpan={10} className="p-0">
+                                      <div className="border-t border-primary/20 p-4">
+                                        <TrafficClientDetails
+                                          row={selectedRow}
+                                          chartData={chartData}
+                                          chartLoading={chartLoading}
+                                          chartError={chartError}
+                                          onChartRetry={() => void loadChart()}
+                                          retentionDays={retentionDays}
+                                          chartMode={chartMode}
+                                          chartPreset={chartPreset}
+                                          chartCustomFrom={chartDraftFrom}
+                                          chartCustomTo={chartDraftTo}
+                                          chartAppliedFrom={chartAppliedFrom}
+                                          chartAppliedTo={chartAppliedTo}
+                                          onChartPresetChange={handleChartPresetChange}
+                                          onChartCustomChange={handleChartCustomChange}
+                                          onChartApplyCustom={handleChartApplyCustom}
+                                          onNotifyError={notifyError}
+                                          policy={clientPolicy}
+                                          policyLoading={policyLoading}
+                                        />
+                                      </div>
+                                    </TableCell>
+                                  </TableRow>
+                                )}
+                              </Fragment>
+                            )
+                          })}
+                        </TableBody>
+                      </Table>
+                    }
+                    mobileClassName="space-y-3"
+                    desktopClassName="overflow-x-auto rounded-md border"
+                  />
+                  {filteredRows.length > visibleRows.length && (
+                    <div className="flex justify-center pt-3">
+                      <Button variant="outline" size="sm" onClick={() => setVisibleCount((v) => v + TRAFFIC_PAGE_SIZE)}>
+                        Показать ещё ({filteredRows.length - visibleRows.length})
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
             </CardContent>
           </Card>
 
@@ -1714,7 +1745,7 @@ export default function TrafficPage() {
                         <DeletedTrafficCard
                           key={`${row.common_name}-${row.protocol_type}`}
                           row={row}
-                          disabled={maintenanceLoading || haReplicaReadonly}
+                          disabled={maintenanceLoading || workNodeId == null}
                           onDelete={() => handleDeleteDeletedClient(row.common_name)}
                         />
                       ))}
@@ -1733,14 +1764,16 @@ export default function TrafficPage() {
                               <TableRow key={`${row.common_name}-${row.protocol_type}`}>
                                 <TableCell>{row.common_name}</TableCell>
                                 <TableCell>{protocolLabel(row.protocol_type)}</TableCell>
-                                <TableCell className="text-right font-mono text-xs">{formatBytes(row.total_bytes)}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">
+                                  {formatBytes(row.total_bytes)}
+                                </TableCell>
                                 <TableCell>
                                   <Button
                                     variant="ghost"
                                     size="sm"
                                     className="text-destructive"
                                     aria-label={`Удалить статистику «${row.common_name}»`}
-                                    disabled={maintenanceLoading || haReplicaReadonly}
+                                    disabled={maintenanceLoading || workNodeId == null}
                                     onClick={() => handleDeleteDeletedClient(row.common_name)}
                                   >
                                     <Trash2 size={14} />

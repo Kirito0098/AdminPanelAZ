@@ -7,13 +7,13 @@ import {
   Loader2,
   Play,
   Plus,
-  Search,
+  ChevronRight,
   Shield,
   Trash2,
   UserRound,
 } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError } from '@/api/client'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import {
@@ -24,6 +24,8 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import '../styles/subscribers.css'
+import MiniListToolbar from '@/tg-mini/components/MiniListToolbar'
 import MiniPageHeader from '@/tg-mini/components/MiniPageHeader'
 import MiniConfirmDialog from '@/tg-mini/components/MiniConfirmDialog'
 import MiniLoadError from '@/tg-mini/components/MiniLoadError'
@@ -43,7 +45,7 @@ import {
   updateUser,
 } from '@/api/users'
 import { getTgNodes } from '@/tg-mini/api'
-import { formatDate, formatDateTime } from '@/lib/datetime'
+import { formatDate, formatDateTime, parseTimestamp } from '@/lib/datetime'
 import { clientStatus } from '@/tg-mini/lib/clientStatus'
 import { clientsSubtitle } from '@/tg-mini/lib/subtitles'
 import { parseTrafficLimitGb } from '@/tg-mini/lib/trafficLimit'
@@ -76,12 +78,12 @@ const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
 function statusBadge(user: User) {
   const status = clientStatus(user)
   if (status === 'suspended') {
-    return <Badge variant="destructive">Заблокирован</Badge>
+    return <span className="tm-state is-blocked">Заблокирован</span>
   }
   if (status === 'expired') {
-    return <Badge variant="warning">Истёк</Badge>
+    return <span className="tm-state is-expired">Истёк</span>
   }
-  return <Badge variant="success">Активен</Badge>
+  return <span className="tm-state is-active">Активен</span>
 }
 
 function accessLabel(user: User): string {
@@ -89,13 +91,19 @@ function accessLabel(user: User): string {
   return `до ${formatDate(user.access_until)}`
 }
 
-/** Admin «Клиенты» — аккаунты абонентов (паритет с веб «Пользователи», без CSV). */
+/** Admin «Абоненты» — аккаунты абонентов (паритет с веб «Пользователи», без CSV). */
 export default function Clients() {
+  const { features } = useTgAuth()
+  const [params, setParams] = useSearchParams()
+  const filter = params.get('filter')
+  const overviewLabel = filter === 'online' ? 'Онлайн за 5 мин'
+    : filter === 'expiring' ? 'Срок истекает в ближайшие 7 дней'
+    : filter === 'limit' ? 'Блокировка по трафику' : null
   const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState<StatusFilter>('all')
+  const [status, setStatus] = useState<StatusFilter>(filter === 'expired' ? 'expired' : 'all')
   const [selected, setSelected] = useState<User | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -119,7 +127,38 @@ export default function Clients() {
     void load()
   }, [load])
 
-  const subscribers = useMemo(() => users.filter((user) => user.role !== 'admin'), [users])
+  useEffect(() => {
+    if (params.get('create') === '1' && features.user_provisioning) {
+      setCreateOpen(true)
+      setParams({}, { replace: true })
+    }
+  }, [params, setParams, features.user_provisioning])
+
+  const subscribers = useMemo(() => {
+    const now = Date.now()
+    return users.filter((user) => {
+      if (user.role === 'admin') return false
+      if (filter === 'online') return user.online
+      if (filter === 'limit') return user.traffic_limit_blocked
+      if (filter === 'expiring') {
+        const until = parseTimestamp(user.access_until)
+        return until && clientStatus(user, now) === 'active' && until.getTime() <= now + 7 * 86400000
+      }
+      return true
+    })
+  }, [users, filter])
+
+  const clearFilters = () => {
+    setSearch('')
+    setStatus('all')
+    setParams({}, { replace: true })
+  }
+
+  const counts = useMemo(() => {
+    const totals = { all: subscribers.length, active: 0, suspended: 0, expired: 0 }
+    for (const user of subscribers) totals[clientStatus(user)]++
+    return totals
+  }, [subscribers])
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -157,32 +196,40 @@ export default function Clients() {
   return (
     <div className="tg-mini-dashboard space-y-3">
       <MiniPageHeader
-        title="Клиенты"
+        title="Абоненты"
         subtitle={clientsSubtitle(subscribers.length)}
         onRefresh={() => void load()}
         refreshing={loading}
       />
 
-      <Button type="button" className="w-full gap-2" onClick={() => setCreateOpen(true)}>
-        <Plus size={18} aria-hidden />
-        Создать абонента
-      </Button>
+      {features.user_provisioning && (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" className="flex-1 gap-2" onClick={() => setCreateOpen(true)}>
+            <Plus size={18} aria-hidden />
+            Создать абонента
+          </Button>
+          <Link className="inline-flex items-center rounded-lg border px-4 text-sm font-medium" to="/requests">
+            Заявки
+          </Link>
+        </div>
+      )}
+      {overviewLabel && (
+        <div className="flex items-center justify-between gap-2 text-sm">
+          <span>{overviewLabel}</span>
+          <Button type="button" variant="ghost" onClick={clearFilters}>Сбросить</Button>
+        </div>
+      )}
 
       {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading} />}
 
-      <div className="tg-mini-search-wrap">
-        <Search size={15} className="tg-mini-search-icon" aria-hidden />
-        <Input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Имя, базовое имя или Telegram ID…"
-          className="tg-mini-search-input"
-          aria-label="Поиск клиентов"
-        />
-      </div>
+      <MiniListToolbar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Логин, имя или Telegram ID"
+      />
 
       <div
-        className="tg-mini-segmented"
+        className="tg-mini-segmented tm-categories"
         role="tablist"
         aria-label="Фильтр статуса"
         data-cols={STATUS_FILTERS.length}
@@ -197,7 +244,8 @@ export default function Clients() {
             className={cn('tg-mini-segment', status === filter.value && 'is-active')}
             onClick={() => setStatus(filter.value)}
           >
-            {filter.label}
+            <span>{filter.label}</span>
+            <span className="tg-mini-segment-count">{counts[filter.value]}</span>
           </button>
         ))}
       </div>
@@ -207,8 +255,12 @@ export default function Clients() {
       ) : !error && filtered.length === 0 ? (
         <div className="tg-mini-filter-empty">
           <UserRound size={22} className="text-muted-foreground" aria-hidden />
-          <p className="text-sm font-medium">Нет клиентов</p>
-          <p className="text-xs text-muted-foreground">Измените фильтр или создайте абонента</p>
+          <p className="text-sm font-medium">{subscribers.length || overviewLabel ? 'Абоненты не найдены' : 'Пока нет абонентов'}</p>
+          {subscribers.length > 0 && (
+            <Button type="button" variant="outline" onClick={clearFilters}>
+              Сбросить фильтры
+            </Button>
+          )}
         </div>
       ) : (
         filtered.map((user) => (
@@ -216,28 +268,46 @@ export default function Clients() {
             <CardContent className="p-0">
               <button
                 type="button"
-                className="flex w-full items-center justify-between gap-3 p-3 text-left hover:bg-muted/50"
+                className="tm-subscriber"
                 onClick={() => {
                   setSelected(user)
                   setFeedback(null)
                 }}
               >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate font-medium">{user.username}</span>
-                    {statusBadge(user)}
-                    {user.online && <Badge variant="success">онлайн</Badge>}
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {user.client_base_name ?? '—'} · {accessLabel(user)}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Трафик: {formatBytes(user.traffic_consumed_bytes ?? 0)}
+                <span className="tm-account">
+                  <span className="tm-initials" aria-hidden>{user.username.slice(0, 2).toUpperCase()}</span>
+                  <span className="min-w-0">
+                    <strong className="tm-name">{user.username}</strong>
+                    <span className="tm-caption">
+                      {user.online && <span className="tm-online">В сети · </span>}
+                      {user.client_base_name && user.client_base_name !== user.username
+                        ? user.client_base_name
+                        : user.telegram_id ? `ID ${user.telegram_id}` : `Абонент №${user.id}`}
+                    </span>
+                  </span>
+                  <ChevronRight className="text-muted-foreground" size={16} aria-hidden />
+                </span>
+                <span className="tm-line">
+                  {statusBadge(user)}
+                  <span>{accessLabel(user)}</span>
+                </span>
+                <span className="tm-line">
+                  <span>{user.traffic_limit_blocked ? 'Трафик заблокирован' : 'Трафик'}</span>
+                  <span>
+                    {formatBytes(user.traffic_consumed_bytes ?? 0)}
                     {user.traffic_limit_bytes
                       ? ` из ${formatBytes(user.traffic_limit_bytes)}`
                       : ' · без лимита'}
-                  </p>
-                </div>
+                  </span>
+                </span>
+                {Boolean(user.traffic_limit_bytes) && (
+                  <progress
+                    className="tm-meter"
+                    aria-label="Использовано трафика"
+                    value={user.traffic_consumed_bytes ?? 0}
+                    max={user.traffic_limit_bytes ?? undefined}
+                  />
+                )}
               </button>
             </CardContent>
           </Card>
@@ -368,10 +438,9 @@ function ClientActionsDialog({
     setVisibility(user?.visible_vpn_profiles?.protocols ?? [])
   }, [user])
 
-  const extend = (days: number) => {
-    if (user?.access_until) onExtend(days)
-    else setTermDays(days)
-  }
+  const nextExpiry = termDays === null ? null : new Date(
+    Math.max(Date.now(), parseTimestamp(user?.access_until)?.getTime() ?? 0) + termDays * 86400000,
+  )
 
   const loadHistory = (userId: number) => {
     setDetailLoading(true)
@@ -465,26 +534,28 @@ function ClientActionsDialog({
 
           {tab === 'actions' && (
             <>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="flex-1 gap-1.5"
-                  disabled={busy}
-                  onClick={() => extend(30)}
-                >
-                  <CalendarPlus size={15} /> +30 дн.
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="flex-1 gap-1.5"
-                  disabled={busy}
-                  onClick={() => extend(60)}
-                >
-                  <CalendarPlus size={15} /> +60 дн.
-                </Button>
-              </div>
+              {features.user_provisioning && (
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="flex-1 gap-1.5"
+                    disabled={busy}
+                    onClick={() => setTermDays(30)}
+                  >
+                    <CalendarPlus size={15} /> +30 дн.
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="flex-1 gap-1.5"
+                    disabled={busy}
+                    onClick={() => setTermDays(60)}
+                  >
+                    <CalendarPlus size={15} /> +60 дн.
+                  </Button>
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <Label htmlFor="traffic-limit">Лимит трафика, ГБ</Label>
@@ -730,9 +801,9 @@ function ClientActionsDialog({
         />
         <MiniConfirmDialog
           open={termDays !== null}
-          title="Поставить срок?"
-          description={`Сейчас доступ бессрочный. После продления он закончится через ${termDays} дн.`}
-          confirmLabel="Поставить срок"
+          title={user?.access_until ? `Продлить доступ на ${termDays} дн.?` : 'Заменить бессрочный доступ?'}
+          description={`${user?.username} · ${termDays} дн. Доступ до ${formatDateTime(nextExpiry)}. Счётчик трафика обнулится.`}
+          confirmLabel={user?.access_until ? 'Продлить' : 'Установить срок'}
           busy={busy}
           onConfirm={() => {
             if (termDays !== null) onExtend(termDays)
@@ -806,14 +877,24 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
     setPanelLogin(false)
     setError(null)
     void listPresets().then(setPresets).catch(() => setPresets([]))
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    setNodes([])
+    setNodeIds([])
+    if (features.nodes === false) return
     void getTgNodes()
       .then((data) => {
+        if (!active) return
         const available = selectablePlanNodes(data.nodes)
         setNodes(available)
         setNodeIds(available.filter((node) => node.is_active).map((node) => node.id))
       })
-      .catch(() => setNodes([]))
-  }, [open])
+      .catch(() => { if (active) setNodes([]) })
+    return () => { active = false }
+  }, [open, features.nodes])
 
   useEffect(() => {
     const preset = presets.find((item) => String(item.id) === presetId)
@@ -821,7 +902,7 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
     setNodeIds(preset.node_ids)
     setProtocols(preset.protocols.filter((protocol) => availableProtocols.some((item) => item === protocol)))
     setCount(String(preset.config_count))
-  }, [presetId, presets, availableProtocols])
+  }, [presetId, presets, availableProtocols, features.nodes])
 
   const submit = async () => {
     const name = username.trim()
@@ -907,7 +988,8 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
             />
           </div>
 
-          <MiniPlanFields
+          {features.nodes === false && !presetId && <p className="text-sm">Выбор узлов отключён. Используйте готовый пресет.</p>}
+          {(features.nodes !== false || presetId) && <MiniPlanFields
             idPrefix="client"
             nodes={nodes}
             nodeIds={nodeIds}
@@ -917,7 +999,7 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
             count={count}
             onCountChange={setCount}
             availableProtocols={availableProtocols}
-          />
+          />}
 
           <label className="flex items-center gap-2 text-sm max-md:min-h-[44px]">
             <input
@@ -930,7 +1012,7 @@ function CreateClientDialog({ open, onOpenChange, onCreated }: CreateClientDialo
 
           {error && <p className="text-sm text-destructive">{error}</p>}
 
-          <Button type="button" className="w-full" disabled={busy} onClick={() => void submit()}>
+          <Button type="button" className="w-full" disabled={busy || (features.nodes === false && !presetId)} onClick={() => void submit()}>
             {busy ? <Loader2 size={16} className="animate-spin" /> : 'Создать'}
           </Button>
         </div>

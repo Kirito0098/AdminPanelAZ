@@ -27,29 +27,6 @@ vi.mock('@/hooks/useConfirmDialog', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(), dialogProps: { open: false } }),
 }))
 
-// Radix Select в jsdom не выбирается: примитивы заменены обычным <select>.
-vi.mock('@/components/ui/select', () => ({
-  Select: ({
-    value,
-    onValueChange,
-    children,
-  }: {
-    value: string
-    onValueChange: (value: string) => void
-    children: React.ReactNode
-  }) => (
-    <select value={value} onChange={(event) => onValueChange(event.target.value)}>
-      {children}
-    </select>
-  ),
-  SelectTrigger: () => null,
-  SelectValue: () => null,
-  SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => (
-    <option value={value}>{children}</option>
-  ),
-}))
-
 const metrics: AlertMetricInfo[] = [
   { id: 'ovpn_online_total', label: 'Клиентов OpenVPN', requires_node: false },
   { id: 'node_offline_seconds', label: 'Узел недоступен, сек', requires_node: true },
@@ -107,6 +84,7 @@ describe('AlertRulesCard: ошибка загрузки', () => {
 describe('AlertRulesCard: смена метрики', () => {
   it('очищает выбранный узел при переходе на метрику без узла', async () => {
     render(<AlertRulesCard />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Новое правило' }))
     await screen.findByLabelText('Название')
 
     fireEvent.change(screen.getAllByRole('combobox')[0], {
@@ -134,6 +112,7 @@ describe('AlertRulesCard: смена метрики', () => {
 describe('AlertRulesCard: доступность полей', () => {
   it('связывает подписи с полями и отмечает выбранный оператор', async () => {
     render(<AlertRulesCard />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Новое правило' }))
     await screen.findByLabelText('Название')
 
     expect((screen.getByLabelText('Порог') as HTMLInputElement).value).toBe('50')
@@ -151,11 +130,39 @@ describe('AlertRulesCard: доступность полей', () => {
 })
 
 describe('AlertRulesCard: порог', () => {
+  it('distinguishes zero from absent telemetry and rejects an out-of-range percentage', async () => {
+    api.getAlertMetrics.mockResolvedValueOnce([
+      ...metrics,
+      { id: 'disk_free', label: 'Disk', unit: '%', requires_node: true, vpn_only: true, node_values: { 1: 0 } },
+      { id: 'cpu_sustained', label: 'CPU', unit: '%', requires_node: true, vpn_only: true, node_values: {} },
+    ])
+    api.getNodes.mockResolvedValueOnce([{ ...nodes[0], node_kind: 'vpn' }, { ...nodes[1], node_kind: 'proxy' }])
+    render(<AlertRulesCard />)
+    const templates = await screen.findByRole('combobox') as HTMLSelectElement
+    expect(templates.options[2].disabled).toBe(true)
+    expect(templates.options[3].disabled).toBe(false)
+    fireEvent.change(templates, { target: { value: '2' } })
+    const dialog = await screen.findByRole('dialog')
+    const node = dialog.querySelectorAll('select')[1]
+    expect(Array.from(node.options, o => o.value)).toEqual(['', '1'])
+    fireEvent.change(node, { target: { value: '1' } })
+    const threshold = screen.getAllByRole('spinbutton')[0]
+    fireEvent.change(threshold, { target: { value: '101' } })
+    fireEvent.submit(threshold.closest('form')!)
+    expect(api.createAlertRule).not.toHaveBeenCalled()
+    fireEvent.change(threshold, { target: { value: '10' } })
+    fireEvent.submit(threshold.closest('form')!)
+    await waitFor(() => expect(api.createAlertRule).toHaveBeenCalledWith(
+      expect.objectContaining({ metric: 'disk_free', operator: 'lt', node_id: 1, threshold: 10 }),
+    ))
+  })
+
   it.each([
     ['пустой', ''],
     ['отрицательный', '-5'],
   ])('не создаёт правило, если порог %s', async (_title, value) => {
     render(<AlertRulesCard />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Новое правило' }))
     fireEvent.change(await screen.findByLabelText('Название'), { target: { value: 'Правило' } })
     fireEvent.change(screen.getByLabelText('Порог'), { target: { value } })
 
@@ -164,4 +171,23 @@ describe('AlertRulesCard: порог', () => {
     expect(api.createAlertRule).not.toHaveBeenCalled()
     expect(notif.error).toHaveBeenCalled()
   })
+})
+
+it('при редактировании отвязывает узел через PATCH и не создаёт дубликат', async () => {
+  api.getAlertRules.mockResolvedValueOnce([
+    makeRule({ metric: 'node_offline_seconds', node_id: 2, enabled: false }),
+  ])
+  api.updateAlertRule.mockResolvedValueOnce(makeRule({ enabled: false }))
+  render(<AlertRulesCard />)
+  fireEvent.click(await screen.findByRole('button', { name: /Изменить/ }))
+  fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'ovpn_online_total' } })
+  fireEvent.submit(screen.getByLabelText('Название').closest('form')!)
+  await waitFor(() =>
+    expect(api.updateAlertRule).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ metric: 'ovpn_online_total', node_id: null }),
+    ),
+  )
+  expect(api.updateAlertRule.mock.calls[0][1]).not.toHaveProperty('enabled')
+  expect(api.createAlertRule).not.toHaveBeenCalled()
 })

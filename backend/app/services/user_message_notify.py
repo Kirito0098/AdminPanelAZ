@@ -13,7 +13,9 @@ from app.models import User, UserMessage, UserRole
 from app.services.admin_notify import can_send_admin_telegram
 from app.services.admin_panel_notifications import write_admin_panel_notification
 from app.services.app_setting_store import _get_setting
+from app.services.feature_guards import get_feature_service
 from app.services.telegram import send_tg_message
+from app.services.telegram_bot_i18n_admin import INBOX_NOTIFY
 from app.services.telegram_recipients import filter_notify_recipients
 from app.services.user_messages import DIRECTION_IN, record_card
 
@@ -58,7 +60,7 @@ def _dispatch_new_message(
             is_first = first_unread_id == message_id
         if not is_first:
             return
-        if not can_send_admin_telegram(session):
+        if not can_send_admin_telegram(session) or not get_feature_service().is_enabled("user_messaging"):
             return
         token = (_get_setting(session, SETTING_BOT_TOKEN, "") or "").strip()
         if not token:
@@ -89,7 +91,7 @@ def _dispatch_new_message(
     body = (
         f"✉️ {escape(username)}: новое сообщение\n"
         f"{escape(text[:PREVIEW_LEN])}\n\n"
-        "Ответить — реплаем на это сообщение или в панели, раздел «Сообщения»."
+        f"{INBOX_NOTIFY}"
     )
 
     def _on_result(ok: bool, _code: int | None, tg_message_id: int | None, chat_id: str = "") -> None:

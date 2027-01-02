@@ -301,6 +301,7 @@ async def send_message_result(
     *,
     parse_mode: str = "HTML",
     reply_markup: dict[str, Any] | None = None,
+    reply_to_message_id: int | None = None,
 ) -> dict[str, Any] | None:
     """Отправить сообщение и вернуть объект Message из ответа Telegram (``None`` при ошибке)."""
     payload: dict[str, Any] = {
@@ -311,6 +312,8 @@ async def send_message_result(
     }
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
+    if reply_to_message_id:
+        payload["reply_parameters"] = {"message_id": reply_to_message_id}
     return await call_bot_api(bot_token, "sendMessage", payload=payload)
 
 
@@ -321,9 +324,11 @@ async def send_message(
     *,
     parse_mode: str = "HTML",
     reply_markup: dict[str, Any] | None = None,
+    reply_to_message_id: int | None = None,
 ) -> bool:
     result = await send_message_result(
-        bot_token, chat_id, text, parse_mode=parse_mode, reply_markup=reply_markup
+        bot_token, chat_id, text, parse_mode=parse_mode, reply_markup=reply_markup,
+        reply_to_message_id=reply_to_message_id,
     )
     return result is not None
 

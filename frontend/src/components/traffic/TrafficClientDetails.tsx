@@ -11,38 +11,22 @@ import {
   Loader2,
   UserRound,
 } from 'lucide-react'
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  Legend,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
+import { Area, AreaChart, CartesianGrid, Legend, Tooltip, XAxis, YAxis } from 'recharts'
 import { ChartResponsive } from '@/components/monitoring/ChartResponsive'
 import { MONITORING_LEGEND_LABEL_STYLE, MONITORING_PROTOCOL_COLORS } from '@/components/monitoring/monitoringChartTheme'
 import { getTrafficClientSessions, ApiError } from '@/api/client'
-import { formatBytes } from '@/lib/trafficFormat'
+import { formatBytes, formatPeriodBytes } from '@/lib/trafficFormat'
+import { matchesTrafficScope } from '@/lib/trafficLive'
 import { protocolLabel } from '@/lib/vpnTypes'
-import TrafficPeriodControls, {
-  CHART_PERIOD_PRESETS,
-  type TrafficPeriodPreset,
-} from '@/components/traffic/TrafficPeriodControls'
+import TrafficPeriodControls from '@/components/traffic/TrafficPeriodControls'
+import { CHART_PERIOD_PRESETS, type TrafficPeriodPreset } from '@/lib/trafficPeriod'
 import EmptyState from '@/components/ui/EmptyState'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import { Button } from '@/components/ui/button'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { PercentBar } from '@/components/ui/percent-bar'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { formatDate, formatDateTime, formatTime, parseTimestamp } from '@/lib/datetime'
@@ -60,6 +44,8 @@ const RANGE_LABELS: Record<TrafficPeriodPreset, string> = {
   '1d': '24 часа',
   '7d': '7 дней',
   '30d': '30 дней',
+  '90d': '90 дней',
+  retained: 'За срок хранения',
 }
 
 function formatTrafficChartLabel(ts: string | undefined, fallback: string, bucket: string) {
@@ -90,11 +76,7 @@ function SourceSortIcon({ active, dir }: { active: boolean; dir: SourceSortDir }
   if (!active) {
     return <ArrowUpDown size={12} className="opacity-45" aria-hidden />
   }
-  return dir === 'desc' ? (
-    <ArrowDown size={12} aria-hidden />
-  ) : (
-    <ArrowUp size={12} aria-hidden />
-  )
+  return dir === 'desc' ? <ArrowDown size={12} aria-hidden /> : <ArrowUp size={12} aria-hidden />
 }
 
 function compareSources(
@@ -174,6 +156,8 @@ function SplitBar({ label, value, total, variant }: SplitBarProps) {
 
 export type TrafficClientDetailsProps = {
   row: TrafficClientRow
+  nodeId?: number | null
+  nodeName?: string
   chartData: TrafficChartData | null
   chartLoading: boolean
   retentionDays: number | null
@@ -195,6 +179,8 @@ export type TrafficClientDetailsProps = {
 
 export default function TrafficClientDetails({
   row,
+  nodeId,
+  nodeName,
   chartData,
   chartLoading,
   chartError,
@@ -224,6 +210,7 @@ export default function TrafficClientDetails({
   const [sessionsReloadKey, setSessionsReloadKey] = useState(0)
 
   const chartIdSuffix = row.common_name.replace(/[^a-zA-Z0-9]/g, '_')
+  const { common_name, protocol_type, ha_aggregated } = row
 
   useEffect(() => {
     setShowInactiveSources(false)
@@ -231,14 +218,29 @@ export default function TrafficClientDetails({
     setSourceSortDir('desc')
     setSessionsLoading(true)
     setSessionsError(null)
-    void getTrafficClientSessions(row.common_name)
-      .then(setSessions)
+    let cancelled = false
+    setSessions(null)
+    void getTrafficClientSessions(common_name, protocol_type)
+      .then((value) => {
+        if (cancelled) return
+        if (!matchesTrafficScope(value, { common_name, protocol_type, ha_aggregated }, nodeId)) {
+          setSessionsError('Ответ не соответствует выбранному клиенту, протоколу или узлу.')
+          return
+        }
+        setSessions(value)
+      })
       .catch((err) => {
+        if (cancelled) return
         setSessions(null)
         setSessionsError(err instanceof ApiError ? err.message : 'Не удалось загрузить сессии')
       })
-      .finally(() => setSessionsLoading(false))
-  }, [row.common_name, sessionsReloadKey])
+      .finally(() => {
+        if (!cancelled) setSessionsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [common_name, protocol_type, ha_aggregated, nodeId, sessionsReloadKey])
 
   const toggleSourceSort = (key: SourceSortKey) => {
     if (key === sourceSortKey) {
@@ -266,9 +268,7 @@ export default function TrafficClientDetails({
       ),
     [sessions, sourceSortKey, sourceSortDir],
   )
-  const visibleSources = showInactiveSources
-    ? [...activeSources, ...inactiveSources]
-    : activeSources
+  const visibleSources = showInactiveSources ? [...activeSources, ...inactiveSources] : activeSources
 
   const renderSourceRows = (sources: TrafficClientSessions['by_source']) =>
     sources.map((source) => (
@@ -303,20 +303,28 @@ export default function TrafficClientDetails({
     ))
 
   const chartPoints = useMemo(() => {
-    const n = chartData?.timestamps?.length || chartData?.labels?.length || 0
-    return Array.from({ length: n }, (_, i) => {
-      const fallback = chartData?.labels?.[i] ?? ''
-      const ts = chartData?.timestamps?.[i]
-      return {
-        label: formatTrafficChartLabel(ts, fallback, chartData?.bucket || 'day'),
-        vpn: chartData?.vpn_bytes?.[i] ?? 0,
-        antizapret: chartData?.antizapret_bytes?.[i] ?? 0,
-        openvpn: chartData?.openvpn_bytes?.[i] ?? 0,
-        wireguard: chartData?.wireguard_bytes?.[i] ?? 0,
-        amneziawg2: chartData?.amneziawg2_bytes?.[i] ?? 0,
-        total: (chartData?.vpn_bytes?.[i] ?? 0) + (chartData?.antizapret_bytes?.[i] ?? 0),
+    if (!chartData) return []
+    const { bucket, timestamps, labels } = chartData
+    const stepMinutes = bucket === 'minute5' ? 5 : bucket === 'hour' ? 60 : bucket === 'day' ? 1440 : 44640
+    const points = []
+    for (let i = 0; i < Math.max(timestamps?.length ?? 0, labels.length); i++) {
+      const ts = timestamps?.[i]
+      const current = parseTimestamp(ts)
+      const previous = parseTimestamp(timestamps?.[i - 1])
+      // Sparse samples: break the line, without inventing hourly zeroes or filling long gaps.
+      if (current && previous && current.getTime() - previous.getTime() > stepMinutes * 1.5 * 60000) {
+        points.push({ label: '…', vpn: null, antizapret: null, openvpn: null, wireguard: null, amneziawg2: null })
       }
-    })
+      points.push({
+        label: formatTrafficChartLabel(ts, labels[i] ?? '', bucket),
+        vpn: chartData.vpn_bytes?.[i] ?? null,
+        antizapret: chartData.antizapret_bytes?.[i] ?? null,
+        openvpn: chartData.openvpn_bytes?.[i] ?? null,
+        wireguard: chartData.wireguard_bytes?.[i] ?? null,
+        amneziawg2: chartData.amneziawg2_bytes?.[i] ?? null,
+      })
+    }
+    return points
   }, [chartData])
 
   const showProtocolSeries = showAwg2
@@ -327,22 +335,21 @@ export default function TrafficClientDetails({
       : null
 
   const chartRetentionDays = retentionDays ?? chartData?.retention_days ?? null
+  const scopeLabel = row.ha_aggregated ? 'Сумма по HA-группе' : nodeName
   const chartPeriodLabel =
     chartMode === 'custom' && chartAppliedFrom && chartAppliedTo
       ? `${chartAppliedFrom} — ${chartAppliedTo}`
       : RANGE_LABELS[chartPreset]
 
   return (
-    <div className="space-y-6">
+    <div className="flow-detail space-y-6">
       <div className="flex flex-wrap items-center gap-2">
         <p className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
           <UserRound size={16} />
           Мониторинг клиента
         </p>
         <ProtocolBadge protocol={row.protocol_type} />
-        <Badge variant={row.is_active ? 'success' : 'secondary'}>
-          {row.is_active ? 'Онлайн' : 'Офлайн'}
-        </Badge>
+        <Badge variant={row.is_active ? 'success' : 'secondary'}>{row.is_active ? 'Онлайн' : 'Офлайн'}</Badge>
         {policy?.traffic_limit_exceeded && !policyLoading && (
           <Badge variant="destructive" className="gap-1">
             <Gauge size={12} />
@@ -364,7 +371,7 @@ export default function TrafficClientDetails({
         />
         <MetricTile
           label="За период"
-          value={chartData == null ? (chartLoading ? '…' : '—') : formatBytes(chartData.total ?? 0)}
+          value={chartLoading ? '…' : chartData && chartPoints.length ? formatBytes(chartData.total) : '—'}
           sub={chartPeriodLabel}
         />
       </div>
@@ -375,9 +382,7 @@ export default function TrafficClientDetails({
             <BarChart3 size={16} />
             По узлам HA-группы
           </p>
-          <p className="text-xs text-muted-foreground">
-            Итоговые цифры выше — сумма по всем узлам группы.
-          </p>
+          <p className="text-xs text-muted-foreground">Итоговые цифры выше — сумма по всем узлам группы.</p>
           <Table>
             <TableHeader>
               <TableRow>
@@ -395,7 +400,7 @@ export default function TrafficClientDetails({
                     {formatBytes(node.total_bytes)}
                   </TableCell>
                   <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatBytes(node.traffic_period)}
+                    {formatPeriodBytes(node, node.traffic_period)}
                   </TableCell>
                   <TableCell>
                     <Badge variant={node.is_active ? 'success' : 'secondary'} className="text-[10px]">
@@ -419,17 +424,13 @@ export default function TrafficClientDetails({
             total={row.total_bytes}
             variant="antizapret"
           />
-          <div className="grid grid-cols-1 gap-3 pt-1 text-xs text-muted-foreground sm:grid-cols-2">
+          <div className="flow-times">
             <span>
-              Подключений:{' '}
-              <strong className="text-foreground">
-                {sessions?.total_sessions ?? row.total_sessions}
-              </strong>
+              Подключений: <strong className="text-foreground">{sessions?.total_sessions ?? row.total_sessions}</strong>
               {sessions && sessions.unique_sources > 0 && (
                 <>
                   {' '}
-                  · активных адресов:{' '}
-                  <strong className="text-foreground">{activeSources.length}</strong>
+                  · активных адресов: <strong className="text-foreground">{activeSources.length}</strong>
                   {inactiveSources.length > 0 && <> из {sessions.unique_sources}</>}
                 </>
               )}
@@ -500,11 +501,12 @@ export default function TrafficClientDetails({
             Подключения по адресам
           </p>
           {sessions && sessions.unique_virtual_addresses > 0 && (
-            <span className="text-xs text-muted-foreground">
-              VPN-адресов: {sessions.unique_virtual_addresses}
-            </span>
+            <span className="text-xs text-muted-foreground">VPN-адресов: {sessions.unique_virtual_addresses}</span>
           )}
         </div>
+        <p className="break-all text-xs text-muted-foreground">
+          {protocolLabel(row.protocol_type)} · {row.ha_aggregated ? 'Все узлы HA-группы' : nodeName} · Вся история сессий
+        </p>
         {sessionsLoading ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 size={14} className="animate-spin" />
@@ -530,12 +532,7 @@ export default function TrafficClientDetails({
           <div className="space-y-2">
             <p className="text-sm text-muted-foreground">Сейчас нет активных подключений</p>
             {inactiveSources.length > 0 && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8 text-xs"
-                onClick={() => setShowInactiveSources(true)}
-              >
+              <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setShowInactiveSources(true)}>
                 Показать историю ({inactiveSources.length})
               </Button>
             )}
@@ -559,10 +556,7 @@ export default function TrafficClientDetails({
                         title="Сортировать по числу подключений"
                       >
                         Подключений
-                        <SourceSortIcon
-                          active={sourceSortKey === 'sessions'}
-                          dir={sourceSortDir}
-                        />
+                        <SourceSortIcon active={sourceSortKey === 'sessions'} dir={sourceSortDir} />
                       </button>
                     </TableHead>
                     <TableHead className="text-right">Трафик</TableHead>
@@ -579,10 +573,7 @@ export default function TrafficClientDetails({
                         title="Сортировать по дате"
                       >
                         Последний раз
-                        <SourceSortIcon
-                          active={sourceSortKey === 'last_seen'}
-                          dir={sourceSortDir}
-                        />
+                        <SourceSortIcon active={sourceSortKey === 'last_seen'} dir={sourceSortDir} />
                       </button>
                     </TableHead>
                     <TableHead>Статус</TableHead>
@@ -604,9 +595,7 @@ export default function TrafficClientDetails({
                 className="h-8 px-2 text-xs"
                 onClick={() => setShowInactiveSources((v) => !v)}
               >
-                {showInactiveSources
-                  ? 'Скрыть историю'
-                  : `Показать историю (${inactiveSources.length})`}
+                {showInactiveSources ? 'Скрыть историю' : `Показать историю (${inactiveSources.length})`}
               </Button>
             )}
           </>
@@ -620,7 +609,9 @@ export default function TrafficClientDetails({
               <Activity size={16} />
               График трафика клиента
             </p>
-            <p className="text-xs text-muted-foreground">{chartPeriodLabel}</p>
+            <p className="break-all text-xs text-muted-foreground">
+              {chartPeriodLabel} · {protocolLabel(row.protocol_type)} · {scopeLabel}
+            </p>
           </div>
           <TrafficPeriodControls
             retentionDays={chartRetentionDays}
@@ -641,7 +632,12 @@ export default function TrafficClientDetails({
           ) : chartPoints.length > 0 ? (
             <ChartResponsive height={280}>
               {({ width, height }) => (
-                <AreaChart width={width} height={height} data={chartPoints} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                <AreaChart
+                  width={width}
+                  height={height}
+                  data={chartPoints}
+                  margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                >
                   <defs>
                     {showProtocolSeries ? (
                       <>
@@ -690,11 +686,14 @@ export default function TrafficClientDetails({
                   <Tooltip
                     formatter={(v, name) => {
                       const key = String(name)
-                      return [formatBytes(Number(v ?? 0)), seriesLabel(key)]
+                      return [v == null ? '—' : formatBytes(Number(v)), seriesLabel(key)]
                     }}
                     labelFormatter={(label) => `Период: ${label}`}
                   />
-                  <Legend formatter={(value) => seriesLabel(String(value))} labelStyle={MONITORING_LEGEND_LABEL_STYLE} />
+                  <Legend
+                    formatter={(value) => seriesLabel(String(value))}
+                    labelStyle={MONITORING_LEGEND_LABEL_STYLE}
+                  />
                   {showProtocolSeries ? (
                     <>
                       {/* Unstacked: stacked areas put the top series stroke at the total

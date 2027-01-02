@@ -25,6 +25,9 @@ const chat = vi.hoisted(() => ({
 }))
 
 vi.mock('@/api/messages', () => messagesApi)
+vi.mock('@/context/FeatureModulesContext', () => ({
+  useFeatureModules: () => ({ isEnabled: () => true }),
+}))
 vi.mock('@/components/messages/ChatThread', () => {
   function ChatThreadMock({ userId, onRead }: { userId: number; onRead?: () => void }) {
     const fired = useRef(false)
@@ -308,6 +311,18 @@ describe('MessagesPage: состояния списка', () => {
 })
 
 describe('MessagesPage: выбранный диалог', () => {
+  it('открывает прямую ссылку за первой страницей по курсору, не заменяя список', async () => {
+    const rows = Array.from({ length: 50 }, (_, index) => thread(400 - index))
+    messagesApi.getMessageThreads.mockResolvedValueOnce(rows).mockResolvedValueOnce([thread(2)])
+    renderPage('/messages?user=2')
+    expect(await screen.findByText('chat-2')).toBeTruthy()
+    expect(messagesApi.getMessageThreads).toHaveBeenCalledWith(
+      expect.objectContaining({ beforeLastMessageId: 351 }),
+    )
+    expect(screen.getByText('user-400')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'user-2' }).getAttribute('href')).toBe('/users/2')
+  })
+
   it('на устаревшую ссылку ?user= отвечает «Диалог не найден» с возвратом к списку', async () => {
     messagesApi.getMessageThreads.mockResolvedValue([thread(1)])
 

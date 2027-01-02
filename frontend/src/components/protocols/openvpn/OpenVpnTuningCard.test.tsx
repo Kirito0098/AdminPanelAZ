@@ -88,14 +88,15 @@ describe('OpenVpnTuningCard: mixed/unknown', () => {
         mtu_wireguard: null,
       }),
     )
-    render(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" />)
+    const page = render(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" tab={2} />)
 
-    await screen.findByText('OpenVPN: профили, логи и состояние установки')
+    await screen.findAllByRole('spinbutton')
     await waitFor(() => expect(api.getOpenVpnTuning).toHaveBeenCalledTimes(1))
 
-    const applyButtons = screen.getAllByRole('button', { name: 'Применить' })
-    expect((applyButtons[0] as HTMLButtonElement).disabled).toBe(false)
-    expect((applyButtons[1] as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: /DCO/ }) as HTMLButtonElement).disabled).toBe(false)
+    page.rerender(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" tab={1} />)
+    expect((screen.getByRole('button', { name: 'Применить' }) as HTMLButtonElement).disabled).toBe(false)
+    page.rerender(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" tab={2} />)
 
     const mtuInputs = screen.getAllByRole('spinbutton') as HTMLInputElement[]
     expect(mtuInputs[0].value).toBe('')
@@ -105,7 +106,7 @@ describe('OpenVpnTuningCard: mixed/unknown', () => {
 
   it('показывает ошибку валидации MTU и не отправляет недопустимое значение', async () => {
     api.getOpenVpnTuning.mockResolvedValue(tuningState())
-    render(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" />)
+    render(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" tab={2} />)
     await waitFor(() => expect(api.getOpenVpnTuning).toHaveBeenCalled())
 
     const mtuInputs = screen.getAllByRole('spinbutton') as HTMLInputElement[]
@@ -113,17 +114,15 @@ describe('OpenVpnTuningCard: mixed/unknown', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Применить MTU' }))
 
     expect(api.applyOpenVpnMtu).not.toHaveBeenCalled()
-    expect(notifications.error).toHaveBeenCalledWith(expect.stringContaining('1280'))
+    expect(mtuInputs[0].getAttribute('aria-invalid')).toBe('true')
   })
 })
 
 describe('OpenVpnTuningCard: HA-задача и блокировка на время действия', () => {
   it('отслеживает ha_task_id после применения MTU', async () => {
     api.getOpenVpnTuning.mockResolvedValue(tuningState())
-    api.applyOpenVpnMtu.mockResolvedValue(
-      tuningState({ mtu_openvpn: 1380, ha_task_id: 'ha-openvpn-1' }),
-    )
-    render(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" />)
+    api.applyOpenVpnMtu.mockResolvedValue(tuningState({ mtu_openvpn: 1380, ha_task_id: 'ha-openvpn-1' }))
+    render(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" tab={2} />)
     await waitFor(() => expect(api.getOpenVpnTuning).toHaveBeenCalled())
 
     const mtuInputs = screen.getAllByRole('spinbutton') as HTMLInputElement[]
@@ -142,32 +141,34 @@ describe('OpenVpnTuningCard: HA-задача и блокировка на вре
     const patch = deferred<OpenVpnTuningState>()
     api.applyOpenVpnPatch.mockReturnValue(patch.promise)
     api.applyOpenVpnMtu.mockResolvedValue(tuningState({ mtu_openvpn: 1380, logs: 'off' }))
-    render(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" />)
+    const page = render(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" tab={2} />)
     await waitFor(() => expect(api.getOpenVpnTuning).toHaveBeenCalled())
 
+    page.rerender(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" tab={1} />)
     const switches = screen.getAllByRole('switch') as HTMLButtonElement[]
     fireEvent.click(switches[1])
     expect(switches[1].getAttribute('aria-checked')).toBe('true')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Запустить' }))
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: /Сборка…/ })).toBeTruthy(),
-    )
+    page.rerender(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" tab={2} />)
+    fireEvent.click(screen.getByRole('button', { name: /Запустить/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Сборка…/ })).toBeTruthy())
     for (const control of screen.getAllByRole('switch') as HTMLButtonElement[]) {
       expect(control.disabled).toBe(true)
     }
-    expect((screen.getByRole('button', { name: 'Обновить состояние' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(
+      (screen.getByRole('button', { name: 'Обновить состояние', hidden: true }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true)
 
     patch.resolve(tuningState())
-    await waitFor(() =>
-      expect((screen.getAllByRole('switch')[1] as HTMLButtonElement).disabled).toBe(false),
-    )
+    await waitFor(() => expect((screen.getAllByRole('switch')[1] as HTMLButtonElement).disabled).toBe(false))
 
     const mtuInputs = screen.getAllByRole('spinbutton') as HTMLInputElement[]
     fireEvent.change(mtuInputs[0], { target: { value: '1380' } })
     fireEvent.click(screen.getByRole('button', { name: 'Применить MTU' }))
 
     await waitFor(() => expect(api.applyOpenVpnMtu).toHaveBeenCalled())
+    page.rerender(<OpenVpnTuningCard activeNodeId={1} nodeName="node-a" tab={1} />)
     expect((screen.getAllByRole('switch')[1] as HTMLButtonElement).getAttribute('aria-checked')).toBe('true')
     const applyButtons = screen.getAllByRole('button', { name: 'Применить' })
     expect((applyButtons[0] as HTMLButtonElement).disabled).toBe(false)

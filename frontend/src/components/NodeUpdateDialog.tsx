@@ -67,8 +67,8 @@ function GitBlock({ title, info }: { title: string; info: GitStatus | null }) {
         {info.diverged && !info.error && (
           <p className="text-xs text-amber-700 dark:text-amber-300">
             История расходится с GitHub (часто после squash или force push). Обновление выполнит{' '}
-            <code className="font-mono">git reset --hard</code> на upstream текущей ветки узла, если на узле
-            нет локальных изменений и коммитов, которых нет на сервере git. Агент 1.8.0 ещё сбрасывает на{' '}
+            <code className="font-mono">git reset --hard</code> на upstream текущей ветки узла, если на узле нет
+            локальных изменений и коммитов, которых нет на сервере git. Агент 1.8.0 ещё сбрасывает на{' '}
             <code className="font-mono">origin/main</code>.
           </p>
         )}
@@ -119,7 +119,8 @@ export default function NodeUpdateDialog({ node, open, onOpenChange, onComplete 
     }
   }, [open, node?.id])
 
-  const hasUpdates = Boolean(agentInfo?.updates_available)
+  const statusKnown = !!agentInfo && !agentInfo.error && !checkError && !loading
+  const hasUpdates = statusKnown && !!agentInfo.updates_available
 
   const handleUpdate = async () => {
     if (!node) return
@@ -147,14 +148,14 @@ export default function NodeUpdateDialog({ node, open, onOpenChange, onComplete 
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="nx-update max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Download size={18} />
-            Обновление узла
+            Обновление агента
           </DialogTitle>
           <DialogDescription>
-            {node ? `Узел «${node.name}» — git pull для node agent` : ''}
+            {node?.name} · {node?.host}
           </DialogDescription>
         </DialogHeader>
 
@@ -162,26 +163,37 @@ export default function NodeUpdateDialog({ node, open, onOpenChange, onComplete 
           <Spinner label="Проверка обновлений..." className="py-8" />
         ) : (
           <div className="space-y-4">
-            <InlineProgressBar active={updating} label="Обновление узла..." />
-            <div className="rounded-md border bg-muted/30 p-4 text-sm">
-              <span className="text-muted-foreground">Agent: </span>
-              <span className="font-mono text-xs">{agentVersion}</span>
+            <InlineProgressBar active={updating} label="Устанавливаем обновление агента…" />
+            <div className="nx-versions">
+              <div>
+                <small>Установлено</small>
+                <b>{agentVersion}</b>
+                <code>{agentInfo?.local_hash}</code>
+              </div>
+              <span>→</span>
+              <div>
+                <small>Доступно</small>
+                <b>{!statusKnown ? (loading ? 'Проверка…' : 'Нет данных') : hasUpdates ? 'Обновление' : 'Актуально'}</b>
+                <code>{agentInfo?.remote_hash}</code>
+              </div>
             </div>
-
-            <GitBlock title="Node agent (AdminPanelAZ)" info={agentInfo} />
-
-            {checkError && !loading && (
-              <SettingsAlert variant="danger">{checkError}</SettingsAlert>
+            {agentInfo?.error && <SettingsAlert variant="danger">{agentInfo.error}</SettingsAlert>}
+            {agentInfo?.diverged && <GitBlock title="История изменений" info={agentInfo} />}
+            {hasUpdates && !updating && !showConfirm && (
+              <p className="text-sm text-muted-foreground">
+                Доступна новая версия агента. Перед установкой потребуется подтверждение.
+              </p>
             )}
 
-            {!hasUpdates && !loading && !checkError && agentInfo && (
+            {checkError && !loading && <SettingsAlert variant="danger">{checkError}</SettingsAlert>}
+
+            {statusKnown && !hasUpdates && !agentInfo.diverged && (
               <SettingsAlert variant="info">Обновления не найдены — репозиторий актуален</SettingsAlert>
             )}
 
             {showConfirm && hasUpdates && (
               <SettingsAlert variant="warning" title="Подтвердите обновление">
-                Будет выполнен git pull для node agent на узле «{node?.name}». Node agent может перезапуститься —
-                выполните проверку здоровья после завершения.
+                Агент на узле «{node?.name}» может перезапуститься. После обновления проверьте связь.
               </SettingsAlert>
             )}
           </div>
@@ -198,7 +210,7 @@ export default function NodeUpdateDialog({ node, open, onOpenChange, onComplete 
             </Button>
             {!showConfirm ? (
               <Button type="button" onClick={() => setShowConfirm(true)} disabled={updating || loading || !hasUpdates}>
-                Применить
+                Обновить
               </Button>
             ) : (
               <Button type="button" onClick={handleUpdate} disabled={updating || loading} variant="destructive">

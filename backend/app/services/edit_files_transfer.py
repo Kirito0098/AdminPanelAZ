@@ -11,7 +11,7 @@ from app.services.plural import FILES, NODES, ON_NODES, plural_ru
 from app.models import Node
 from app.services.cidr.apply_pipeline import apply_key_for_adapter, apply_slot
 from app.services.cidr.pipeline.orchestrator import resolve_deploy_targets
-from app.services.file_editor import EDITABLE_FILES, ConfigFileUnsupportedError, is_kresd_custom_key
+from app.services.file_editor import EDITABLE_FILES, ConfigFileUnsupportedError, is_kresd_custom_key, normalize_edit_file
 from app.services.node_manager import is_vpn_node, get_active_node, get_adapter_for_node
 
 logger = logging.getLogger(__name__)
@@ -83,6 +83,7 @@ def run_edit_files_transfer(
     run_doall: bool = False,
     content_overrides: dict[str, str] | None = None,
     skip_unsupported: bool = False,
+    verify_writes: bool = False,
 ) -> dict[str, Any]:
     """Copy config file(s) from source node to one or more target nodes.
 
@@ -92,6 +93,14 @@ def run_edit_files_transfer(
     validated_keys = _validate_file_keys(file_keys)
     run_doall = run_doall and any(not is_kresd_custom_key(key) for key in validated_keys)
     source = _resolve_source_node(db, source_node_id)
+    if verify_writes:
+        content_overrides = {
+            key: normalize_edit_file(key, content_overrides[key])
+            for key in validated_keys if content_overrides and key in content_overrides
+        }
+        # A manual transfer has no pending writes. Detach the snapshot before network I/O.
+        db.expunge(source)
+        db.rollback()
 
     try:
         source_adapter = get_adapter_for_node(source)
@@ -115,6 +124,11 @@ def run_edit_files_transfer(
         nodes, skipped = resolve_deploy_targets(db, target_node_ids=target_node_ids)
     else:
         raise ValueError("Укажите целевые узлы или включите «все online»")
+
+    if verify_writes:
+        for node in nodes:
+            db.expunge(node)
+        db.rollback()
 
     per_node: list[dict[str, Any]] = list(skipped)
     nodes_success = 0
@@ -176,6 +190,15 @@ def run_edit_files_transfer(
             fname = EDITABLE_FILES[key]
             try:
                 adapter.write_config_file(fname, contents[key])
+                if verify_writes:
+                    try:
+                        actual = adapter.read_config_file(fname)
+                    except Exception as exc:  # noqa: BLE001 - запись уже состоялась, это не пропуск старым агентом
+                        failed.append({"file": fname, "error": f"Не удалось подтвердить запись: {_error_text(exc)}"})
+                        continue
+                    if actual != contents[key].replace("\r\n", "\n").replace("\r", "\n"):
+                        failed.append({"file": fname, "error": "После записи содержимое на узле отличается от исходного"})
+                        continue
                 transferred.append(fname)
             except ConfigFileUnsupportedError as exc:
                 if skip_unsupported:
@@ -186,6 +209,15 @@ def run_edit_files_transfer(
                     failed.append({"file": fname, "error": str(exc.detail)})
             except Exception as exc:
                 failed.append({"file": fname, "error": _error_text(exc)})
+
+        if verify_writes and not transferred and not failed:
+            per_node.append({
+                "node_id": node.id, "node_name": node.name, "status": "skipped",
+                "transferred_files": [], "unsupported_files": unsupported, "failed": [],
+                "error": "Агент не поддерживает выбранные файлы",
+            })
+            nodes_skipped += 1
+            continue
 
         if failed:
             per_node.append(
@@ -266,5 +298,6 @@ def run_edit_files_transfer(
         "nodes_failed": nodes_failed,
         "nodes_skipped": nodes_skipped,
         "total_transferred": total_transferred,
+        "verified": verify_writes,
         "per_node": per_node,
     }

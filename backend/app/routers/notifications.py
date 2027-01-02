@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from time import monotonic
 from typing import Callable, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -33,6 +33,8 @@ from app.schemas import (
     NotificationStateUpdate,
     NotificationsListResponse,
 )
+from app.services import notification_delivery, notification_policy as policy
+from app.services.node_sync.groups import require_ha_primary_for_config_ops
 from app.services.action_log import log_action
 from app.services.admin_panel_notifications import (
     _UNSET,
@@ -416,3 +418,62 @@ def notifications_stream(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/deliveries")
+def delivery_history(
+    db: Session = Depends(get_db), _: User = Depends(require_admin),
+    channel: Literal["", "panel", "telegram"] = "",
+    result: Literal["", "accepted", "error", "unknown", "test", "suppressed"] = "",
+    before_id: int | None = Query(None, ge=1), limit: int = Query(25, ge=1, le=100),
+):
+    return notification_delivery.page(db, channel=channel, result=result, before_id=before_id, limit=limit)
+
+
+@router.post("/deliveries/{source_id}/retry")
+def retry_delivery(
+    source_id: int, ticket: str = Body(embed=True, pattern=r"^[a-f0-9]{32}$"),
+    db: Session = Depends(get_db), admin: User = Depends(require_admin),
+):
+    require_ha_primary_for_config_ops(db)
+    return notification_delivery.retry(db, source_id, ticket, actor=admin)
+
+
+@router.get("/policy/preview")
+def preview_delivery_policy(
+    event: Literal["high_cpu", "high_ram", "alert_rule"],
+    rule_id: int | None = Query(None, gt=0),
+    node_id: int | None = Query(None, gt=0),
+    backend_cpu: bool = False,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    return policy.preview(db, event, rule_id, node_id=node_id, backend_cpu=backend_cpu)
+
+
+@router.get("/policy")
+def get_delivery_policy(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return policy.status(db)
+
+
+@router.put("/policy")
+def set_delivery_policy(body: policy.Change, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    policy.change(db, body)
+    log_action(db, action="notification_policy", user_id=admin.id, username=admin.username,
+               details=f"enabled={body.policy.enabled} quiet={body.policy.quiet} escalation={body.policy.escalate}")
+    return policy.status(db)
+
+
+@router.post("/policy/work")
+def start_work_window(body: policy.Work, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    policy.start_work(db, body)
+    log_action(db, action="notification_work_start", user_id=admin.id, username=admin.username,
+               details=f"node={body.node_id} minutes={body.minutes}")
+    return policy.status(db)
+
+
+@router.delete("/policy/work/{work_id}")
+def end_work_window(work_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    policy.finish_work(db, work_id)
+    log_action(db, action="notification_work_end", user_id=admin.id, username=admin.username,details=f"work={work_id}")
+    return policy.status(db)

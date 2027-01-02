@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models import AlertRule, AlertRuleMetric, AlertRuleOperator, Node, NodeStatus, TrafficSessionState
 from app.services.admin_notify import admin_notify_service
+from app.services import alert_telemetry as telemetry
 from app.services.protocols import protocol_from_profile
 from app.services.shared_helpers import as_utc, utcnow_naive
 
@@ -24,6 +25,13 @@ ALERT_METRIC_LABELS: dict[str, str] = {
     AlertRuleMetric.nodes_offline.value: "Узлы offline",
     AlertRuleMetric.node_offline_seconds.value: "Узел недоступен (сек)",
     AlertRuleMetric.traffic_collector_lag_seconds.value: "Трафик не собирается (сек)",
+    "cpu_sustained": "Средняя нагрузка CPU за 5 минут",
+    "disk_free": "Свободно на корневом разделе",
+    "connections_drop": "Спад подключений за 5 минут",
+    "ha_error": "Группы HA с ошибкой или расхождением",
+    "proxy_offline": "Недоступные прокси",
+    "cert_days": "До истечения TLS-сертификата панели",
+    "backup_age": "Возраст последней копии БД панели",
 }
 
 OPERATOR_LABELS: dict[str, str] = {
@@ -40,18 +48,27 @@ _ONLINE_METRIC_PROTOCOLS = {
     AlertRuleMetric.awg2_online_total.value: "amneziawg2",
 }
 
-METRICS_REQUIRING_NODE = frozenset({AlertRuleMetric.node_offline_seconds.value})
+METRICS_REQUIRING_NODE = frozenset({AlertRuleMetric.node_offline_seconds.value, *telemetry.VPN_METRICS})
 
 
-def metric_catalog() -> list[dict]:
-    return [
-        {
+def metric_catalog(db: Session | None = None) -> list[dict]:
+    now = utcnow_naive()
+    result = []
+    for metric_id, label in ALERT_METRIC_LABELS.items():
+        item = {
             "id": metric_id,
             "label": label,
             "requires_node": metric_id in METRICS_REQUIRING_NODE,
+            "unit": telemetry.UNITS.get(metric_id, "с" if metric_id.endswith("_seconds") else ""),
+            "vpn_only": metric_id in telemetry.VPN_METRICS,
         }
-        for metric_id, label in ALERT_METRIC_LABELS.items()
-    ]
+        if db is not None and metric_id in telemetry.UNITS:
+            if metric_id in telemetry.VPN_METRICS:
+                item["node_values"] = telemetry.vpn_values(db, metric_id, now)
+            else:
+                item["value"] = telemetry.global_value(db, metric_id, now)
+        result.append(item)
+    return result
 
 
 def _compare(operator: AlertRuleOperator | str, value: float, threshold: float) -> bool:
@@ -143,6 +160,13 @@ def resolve_metric_value(
     metric_key = metric.value if isinstance(metric, AlertRuleMetric) else str(metric)
     current = _naive_utc(now)
 
+    if metric_key in telemetry.VPN_METRICS:
+        values = _cached_value(cache, metric_key, lambda: telemetry.vpn_values(db, metric_key, current))
+        return values.get(node_id)
+    if metric_key in telemetry.UNITS:
+        if node_id is not None:
+            return None
+        return _cached_value(cache, metric_key, lambda: telemetry.global_value(db, metric_key, current))
     if metric_key in _ONLINE_METRIC_PROTOCOLS:
         counts = _cached_value(cache, "session_counts", lambda: _session_counts(db))
         return None if counts is None else float(counts[_ONLINE_METRIC_PROTOCOLS[metric_key]])
@@ -192,8 +216,10 @@ def resolve_metric_value(
 def format_rule_condition(rule: AlertRule, value: float | None = None) -> str:
     metric_label = ALERT_METRIC_LABELS.get(rule.metric.value, str(rule.metric))
     op_label = OPERATOR_LABELS.get(rule.operator.value, str(rule.operator))
-    current = f" (сейчас {value:g})" if value is not None else ""
-    return f"{metric_label} {op_label} {rule.threshold:g}{current}"
+    unit = telemetry.UNITS.get(rule.metric.value, "")
+    suffix = f" {unit}" if unit else ""
+    current = f" (сейчас {value:g}{suffix})" if value is not None else ""
+    return f"{metric_label} {op_label} {rule.threshold:g}{suffix}{current}"
 
 
 def _cooldown_active(rule: AlertRule, now: datetime) -> bool:

@@ -8,6 +8,7 @@ from datetime import datetime
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.services.protocols import protocol_from_profile
 from app.models import TrafficSessionState
 from app.services.ip_geo import lookup_ips_geo, normalize_client_ip, parse_client_endpoint
 
@@ -32,6 +33,7 @@ def _fetch_session_rows(
     return (
         db.query(
             TrafficSessionState.node_id,
+            TrafficSessionState.profile,
             TrafficSessionState.real_address,
             TrafficSessionState.virtual_address,
             TrafficSessionState.last_bytes_received,
@@ -53,6 +55,7 @@ def fetch_client_sessions(
     client_name: str,
     *,
     node_names: dict[int, str] | None = None,
+    protocol: str = "all",
     sources_limit: int = DEFAULT_SOURCES_LIMIT,
     allow_geo_network: bool = False,
 ) -> dict:
@@ -66,6 +69,8 @@ def fetch_client_sessions(
     limit = max(1, int(sources_limit or DEFAULT_SOURCES_LIMIT))
     rows = _fetch_session_rows(db, scope_ids, client)
 
+    if protocol != "all":
+        rows = [r for r in rows if protocol_from_profile(r.profile) == protocol]
     total_sessions = len(rows)
     node_stats: dict[int, dict] = {}
     by_ip: dict[str, dict] = defaultdict(

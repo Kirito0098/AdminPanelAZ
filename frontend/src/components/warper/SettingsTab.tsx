@@ -1,3 +1,4 @@
+import { parseWarpSubnet, warpSubnetOverlap } from './utils'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Cloud,
@@ -7,7 +8,6 @@ import {
   Play,
   RefreshCw,
   Server,
-  Settings2,
   Shield,
   ShieldCheck,
   Square,
@@ -47,26 +47,17 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { runLatest } from '@/lib/latestRequest'
-import type {
-  WarperHealthResponse,
-  WarperOvpnConfig,
-  WarperSingboxStatusResponse,
-  WarperWarpKeyItem,
-} from '@/types'
+import type { WarperHealthResponse, WarperOvpnConfig, WarperSingboxStatusResponse, WarperWarpKeyItem } from '@/types'
 import { cn } from '@/lib/utils'
-import WarperSection, { WarperStatTile } from './WarperSection'
+import WarperSection from './WarperSection'
+import DnsTransport from './DnsTransport'
+import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import WarperUpdatesSection from './WarperUpdatesSection'
 import {
   DEFAULT_FAKE_SUBNET,
@@ -118,7 +109,6 @@ function readOutbound(mode: Record<string, unknown>): Record<string, unknown> | 
 
 const MTU_MIN = 1280
 const MTU_MAX = 1500
-const CIDR_RE = /^(\d{1,3})(\.\d{1,3}){3}\/\d{1,2}$/
 
 function linkError(value: string, schemes: string[]): string | null {
   if (!value.trim()) return null
@@ -168,9 +158,11 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
+  const onReplica = useHaReplicaReadonly()
   const disabled = isWarperDisabled(health)
 
   const [mode, setMode] = useState<Record<string, unknown>>({})
+  const [group, selectGroup] = useState(0)
   const [warpKeys, setWarpKeys] = useState<WarperWarpKeyItem[]>([])
   const [wgConfigs, setWgConfigs] = useState<string[]>([])
   const [ovpnConfigs, setOvpnConfigs] = useState<WarperOvpnConfig[]>([])
@@ -215,7 +207,9 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
     mtu.trim() && (!Number.isInteger(mtuNumber) || mtuNumber < MTU_MIN || mtuNumber > MTU_MAX)
       ? `MTU должен быть целым числом от ${MTU_MIN} до ${MTU_MAX}`
       : null
-  const subnetError = subnet.trim() && !CIDR_RE.test(subnet.trim()) ? `Укажите подсеть в формате ${DEFAULT_FAKE_SUBNET}` : null
+  const overlap = warpSubnetOverlap(subnet, savedSubnet, subnets)
+  const subnetError =
+    subnet.trim() && !parseWarpSubnet(subnet) ? `Укажите подсеть в формате ${DEFAULT_FAKE_SUBNET}` : null
   const slaveLinkError = linkError(slaveLink, ['ss'])
   const slavePortError = slavePort.trim() && !isValidPort(slavePort) ? 'Порт 1–65535' : null
   const vlessError = linkError(vlessLink, ['vless'])
@@ -232,7 +226,22 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
   const mtuDirty = Boolean(mtu.trim()) && mtu !== savedMtu
   const logLevelDirty = Boolean(logLevel) && logLevel !== savedLogLevel
   const subnetDirty = Boolean(subnet.trim()) && subnet.trim() !== savedSubnet
-  useUnsavedGuard(mtuDirty || logLevelDirty || subnetDirty)
+  const dirty =
+    mtuDirty ||
+    logLevelDirty ||
+    subnetDirty ||
+    !!(
+      slaveLink ||
+      slaveHost ||
+      slavePort !== '8444' ||
+      ovpnUser ||
+      slaveKey ||
+      vlessLink ||
+      hy2Link ||
+      ovpnPassword
+    ) ||
+    (!!currentMode && modeDraft !== currentMode)
+  useUnsavedGuard(dirty)
 
   const resetServerFields = useCallback(() => {
     serverRef.current = serverFields({})
@@ -252,70 +261,69 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
   }, [])
 
   const loadExtras = useCallback(async () => {
-    await runLatest(
-      extrasRequests,
-      () => Promise.allSettled([getWarperSingboxStatus(), getWarperSubnets()]),
-      {
-        apply: ([singboxResult, subnetsResult]) => {
-          setSingbox(singboxResult.status === 'fulfilled' ? singboxResult.value : null)
-          setSubnets(subnetsResult.status === 'fulfilled' ? subnetsResult.value.subnets ?? {} : {})
-        },
-        fail: () => {},
+    await runLatest(extrasRequests, () => Promise.allSettled([getWarperSingboxStatus(), getWarperSubnets()]), {
+      apply: ([singboxResult, subnetsResult]) => {
+        setSingbox(singboxResult.status === 'fulfilled' ? singboxResult.value : null)
+        setSubnets(subnetsResult.status === 'fulfilled' ? (subnetsResult.value.subnets ?? {}) : {})
       },
-    )
+      fail: () => {},
+    })
   }, [extrasRequests])
 
   /** Перечитывает настройки, не трогая набранное; `reset` — для нового узла, форма начинается с нуля. */
-  const load = useCallback(async ({ reset = false }: { reset?: boolean } = {}) => {
-    if (reset) resetServerFields()
-    setLoadError(null)
-    if (!health?.installed) {
-      modeRequests.begin()
-      setLoading(false)
-      return
-    }
-    if (reset) setLoading(true)
-    await runLatest(modeRequests, () => Promise.all([getWarperMode(), getWarperSettingsOptions()]), {
-      apply: ([modeResponse, optionsResponse]) => {
-        const modeData = modeResponse.mode ?? {}
-        setMode(modeData)
-        const keyItems =
-          optionsResponse.warp_key_items && optionsResponse.warp_key_items.length > 0
-            ? optionsResponse.warp_key_items
-            : (optionsResponse.warp_keys ?? []).map((path) => ({ source: '', path, address: '', is_current: false }))
-        setWarpKeys(keyItems)
-        const configs = optionsResponse.wg_configs ?? []
-        setWgConfigs(configs)
-        const ovpn = optionsResponse.ovpn_configs ?? []
-        setOvpnConfigs(ovpn)
-        const before = serverRef.current
-        const next = serverFields(modeData)
-        serverRef.current = next
-        setMtu((current) => (current === before.mtu ? next.mtu : current))
-        setLogLevel((current) => (current === before.logLevel ? next.logLevel : current))
-        setSubnet((current) => (current === before.subnet ? next.subnet : current))
-        setModeDraft((current) => (current === before.modeDraft ? next.modeDraft : current))
-        setWarpKeySource((current) => (current === before.warpKeySource ? next.warpKeySource : current))
-        setFullVpn(typeof modeData.fullvpn === 'boolean' ? modeData.fullvpn : false)
-        setAutopatch(typeof modeData.autopatch === 'boolean' ? modeData.autopatch : null)
-        setWgConfigPath((current) => {
-          if (configs.length === 0) return ''
-          return current && configs.includes(current) ? current : configs[0]
-        })
-        setOvpnPath((current) => {
-          if (ovpn.length === 0) return ''
-          return current && ovpn.some((item) => item.path === current) ? current : ovpn[0].path
-        })
-      },
-      fail: (err) => {
-        const message = err instanceof Error ? err.message : 'Не удалось загрузить настройки'
-        setLoadError(message)
-        notifyError(message)
-      },
-      settle: () => setLoading(false),
-    })
-    void loadExtras()
-  }, [health?.installed, loadExtras, modeRequests, notifyError, resetServerFields])
+  const load = useCallback(
+    async ({ reset = false }: { reset?: boolean } = {}) => {
+      if (reset) resetServerFields()
+      setLoadError(null)
+      if (!health?.installed) {
+        modeRequests.begin()
+        setLoading(false)
+        return
+      }
+      if (reset) setLoading(true)
+      await runLatest(modeRequests, () => Promise.all([getWarperMode(), getWarperSettingsOptions()]), {
+        apply: ([modeResponse, optionsResponse]) => {
+          const modeData = modeResponse.mode ?? {}
+          setMode(modeData)
+          const keyItems =
+            optionsResponse.warp_key_items && optionsResponse.warp_key_items.length > 0
+              ? optionsResponse.warp_key_items
+              : (optionsResponse.warp_keys ?? []).map((path) => ({ source: '', path, address: '', is_current: false }))
+          setWarpKeys(keyItems)
+          const configs = optionsResponse.wg_configs ?? []
+          setWgConfigs(configs)
+          const ovpn = optionsResponse.ovpn_configs ?? []
+          setOvpnConfigs(ovpn)
+          const before = serverRef.current
+          const next = serverFields(modeData)
+          serverRef.current = next
+          setMtu((current) => (current === before.mtu ? next.mtu : current))
+          setLogLevel((current) => (current === before.logLevel ? next.logLevel : current))
+          setSubnet((current) => (current === before.subnet ? next.subnet : current))
+          setModeDraft((current) => (current === before.modeDraft ? next.modeDraft : current))
+          setWarpKeySource((current) => (current === before.warpKeySource ? next.warpKeySource : current))
+          setFullVpn(typeof modeData.fullvpn === 'boolean' ? modeData.fullvpn : false)
+          setAutopatch(typeof modeData.autopatch === 'boolean' ? modeData.autopatch : null)
+          setWgConfigPath((current) => {
+            if (configs.length === 0) return ''
+            return current && configs.includes(current) ? current : configs[0]
+          })
+          setOvpnPath((current) => {
+            if (ovpn.length === 0) return ''
+            return current && ovpn.some((item) => item.path === current) ? current : ovpn[0].path
+          })
+        },
+        fail: (err) => {
+          const message = err instanceof Error ? err.message : 'Не удалось загрузить настройки'
+          setLoadError(message)
+          notifyError(message)
+        },
+        settle: () => setLoading(false),
+      })
+      void loadExtras()
+    },
+    [health?.installed, loadExtras, modeRequests, notifyError, resetServerFields],
+  )
 
   useEffect(() => {
     // Drafts belong to the node they were typed for: switching the node must not send
@@ -404,7 +412,11 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
   }
 
   function saveLogLevel() {
-    return runAction(() => setWarperLogLevel(logLevel), `Уровень логов: ${logLevel}`, 'Не удалось сохранить уровень логов')
+    return runAction(
+      () => setWarperLogLevel(logLevel),
+      `Уровень логов: ${logLevel}`,
+      'Не удалось сохранить уровень логов',
+    )
   }
 
   function applyWarpMode() {
@@ -414,7 +426,11 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
 
   function applySlaveMode() {
     if (slaveLink.trim() && !slaveLinkError) {
-      return runAction(() => setWarperModeSlaveLink(extractProxyLink(slaveLink)), 'Режим Slave применён', 'Не удалось переключить Slave')
+      return runAction(
+        () => setWarperModeSlaveLink(extractProxyLink(slaveLink)),
+        'Режим Slave применён',
+        'Не удалось переключить Slave',
+      )
     }
     const port = Number(slavePort)
     if (!slaveHost.trim() || !slaveKey.trim() || !Number.isFinite(port)) return
@@ -427,12 +443,20 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
 
   function applyWgMode() {
     if (!wgConfigPath.trim()) return
-    return runAction(() => setWarperModeWg(wgConfigPath.trim()), 'Режим WireGuard применён', 'Не удалось переключить WireGuard')
+    return runAction(
+      () => setWarperModeWg(wgConfigPath.trim()),
+      'Режим WireGuard применён',
+      'Не удалось переключить WireGuard',
+    )
   }
 
   function applyVlessMode() {
     if (!vlessLink.trim()) return
-    return runAction(() => setWarperModeVless(extractProxyLink(vlessLink)), 'Режим VLESS применён', 'Не удалось переключить VLESS')
+    return runAction(
+      () => setWarperModeVless(extractProxyLink(vlessLink)),
+      'Режим VLESS применён',
+      'Не удалось переключить VLESS',
+    )
   }
 
   function applyHy2Mode() {
@@ -456,12 +480,20 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
 
   function forgetOvpn() {
     if (!ovpnPath.trim()) return
-    return runAction(() => forgetWarperOvpnCredentials(ovpnPath.trim()), 'Логин и пароль удалены', 'Не удалось удалить логин')
+    return runAction(
+      () => forgetWarperOvpnCredentials(ovpnPath.trim()),
+      'Логин и пароль удалены',
+      'Не удалось удалить логин',
+    )
   }
 
   async function saveFullVpn(enable: boolean) {
     await saveSwitch(fullVpn, enable, setFullVpn, () =>
-      runAction(() => setWarperFullVpn(enable), `FullVPN ${enable ? 'включён' : 'выключен'}`, 'Не удалось изменить FullVPN'),
+      runAction(
+        () => setWarperFullVpn(enable),
+        `FullVPN ${enable ? 'включён' : 'выключен'}`,
+        'Не удалось изменить FullVPN',
+      ),
     )
   }
 
@@ -477,7 +509,7 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
 
   function saveSubnet() {
     const value = subnet.trim()
-    if (!value || subnetError || !subnetDirty) return
+    if (!value || overlap || subnetError || !subnetDirty) return
     confirm({
       title: `Сменить fake-подсеть на ${value}?`,
       description:
@@ -518,7 +550,7 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
   const controlsDisabled = disabled || busy || updating || loadError != null
 
   return (
-    <div className="space-y-4">
+    <div className="wp-settings" data-warp-dirty={dirty}>
       <ConfirmDialogHost dialogProps={dialogProps} />
       {loadError && (
         <SettingsAlert variant="danger" title="Не удалось загрузить настройки AZ-WARP">
@@ -531,422 +563,417 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
           </div>
         </SettingsAlert>
       )}
-      <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <Settings2 className="h-4 w-4 text-primary" />
-            Настройки AZ-WARP
-          </h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Режим выхода, сеть и параметры sing-box на активном узле.
-          </p>
+      <div className="wp-groupbar">
+        <div className="wp-subnav">
+          {['Режим выхода', 'Сеть и sing-box', 'Обслуживание', 'Обновления'].map((label, i) => (
+            <button type="button" aria-pressed={i === group} onClick={() => selectGroup(i)} key={label}>
+              {label}
+            </button>
+          ))}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {currentMode && (
-            <Badge variant="secondary">Сейчас: {formatOutboundMode(currentMode)}</Badge>
-          )}
-          {disabled && <Badge variant="warning">Только просмотр</Badge>}
-          <Button variant="secondary" size="sm" disabled={busy || updating} onClick={() => void load()}>
-            <RefreshCw className="mr-1.5 h-4 w-4" />
-            Обновить
-          </Button>
-        </div>
+        <Button variant="outline" size="sm" disabled={busy || updating} onClick={() => void load()}>
+          <RefreshCw size={14} />
+          Обновить
+        </Button>
       </div>
-
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <WarperStatTile
-          label="Режим выхода"
-          value={formatOutboundMode(currentMode ?? (typeof mode.outbound_mode === 'string' ? mode.outbound_mode : null))}
-          hint={outboundLabel ?? 'Активная конфигурация выхода'}
-        />
-        <WarperStatTile label="MTU sing-box" value={mtu || '—'} hint="1280–1500" />
-        <WarperStatTile
-          label="sing-box"
-          value={singbox ? singboxStateLabel(singbox) : '—'}
-          hint={singbox?.version ? `Версия ${singbox.version}` : `Логи: ${logLevel}`}
-        />
-        <WarperStatTile label="FullVPN" value={fullVpn ? 'Включён' : 'Выключен'} />
+      <div className="wp-mode">
+        <strong>{formatOutboundMode(currentMode ?? null)}</strong>
+        <span>MTU {savedMtu ?? '—'}</span>
+        <span>Логи · {savedLogLevel ?? '—'}</span>
+        <span>sing-box · {singbox ? singboxStateLabel(singbox) : '—'}</span>
+        <span>FullVPN · {fullVpn ? 'включён' : 'выключен'}</span>
+        {outboundLabel && <span>{outboundLabel}</span>}
+        {disabled && <Badge variant="warning">Только просмотр</Badge>}
       </div>
-
-      <WarperSection
-        title="Режим выхода"
-        icon={Cloud}
-        description="Выберите способ маршрутизации трафика и настройте параметры. Смена режима атомарная: при ошибке остаются прежние режим и конфиг."
-      >
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {OUTBOUND_MODE_OPTIONS.map((option) => {
-            const Icon = modeIcons[option.id]
-            const selected = modeDraft === option.id
-            const active = currentMode === option.id
-            return (
-              <button
-                key={option.id}
-                type="button"
-                disabled={controlsDisabled}
-                onClick={() => setModeDraft(option.id)}
-                className={cn(
-                  'rounded-lg border p-4 text-left transition-colors',
-                  selected ? 'border-primary bg-primary/5 ring-1 ring-primary/30' : 'hover:bg-muted/30',
-                  disabled && 'opacity-60',
-                )}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="flex h-9 w-9 items-center justify-center rounded-md bg-muted">
-                    <Icon className="h-4 w-4" />
-                  </span>
-                  {active && <Badge variant="success">Активен</Badge>}
-                </div>
-                <div className="mt-3 font-medium">{option.label}</div>
-                <p className="mt-1 text-xs text-muted-foreground">{option.description}</p>
-              </button>
-            )
-          })}
-        </div>
-
-        {outbound && currentMode && ['vless', 'hy2', 'openvpn'].includes(currentMode) && (
-          <div className="mt-3 flex flex-wrap gap-2 text-xs text-muted-foreground">
-            {Object.entries(outbound).map(([key, value]) => (
-              <span key={key} className="rounded border bg-muted/30 px-2 py-0.5 font-mono">
-                {key}: {Array.isArray(value) ? value.join(',') : String(value)}
-              </span>
-            ))}
+      <div hidden={group !== 0}>
+        <WarperSection
+          title="Режим выхода"
+          icon={Cloud}
+          description="При ошибке узел сохранит прежний режим и настройки."
+        >
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {OUTBOUND_MODE_OPTIONS.map((option) => {
+              const Icon = modeIcons[option.id]
+              const selected = modeDraft === option.id
+              const active = currentMode === option.id
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  disabled={controlsDisabled}
+                  aria-pressed={modeDraft === option.id}
+                  data-warp-mode={option.id}
+                  onClick={() => setModeDraft(option.id)}
+                  className={cn(
+                    'rounded-lg border p-4 text-left transition-colors',
+                    selected ? 'border-primary bg-primary/5 ring-1 ring-primary/30' : 'hover:bg-muted/30',
+                    disabled && 'opacity-60',
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-md bg-muted">
+                      <Icon className="h-4 w-4" />
+                    </span>
+                    {active && <Badge variant="success">Активен</Badge>}
+                  </div>
+                  <div className="mt-3 font-medium">{option.label}</div>
+                  <p className="mt-1 text-xs text-muted-foreground">{option.description}</p>
+                </button>
+              )
+            })}
           </div>
-        )}
 
-        <div className="mt-4 rounded-lg border bg-muted/10 p-4">
-          {modeDraft === 'warp' && (
-            <div className="space-y-4">
+          {outbound && currentMode && ['vless', 'hy2', 'openvpn'].includes(currentMode) && (
+            <div className="mt-3 flex flex-wrap gap-2 text-xs text-muted-foreground">
+              {Object.entries(outbound).map(([key, value]) => (
+                <span key={key} className="rounded border bg-muted/30 px-2 py-0.5 font-mono">
+                  {key}: {Array.isArray(value) ? value.join(',') : String(value)}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-4 rounded-lg border bg-muted/10 p-4">
+            {modeDraft === 'warp' && (
+              <div className="space-y-4">
+                <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <Label htmlFor="warp-key-source">Источник WARP-ключа</Label>
+                    <Select
+                      value={warpKeySource}
+                      onValueChange={(value) => setWarpKeySource(value as WarperWarpKeySource)}
+                      disabled={controlsDisabled}
+                    >
+                      <SelectTrigger id="warp-key-source" className="w-full lg:max-w-sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {WARP_KEY_SOURCES.map((item) => (
+                          <SelectItem key={item.value} value={item.value}>
+                            {item.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">
+                      {WARP_KEY_SOURCES.find((item) => item.value === warpKeySource)?.description}
+                    </p>
+                  </div>
+                  <Button
+                    className="w-full shrink-0 lg:w-auto"
+                    disabled={controlsDisabled}
+                    onClick={() => void applyWarpMode()}
+                  >
+                    Применить WARP
+                  </Button>
+                </div>
+
+                {warpKeys.length > 0 && (
+                  <div className="rounded-md border bg-background/40 px-3 py-2.5">
+                    <p className="mb-2 text-xs font-medium text-muted-foreground">
+                      Найденные ключи на узле ({warpKeys.length})
+                    </p>
+                    <ul className="grid gap-2 sm:grid-cols-2">
+                      {warpKeys.map((key) => (
+                        <li
+                          key={key.path}
+                          className={cn(
+                            'flex min-w-0 items-start gap-2 rounded-md border bg-muted/20 px-2.5 py-2',
+                            key.is_current && 'border-primary/50',
+                          )}
+                        >
+                          <Cloud className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary/70" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-sm font-medium">
+                                {key.source ? keySourceLabel(key.source) : fileBasename(key.path)}
+                              </span>
+                              {key.is_current && <Badge variant="success">Текущий</Badge>}
+                            </div>
+                            <div className="truncate font-mono text-[11px] text-muted-foreground" title={key.path}>
+                              {key.path}
+                            </div>
+                            {key.address && (
+                              <div className="truncate font-mono text-[11px] text-muted-foreground">{key.address}</div>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {modeDraft === 'slave' && (
+              <div className="space-y-4">
+                <div className="space-y-1.5">
+                  <Label htmlFor="slave-link">Ссылка донора</Label>
+                  <Input
+                    id="slave-link"
+                    className="font-mono text-sm"
+                    placeholder="ss://…"
+                    value={slaveLink}
+                    disabled={controlsDisabled}
+                    aria-invalid={Boolean(slaveLinkError)}
+                    onChange={(e) => setSlaveLink(e.target.value)}
+                  />
+                  <FieldError message={slaveLinkError} />
+                  <p className="text-xs text-muted-foreground">
+                    Выполните <code>warperslave link</code> на доноре и вставьте ссылку или всю строку вывода.
+                  </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="slave-host">Host</Label>
+                    <Input
+                      id="slave-host"
+                      placeholder="1.2.3.4"
+                      value={slaveHost}
+                      disabled={controlsDisabled}
+                      onChange={(e) => setSlaveHost(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="slave-port">Port</Label>
+                    <Input
+                      id="slave-port"
+                      type="number"
+                      placeholder="8444"
+                      value={slavePort}
+                      disabled={controlsDisabled}
+                      aria-invalid={Boolean(slavePortError)}
+                      onChange={(e) => setSlavePort(e.target.value)}
+                    />
+                    <FieldError message={slavePortError} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="slave-key">SS-key</Label>
+                    <Input
+                      id="slave-key"
+                      placeholder="ss-key"
+                      value={slaveKey}
+                      disabled={controlsDisabled}
+                      onChange={(e) => setSlaveKey(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    className="w-full sm:w-auto"
+                    disabled={controlsDisabled || !slaveReady}
+                    onClick={() => void applySlaveMode()}
+                  >
+                    Применить Slave
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {modeDraft === 'wg' && (
               <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
                 <div className="min-w-0 flex-1 space-y-2">
-                  <Label htmlFor="warp-key-source">Источник WARP-ключа</Label>
-                  <Select
-                    value={warpKeySource}
-                    onValueChange={(value) => setWarpKeySource(value as WarperWarpKeySource)}
-                    disabled={controlsDisabled}
-                  >
-                    <SelectTrigger id="warp-key-source" className="w-full lg:max-w-sm">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {WARP_KEY_SOURCES.map((item) => (
-                        <SelectItem key={item.value} value={item.value}>
-                          {item.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-xs text-muted-foreground">
-                    {WARP_KEY_SOURCES.find((item) => item.value === warpKeySource)?.description}
-                  </p>
-                </div>
-                <Button className="w-full shrink-0 lg:w-auto" disabled={controlsDisabled} onClick={() => void applyWarpMode()}>
-                  Применить WARP
-                </Button>
-              </div>
-
-              {warpKeys.length > 0 && (
-                <div className="rounded-md border bg-background/40 px-3 py-2.5">
-                  <p className="mb-2 text-xs font-medium text-muted-foreground">
-                    Найденные ключи на узле ({warpKeys.length})
-                  </p>
-                  <ul className="grid gap-2 sm:grid-cols-2">
-                    {warpKeys.map((key) => (
-                      <li
-                        key={key.path}
-                        className={cn(
-                          'flex min-w-0 items-start gap-2 rounded-md border bg-muted/20 px-2.5 py-2',
-                          key.is_current && 'border-primary/50',
-                        )}
-                      >
-                        <Cloud className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary/70" />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-sm font-medium">
-                              {key.source ? keySourceLabel(key.source) : fileBasename(key.path)}
-                            </span>
-                            {key.is_current && <Badge variant="success">Текущий</Badge>}
-                          </div>
-                          <div className="truncate font-mono text-[11px] text-muted-foreground" title={key.path}>
-                            {key.path}
-                          </div>
-                          {key.address && (
-                            <div className="truncate font-mono text-[11px] text-muted-foreground">{key.address}</div>
-                          )}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          )}
-
-          {modeDraft === 'slave' && (
-            <div className="space-y-4">
-              <div className="space-y-1.5">
-                <Label htmlFor="slave-link">Ссылка донора</Label>
-                <Input
-                  id="slave-link"
-                  className="font-mono text-sm"
-                  placeholder="ss://…"
-                  value={slaveLink}
-                  disabled={controlsDisabled}
-                  aria-invalid={Boolean(slaveLinkError)}
-                  onChange={(e) => setSlaveLink(e.target.value)}
-                />
-                <FieldError message={slaveLinkError} />
-                <p className="text-xs text-muted-foreground">
-                  Выполните <code>warperslave link</code> на доноре и вставьте ссылку или всю строку вывода.
-                </p>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="slave-host">Host</Label>
-                  <Input
-                    id="slave-host"
-                    placeholder="1.2.3.4"
-                    value={slaveHost}
-                    disabled={controlsDisabled}
-                    onChange={(e) => setSlaveHost(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="slave-port">Port</Label>
-                  <Input
-                    id="slave-port"
-                    type="number"
-                    placeholder="8444"
-                    value={slavePort}
-                    disabled={controlsDisabled}
-                    aria-invalid={Boolean(slavePortError)}
-                    onChange={(e) => setSlavePort(e.target.value)}
-                  />
-                  <FieldError message={slavePortError} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="slave-key">SS-key</Label>
-                  <Input
-                    id="slave-key"
-                    placeholder="ss-key"
-                    value={slaveKey}
-                    disabled={controlsDisabled}
-                    onChange={(e) => setSlaveKey(e.target.value)}
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end">
-                <Button
-                  className="w-full sm:w-auto"
-                  disabled={controlsDisabled || !slaveReady}
-                  onClick={() => void applySlaveMode()}
-                >
-                  Применить Slave
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {modeDraft === 'wg' && (
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-              <div className="min-w-0 flex-1 space-y-2">
-                <Label htmlFor="wg-config">Файл WireGuard</Label>
-                {wgConfigs.length > 0 ? (
-                  <Select value={wgConfigPath} onValueChange={setWgConfigPath} disabled={controlsDisabled}>
-                    <SelectTrigger id="wg-config" className="w-full lg:max-w-lg font-mono text-sm">
-                      <SelectValue placeholder="Выберите .conf" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {wgConfigs.map((path) => (
-                        <SelectItem key={path} value={path} className="font-mono text-xs">
-                          {path}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                ) : (
-                  <Input
-                    id="wg-config"
-                    className="font-mono text-sm"
-                    placeholder="/root/vpn.conf"
-                    value={wgConfigPath}
-                    disabled={controlsDisabled}
-                    onChange={(e) => setWgConfigPath(e.target.value)}
-                  />
-                )}
-                <p className="text-xs text-muted-foreground">
-                  Конфиги из /root/ и /root/warper/. PresharedKey необязателен, MTU и DNS берутся из файла.
-                </p>
-              </div>
-              <Button
-                className="w-full shrink-0 lg:w-auto"
-                disabled={controlsDisabled || !wgReady}
-                onClick={() => void applyWgMode()}
-              >
-                Применить WireGuard
-              </Button>
-            </div>
-          )}
-
-          {modeDraft === 'vless' && (
-            <div className="space-y-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="vless-link">Ссылка vless://</Label>
-                <Input
-                  id="vless-link"
-                  className="font-mono text-sm"
-                  placeholder="vless://uuid@host:443?security=reality&…"
-                  value={vlessLink}
-                  disabled={controlsDisabled}
-                  aria-invalid={Boolean(vlessError)}
-                  onChange={(e) => setVlessLink(e.target.value)}
-                />
-                <FieldError message={vlessError} />
-                <p className="text-xs text-muted-foreground">
-                  Reality, транспорты ws / grpc / httpupgrade / http, flow xtls-rprx-vision. VLESS Encryption
-                  (mlkem768x25519plus) в sing-box не поддерживается. Свой донор выдаёт ссылку командой{' '}
-                  <code>warperslave link</code>.
-                </p>
-              </div>
-              <div className="flex justify-end">
-                <Button
-                  className="w-full sm:w-auto"
-                  disabled={controlsDisabled || !vlessReady}
-                  onClick={() => void applyVlessMode()}
-                >
-                  Применить VLESS
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {modeDraft === 'hy2' && (
-            <div className="space-y-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="hy2-link">Ссылка hy2://</Label>
-                <Input
-                  id="hy2-link"
-                  className="font-mono text-sm"
-                  placeholder="hy2://password@host:443?sni=…"
-                  value={hy2Link}
-                  disabled={controlsDisabled}
-                  aria-invalid={Boolean(hy2Error)}
-                  onChange={(e) => setHy2Link(e.target.value)}
-                />
-                <FieldError message={hy2Error} />
-                <p className="text-xs text-muted-foreground">
-                  Поддерживаются obfs salamander, диапазоны портов и пиннинг сертификата (pinSHA256).
-                </p>
-              </div>
-              <div className="flex justify-end">
-                <Button
-                  className="w-full sm:w-auto"
-                  disabled={controlsDisabled || !hy2Ready}
-                  onClick={() => void applyHy2Mode()}
-                >
-                  Применить Hysteria2
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {modeDraft === 'openvpn' && (
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="ovpn-config">Файл .ovpn</Label>
-                {ovpnConfigs.length > 0 ? (
-                  <Select value={ovpnPath} onValueChange={setOvpnPath} disabled={controlsDisabled}>
-                    <SelectTrigger id="ovpn-config" className="w-full lg:max-w-lg font-mono text-sm">
-                      <SelectValue placeholder="Выберите .ovpn" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {ovpnConfigs.map((item) => (
-                        <SelectItem key={item.path} value={item.path} className="font-mono text-xs">
-                          {item.path}
-                          {item.server ? ` → ${item.server}` : ''}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                ) : (
-                  <Input
-                    id="ovpn-config"
-                    className="font-mono text-sm"
-                    placeholder="/root/provider.ovpn"
-                    value={ovpnPath}
-                    disabled={controlsDisabled}
-                    onChange={(e) => setOvpnPath(e.target.value)}
-                  />
-                )}
-                <p className="text-xs text-muted-foreground">
-                  Файлы из /root/ и /root/warper/. dev tap и статический ключ sing-box не поддерживает.
-                </p>
-              </div>
-
-              {(selectedOvpn?.needs_auth ?? !selectedOvpn) && (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ovpn-user">Логин</Label>
+                  <Label htmlFor="wg-config">Файл WireGuard</Label>
+                  {wgConfigs.length > 0 ? (
+                    <Select value={wgConfigPath} onValueChange={setWgConfigPath} disabled={controlsDisabled}>
+                      <SelectTrigger id="wg-config" className="w-full lg:max-w-lg font-mono text-sm">
+                        <SelectValue placeholder="Выберите .conf" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {wgConfigs.map((path) => (
+                          <SelectItem key={path} value={path} className="font-mono text-xs">
+                            {path}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
                     <Input
-                      id="ovpn-user"
-                      autoComplete="off"
-                      placeholder={selectedOvpn?.saved_user ? `Сохранён: ${selectedOvpn.saved_user}` : 'если требуется'}
-                      value={ovpnUser}
+                      id="wg-config"
+                      className="font-mono text-sm"
+                      placeholder="/root/vpn.conf"
+                      value={wgConfigPath}
                       disabled={controlsDisabled}
-                      onChange={(e) => setOvpnUser(e.target.value)}
+                      onChange={(e) => setWgConfigPath(e.target.value)}
                     />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ovpn-password">Пароль</Label>
-                    <Input
-                      id="ovpn-password"
-                      type="password"
-                      autoComplete="new-password"
-                      value={ovpnPassword}
-                      disabled={controlsDisabled || !ovpnUser.trim()}
-                      aria-invalid={ovpnPasswordMissing || ovpnPasswordWithoutUser}
-                      onChange={(e) => setOvpnPassword(e.target.value)}
-                    />
-                    <FieldError
-                      message={
-                        ovpnPasswordWithoutUser
-                          ? 'Введите логин вместе с паролем'
-                          : ovpnPasswordMissing
-                            ? 'Введите пароль для этого логина'
-                            : null
-                      }
-                    />
-                  </div>
-                  <p className="text-xs text-muted-foreground sm:col-span-2">
-                    Логин и пароль запоминаются для каждого .ovpn отдельно. Оставьте поля пустыми, чтобы
-                    использовать сохранённые.
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    Конфиги из /root/ и /root/warper/. PresharedKey необязателен, MTU и DNS берутся из файла.
                   </p>
                 </div>
-              )}
-
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
-                {selectedOvpn?.saved_user ? (
-                  <Button variant="outline" size="sm" disabled={controlsDisabled} onClick={() => void forgetOvpn()}>
-                    Забыть логин ({selectedOvpn.saved_user})
-                  </Button>
-                ) : (
-                  <span />
-                )}
                 <Button
-                  className="w-full sm:w-auto"
-                  disabled={controlsDisabled || !ovpnReady}
-                  onClick={() => void applyOpenVpnMode()}
+                  className="w-full shrink-0 lg:w-auto"
+                  disabled={controlsDisabled || !wgReady}
+                  onClick={() => void applyWgMode()}
                 >
-                  Применить OpenVPN
+                  Применить WireGuard
                 </Button>
               </div>
-            </div>
-          )}
-        </div>
-      </WarperSection>
+            )}
 
-      <div className="grid gap-4 lg:grid-cols-2">
+            {modeDraft === 'vless' && (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="vless-link">Ссылка vless://</Label>
+                  <Input
+                    id="vless-link"
+                    className="font-mono text-sm"
+                    placeholder="vless://uuid@host:443?security=reality&…"
+                    value={vlessLink}
+                    disabled={controlsDisabled}
+                    aria-invalid={Boolean(vlessError)}
+                    onChange={(e) => setVlessLink(e.target.value)}
+                  />
+                  <FieldError message={vlessError} />
+                  <p className="text-xs text-muted-foreground">
+                    Reality, транспорты ws / grpc / httpupgrade / http, flow xtls-rprx-vision. VLESS Encryption
+                    (mlkem768x25519plus) в sing-box не поддерживается. Свой донор выдаёт ссылку командой{' '}
+                    <code>warperslave link</code>.
+                  </p>
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    className="w-full sm:w-auto"
+                    disabled={controlsDisabled || !vlessReady}
+                    onClick={() => void applyVlessMode()}
+                  >
+                    Применить VLESS
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {modeDraft === 'hy2' && (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="hy2-link">Ссылка hy2://</Label>
+                  <Input
+                    id="hy2-link"
+                    className="font-mono text-sm"
+                    placeholder="hy2://password@host:443?sni=…"
+                    value={hy2Link}
+                    disabled={controlsDisabled}
+                    aria-invalid={Boolean(hy2Error)}
+                    onChange={(e) => setHy2Link(e.target.value)}
+                  />
+                  <FieldError message={hy2Error} />
+                  <p className="text-xs text-muted-foreground">
+                    Поддерживаются obfs salamander, диапазоны портов и пиннинг сертификата (pinSHA256).
+                  </p>
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    className="w-full sm:w-auto"
+                    disabled={controlsDisabled || !hy2Ready}
+                    onClick={() => void applyHy2Mode()}
+                  >
+                    Применить Hysteria2
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {modeDraft === 'openvpn' && (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="ovpn-config">Файл .ovpn</Label>
+                  {ovpnConfigs.length > 0 ? (
+                    <Select value={ovpnPath} onValueChange={setOvpnPath} disabled={controlsDisabled}>
+                      <SelectTrigger id="ovpn-config" className="w-full lg:max-w-lg font-mono text-sm">
+                        <SelectValue placeholder="Выберите .ovpn" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {ovpnConfigs.map((item) => (
+                          <SelectItem key={item.path} value={item.path} className="font-mono text-xs">
+                            {item.path}
+                            {item.server ? ` → ${item.server}` : ''}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Input
+                      id="ovpn-config"
+                      className="font-mono text-sm"
+                      placeholder="/root/provider.ovpn"
+                      value={ovpnPath}
+                      disabled={controlsDisabled}
+                      onChange={(e) => setOvpnPath(e.target.value)}
+                    />
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    Файлы из /root/ и /root/warper/. dev tap и статический ключ sing-box не поддерживает.
+                  </p>
+                </div>
+
+                {(selectedOvpn?.needs_auth ?? !selectedOvpn) && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="ovpn-user">Логин</Label>
+                      <Input
+                        id="ovpn-user"
+                        autoComplete="off"
+                        placeholder={
+                          selectedOvpn?.saved_user ? `Сохранён: ${selectedOvpn.saved_user}` : 'если требуется'
+                        }
+                        value={ovpnUser}
+                        disabled={controlsDisabled}
+                        onChange={(e) => setOvpnUser(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="ovpn-password">Пароль</Label>
+                      <Input
+                        id="ovpn-password"
+                        type="password"
+                        autoComplete="new-password"
+                        value={ovpnPassword}
+                        disabled={controlsDisabled || !ovpnUser.trim()}
+                        aria-invalid={ovpnPasswordMissing || ovpnPasswordWithoutUser}
+                        onChange={(e) => setOvpnPassword(e.target.value)}
+                      />
+                      <FieldError
+                        message={
+                          ovpnPasswordWithoutUser
+                            ? 'Введите логин вместе с паролем'
+                            : ovpnPasswordMissing
+                              ? 'Введите пароль для этого логина'
+                              : null
+                        }
+                      />
+                    </div>
+                    <p className="text-xs text-muted-foreground sm:col-span-2">
+                      Логин и пароль запоминаются для каждого .ovpn отдельно. Оставьте поля пустыми, чтобы использовать
+                      сохранённые.
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  {selectedOvpn?.saved_user ? (
+                    <Button variant="outline" size="sm" disabled={controlsDisabled} onClick={() => void forgetOvpn()}>
+                      Забыть логин ({selectedOvpn.saved_user})
+                    </Button>
+                  ) : (
+                    <span />
+                  )}
+                  <Button
+                    className="w-full sm:w-auto"
+                    disabled={controlsDisabled || !ovpnReady}
+                    onClick={() => void applyOpenVpnMode()}
+                  >
+                    Применить OpenVPN
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        </WarperSection>
+      </div>
+      <div hidden={group !== 1} className="wp-pair">
         <WarperSection title="Сеть WARP" icon={Network} description="FullVPN, автопатч DNS и fake-подсеть">
           <div className="space-y-4">
+            {group === 1 && <DnsTransport disabled={controlsDisabled || onReplica} />}
             <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
               <div>
                 <div className="text-sm font-medium">FullVPN</div>
@@ -982,14 +1009,22 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
                   aria-invalid={Boolean(subnetError)}
                   onChange={(e) => setSubnet(e.target.value)}
                 />
-                <Button disabled={controlsDisabled || !subnetDirty || Boolean(subnetError)} onClick={saveSubnet}>
+                <Button
+                  disabled={controlsDisabled || !subnetDirty || Boolean(subnetError || overlap)}
+                  onClick={saveSubnet}
+                >
                   Сохранить
                 </Button>
               </div>
               <FieldError message={subnetError} />
+              {subnetDirty && overlap && (
+                <p role="alert" className="text-sm text-destructive">
+                  Пересечение с {overlap} на узле. Выберите другую подсеть.
+                </p>
+              )}
               <p className="text-xs text-muted-foreground">
-                По умолчанию {DEFAULT_FAKE_SUBNET}. Не используйте 198.18.0.0/15 (занят AntiZapret) и 172.16.0.0/12
-                (пул Docker). После смены подсети клиентам нужно переподключиться.
+                По умолчанию {DEFAULT_FAKE_SUBNET}. Не используйте 198.18.0.0/15 (занят AntiZapret) и 172.16.0.0/12 (пул
+                Docker). После смены подсети клиентам нужно переподключиться.
               </p>
             </div>
           </div>
@@ -1047,133 +1082,139 @@ export default function SettingsTab({ health, onUpdated }: SettingsTabProps) {
         </WarperSection>
       </div>
 
-      <WarperSection
-        title="Управление sing-box"
-        icon={RotateCw}
-        description="Запуск, остановка, автозагрузка и обновление бинарника sing-box"
-      >
-        <div className="space-y-4">
-          {singbox && (
-            <div className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <span
-                  className={cn(
-                    'h-2.5 w-2.5 rounded-full',
-                    singbox.active ? 'bg-emerald-500' : singbox.state === 'failed' ? 'bg-destructive' : 'bg-muted-foreground/50',
-                  )}
-                  aria-hidden
-                />
-                <span className="font-medium">{singboxStateLabel(singbox)}</span>
-                {singbox.version && <Badge variant="outline">sing-box {singbox.version}</Badge>}
-                {!singbox.active && singbox.state !== 'failed' && (
-                  <span className="text-xs text-muted-foreground">трафик через AZ-WARP не идёт</span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-muted-foreground">Запуск при загрузке узла</span>
-                <Switch
-                  checked={singbox.enabled}
-                  disabled={controlsDisabled}
-                  aria-label="Запуск sing-box при загрузке узла"
-                  onCheckedChange={(checked) => void runSingbox(checked ? 'enable' : 'disable')}
-                />
-              </div>
-            </div>
-          )}
-          <div className="flex flex-wrap gap-2">
-            {!singbox?.active && (
-              <Button size="sm" disabled={controlsDisabled} onClick={() => void runSingbox('start')}>
-                <Play className="mr-1.5 h-4 w-4" />
-                Запустить
-              </Button>
-            )}
-            {(!singbox || singbox.active) && (
-              <>
-                <Button
-                  size="sm"
-                  variant={singbox ? 'default' : 'secondary'}
-                  disabled={controlsDisabled}
-                  onClick={() => void runSingbox('restart')}
-                >
-                  <RefreshCw className="mr-1.5 h-4 w-4" />
-                  Перезапустить
-                </Button>
-                <Button size="sm" variant="outline" disabled={controlsDisabled} onClick={confirmSingboxStop}>
-                  <Square className="mr-1.5 h-4 w-4" />
-                  Остановить
-                </Button>
-              </>
-            )}
+      <div hidden={group !== 2} className="wp-pair">
+        <WarperSection
+          title="Управление sing-box"
+          icon={RotateCw}
+          description="Запуск, остановка, автозагрузка и обновление бинарника sing-box"
+        >
+          <div className="space-y-4">
             {singbox && (
-              <Button size="sm" variant="outline" disabled={controlsDisabled} onClick={confirmSingboxUpgrade}>
-                <ArrowUpCircle className="mr-1.5 h-4 w-4" />
-                Обновить sing-box
+              <div className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span
+                    className={cn(
+                      'h-2.5 w-2.5 rounded-full',
+                      singbox.active
+                        ? 'bg-emerald-500'
+                        : singbox.state === 'failed'
+                          ? 'bg-destructive'
+                          : 'bg-muted-foreground/50',
+                    )}
+                    aria-hidden
+                  />
+                  <span className="font-medium">{singboxStateLabel(singbox)}</span>
+                  {singbox.version && <Badge variant="outline">sing-box {singbox.version}</Badge>}
+                  {!singbox.active && singbox.state !== 'failed' && (
+                    <span className="text-xs text-muted-foreground">трафик через AZ-WARP не идёт</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">Запуск при загрузке узла</span>
+                  <Switch
+                    checked={singbox.enabled}
+                    disabled={controlsDisabled}
+                    aria-label="Запуск sing-box при загрузке узла"
+                    onCheckedChange={(checked) => void runSingbox(checked ? 'enable' : 'disable')}
+                  />
+                </div>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2">
+              {!singbox?.active && (
+                <Button size="sm" disabled={controlsDisabled} onClick={() => void runSingbox('start')}>
+                  <Play className="mr-1.5 h-4 w-4" />
+                  Запустить
+                </Button>
+              )}
+              {(!singbox || singbox.active) && (
+                <>
+                  <Button
+                    size="sm"
+                    variant={singbox ? 'default' : 'secondary'}
+                    disabled={controlsDisabled}
+                    onClick={() => void runSingbox('restart')}
+                  >
+                    <RefreshCw className="mr-1.5 h-4 w-4" />
+                    Перезапустить
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={controlsDisabled} onClick={confirmSingboxStop}>
+                    <Square className="mr-1.5 h-4 w-4" />
+                    Остановить
+                  </Button>
+                </>
+              )}
+              {singbox && (
+                <Button size="sm" variant="outline" disabled={controlsDisabled} onClick={confirmSingboxUpgrade}>
+                  <ArrowUpCircle className="mr-1.5 h-4 w-4" />
+                  Обновить sing-box
+                </Button>
+              )}
+            </div>
+          </div>
+        </WarperSection>
+
+        <WarperSection
+          title="Обслуживание"
+          icon={Wrench}
+          description="Восстановление правил после пересборки AntiZapret и подсети клиентов"
+        >
+          <div className="space-y-4">
+            <div className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  <ShieldCheck className="h-4 w-4 text-primary" />
+                  Восстановить (resync)
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Переприменяет правила FORWARD, ipset, маршруты и патч kresd. Узел делает это сам раз в 10 минут и
+                  после ночной пересборки AntiZapret.
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" disabled={controlsDisabled} onClick={() => void runResync()}>
+                Запустить resync
               </Button>
+            </div>
+
+            <div className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  <RotateCw className="h-4 w-4 text-primary" />
+                  Перезапустить kresd
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Собирает DNS-патч заново и перезапускает резолверы, даже если список доменов не менялся. Помогает,
+                  если домены AZ-WARP перестали открываться, а resync не помог. Нужен AZ-WARP 1.5.1.
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" disabled={controlsDisabled} onClick={confirmRestartKresd}>
+                Перезапустить kresd
+              </Button>
+            </div>
+
+            {Object.keys(subnets).length > 0 && (
+              <dl className="grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                {Object.entries(subnets).map(([key, value]) => (
+                  <div key={key} className="rounded-md border bg-muted/20 px-3 py-2">
+                    <dt className="text-xs text-muted-foreground">{SUBNET_LABELS[key] ?? key}</dt>
+                    <dd className="mt-0.5 font-mono text-xs">{value || '—'}</dd>
+                  </div>
+                ))}
+              </dl>
             )}
           </div>
-        </div>
-      </WarperSection>
-
-      <WarperSection
-        title="Обслуживание"
-        icon={Wrench}
-        description="Восстановление правил после пересборки AntiZapret и подсети клиентов"
-      >
-        <div className="space-y-4">
-          <div className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <div className="flex items-center gap-2 text-sm font-medium">
-                <ShieldCheck className="h-4 w-4 text-primary" />
-                Восстановить (resync)
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Переприменяет правила FORWARD, ipset, маршруты и патч kresd. Узел делает это сам раз в 10 минут
-                и после ночной пересборки AntiZapret.
-              </p>
-            </div>
-            <Button size="sm" variant="secondary" disabled={controlsDisabled} onClick={() => void runResync()}>
-              Запустить resync
-            </Button>
-          </div>
-
-          <div className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <div className="flex items-center gap-2 text-sm font-medium">
-                <RotateCw className="h-4 w-4 text-primary" />
-                Перезапустить kresd
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Собирает DNS-патч заново и перезапускает резолверы, даже если список доменов не менялся. Помогает, если
-                домены AZ-WARP перестали открываться, а resync не помог. Нужен AZ-WARP 1.5.1.
-              </p>
-            </div>
-            <Button size="sm" variant="secondary" disabled={controlsDisabled} onClick={confirmRestartKresd}>
-              Перезапустить kresd
-            </Button>
-          </div>
-
-          {Object.keys(subnets).length > 0 && (
-            <dl className="grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
-              {Object.entries(subnets).map(([key, value]) => (
-                <div key={key} className="rounded-md border bg-muted/20 px-3 py-2">
-                  <dt className="text-xs text-muted-foreground">{SUBNET_LABELS[key] ?? key}</dt>
-                  <dd className="mt-0.5 font-mono text-xs">{value || '—'}</dd>
-                </div>
-              ))}
-            </dl>
-          )}
-        </div>
-      </WarperSection>
-
-      <WarperUpdatesSection
-        health={health}
-       
-        onUpdatingChange={setUpdating}
-        onUpdated={() => {
-          void load()
-          onUpdated?.()
-        }}
-      />
+        </WarperSection>
+      </div>
+      <div hidden={group !== 3}>
+        <WarperUpdatesSection
+          health={health}
+          onUpdatingChange={setUpdating}
+          onUpdated={() => {
+            void load()
+            onUpdated?.()
+          }}
+        />
+      </div>
     </div>
   )
 }

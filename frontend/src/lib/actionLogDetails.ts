@@ -331,6 +331,10 @@ export function actionLogDetailsLabel(action: string, details?: string | null): 
     return null
   }
 
+  // Узел, открытый у администратора, сервер дописывает в конец деталей.
+  const node = raw.match(/^(?:([\s\S]*); )?(Узел: .+)$/)
+  if (node) return [actionLogDetailsLabel(action, node[1]), node[2]].filter(Boolean).join('; ')
+
   switch (action) {
     case 'login_success':
       return formatLoginSuccess(raw)

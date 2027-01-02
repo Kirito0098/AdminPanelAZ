@@ -82,6 +82,8 @@ export interface ActiveNode {
   node: Node
   active: boolean
   ha?: NodeHaContext | null
+  /** Узел обычных пользователей, бота и Mini App; только для администратора. */
+  default_node_id?: number | null
 }
 
 export interface HaGroupBase {
@@ -303,6 +305,7 @@ export interface UserUpdatePayload {
   config_quota?: number | null
   can_create_configs?: boolean
   can_manage_configs?: boolean
+  tg_reminders_enabled?: boolean
   visible_vpn_profiles?: VisibleVpnProfilesPolicy | null
   panel_login_enabled?: boolean
   /** Stage 3: лимит трафика пользователя (null — снять ограничение). */
@@ -389,6 +392,8 @@ export interface VpnConfigHaInfo extends HaGroupBase {
 }
 
 export interface VpnConfig {
+  device?: string | null
+  os?: string | null
   id: number
   client_name: string
   vpn_type: VpnType
@@ -649,6 +654,7 @@ export interface DashboardSummary {
 }
 
 export interface BackupRestoreDetail {
+  snapshot_id?: string
   warnings?: string[]
   hint?: string
   restart_scheduled?: boolean
@@ -662,6 +668,8 @@ export interface BackupRestoreResponse {
 }
 
 export interface BackupEntry {
+  comment?: string
+  pinned?: boolean
   file_name: string
   size_bytes: number
   created_at: string
@@ -712,6 +720,10 @@ export interface AlertMetricInfo {
   id: string
   label: string
   requires_node: boolean
+  unit?: string
+  vpn_only?: boolean
+  value?: number | null
+  node_values?: Record<string, number> | null
 }
 
 export interface AlertRule {
@@ -743,6 +755,11 @@ export interface AlertRuleCreatePayload {
 export interface RetentionSettings {
   enabled: boolean
   interval_hours: number
+  first_run?: string
+  timezone?: string
+  pressure?: boolean
+  threshold?: number
+  notify?: boolean
   traffic_sample_retention_days: number
   traffic_session_retention_days: number
   action_log_retention_days: number
@@ -757,6 +774,12 @@ export interface GeoIpStatus {
   asn_mmdb_path: string | null
   city_mmdb_exists: boolean
   asn_mmdb_exists: boolean
+  city_bytes?: number | null
+  city_mtime?: number | null
+  city_version?: number | null
+  asn_version?: number | null
+  asn_bytes?: number | null
+  asn_mtime?: number | null
 }
 
 export interface RouteBudgetInfo {
@@ -924,6 +947,14 @@ export interface AdminNotifyGroupInfo {
   keys: string[]
 }
 
+/** Напоминания абонентам: за сколько дней, как часто повторять, порог лимита трафика. */
+export interface ReminderSettings {
+  access_days: number
+  cert_days: number
+  repeat_days: number
+  traffic_percent: number
+}
+
 export interface AdminNotifySettings {
   telegram_id: string
   recipient_user_ids: number[]
@@ -934,6 +965,7 @@ export interface AdminNotifySettings {
   events: AdminNotifyEventItem[]
   groups?: AdminNotifyGroupInfo[]
   node_offline_grace_seconds: number
+  user_reminders?: ReminderSettings | null
 }
 
 /** GET /users/telegram-linked — минимальная строка для страницы Telegram. */
@@ -951,6 +983,7 @@ export interface TgMiniAuthResponse {
 }
 
 export interface TgMiniPublicConfig {
+  accept_access_requests?: boolean
   bot_username: string | null
   bot_configured: boolean
 }
@@ -1389,7 +1422,17 @@ export interface CidrDbStatus {
   active_task?: CidrPipelineTask | null
 }
 
+export interface CidrSnapshotInfo {
+  installed?: {version: string; created_at?: string | null; status: string} | null
+  check?: {version?: string | null; checked_at: string; error?: string | null} | null
+  last_error?: string | null
+}
+
 export interface CidrDbSchedule {
+  retry_at?: string | null
+  source?: 'github' | 'server'
+  retry?: boolean
+  notify?: boolean
   enabled: boolean
   hour: number
   minute: number
@@ -1401,6 +1444,9 @@ export interface CidrDbSchedule {
 }
 
 export interface CidrDbScheduleUpdate {
+  source?: 'github' | 'server'
+  retry?: boolean
+  notify?: boolean
   enabled?: boolean
   hour?: number
   minute?: number
@@ -1688,6 +1734,7 @@ export interface AuditStreamSettings {
 
 interface TrafficHaNodeBreakdown {
   node_id: number
+  has_period_samples?: boolean | null
   node_name: string
   total_bytes: number
   traffic_period: number
@@ -1696,6 +1743,7 @@ interface TrafficHaNodeBreakdown {
 
 export interface TrafficClientRow {
   common_name: string
+  has_period_samples?: boolean | null
   protocol_type: string
   total_received: number
   total_sent: number
@@ -1906,6 +1954,7 @@ export interface EditFileEntry {
 export interface SecuritySettings {
   ip_restriction_enabled: boolean
   allowed_ips: string[]
+  allowed_ip_notes?: Record<string, string>
   ip_restriction_ineffective: boolean
   whitelist_firewall: boolean
   whitelist_firewall_applicable: boolean
@@ -2096,6 +2145,7 @@ export interface ScannerBan {
 
 export interface ActionLogEntry {
   id: number
+  outcome?: 'ok' | 'error' | 'pending' | 'unknown'
   username?: string | null
   action: string
   details?: string | null
@@ -2125,6 +2175,8 @@ export interface RoutingProviderContent {
 
 export interface TrafficChartData {
   client: string
+  node_id?: number
+  ha_aggregated?: boolean
   range: string
   bucket: string
   protocol_filter: string
@@ -2185,6 +2237,7 @@ interface TrafficSessionNodeSummary {
 
 export interface TrafficClientSessions {
   client: string
+  protocol_filter?: string
   total_sessions: number
   unique_sources: number
   sources_total: number
@@ -2266,7 +2319,12 @@ interface DnsServersOption {
   label: string
 }
 
+export type CustomDns = Partial<Record<'antizapret' | 'vpn',string[]>>
+
 export interface DnsServersState {
+  custom_supported?: boolean
+  custom?: CustomDns
+  ipv6_disabled?: boolean
   supported: boolean
   antizapret: string
   vpn: string
@@ -2338,6 +2396,7 @@ export interface OpenVpnBufferGuardEvent {
 }
 
 export interface AntizapretSettingsResponse {
+  restart_keys?: string[]
   settings: Record<string, string>
   schema: AntizapretSettingField[]
   node_id?: number | null
@@ -2374,6 +2433,8 @@ export interface WarperHealthResponse {
 
 export interface Awg2HealthResponse {
   installed: boolean
+  install_ports_supported?: boolean
+  ports_pinned?: boolean
   awg_client?: boolean
   overlay_dir?: boolean
   amnezia_dir?: boolean
@@ -2406,7 +2467,14 @@ export type Awg2InstallStreamEvent =
       detail?: string
     }
 
+export interface ServiceFailure {
+  result: string
+  failed_at?: number
+  exit_code?: number
+}
+
 export interface Awg2StatusResponse {
+  expiry_failure?: (ServiceFailure & { missing_profile?: string; tunnel?: 'antizapret' | 'vpn' }) | null
   installed: boolean
   services_env?: {
     AZ_IFACE?: string | null
@@ -2481,7 +2549,7 @@ export interface Awg2RoutesRefreshResponse {
 }
 
 export interface WarperStatusResponse {
-  status: Record<string, unknown>
+  status: Record<string, unknown> & { resolve_failure?: ServiceFailure | null }
   node_id?: number | null
   node_name?: string | null
 }
@@ -2519,10 +2587,23 @@ export interface WarperDoctorItem {
 
 export interface WarperDoctorResponse {
   items: WarperDoctorItem[]
+  history_saved?: boolean
   passed?: boolean | null
   summary?: Record<string, number> | null
   node_id?: number | null
   node_name?: string | null
+}
+
+export interface WarperDoctorRun {
+  id: number
+  node_id: number
+  created_at: string
+  version: string | null
+  source: 'manual'
+  ok: number
+  warn: number
+  error: number
+  info: number
 }
 
 export interface WarperActionResponse {
@@ -2683,6 +2764,7 @@ export interface SiteDiagnosticsCheck {
 
 export interface SiteDiagnosticsStep {
   id: string
+  duration_ms?: number | null
   title: string
   description: string
   status: SiteDiagnosticsStatus
@@ -2854,6 +2936,7 @@ export interface UserProvisionSummary {
   /** Права абонента на свои конфиги (панель и Telegram Mini App). */
   can_create_configs?: boolean
   can_manage_configs?: boolean
+  tg_reminders_enabled?: boolean
   /** Stage 3: админская приостановка доступа. */
   suspended_at?: string | null
   suspend_reason?: string | null
@@ -2937,6 +3020,7 @@ export interface AccessRequestResponse {
   requested_count: number
   user_note: string | null
   status: string
+  reviewed_by_username?: string | null
   reviewed_by_id: number | null
   reviewed_at: string | null
   reject_reason: string | null
@@ -3029,6 +3113,7 @@ export interface BulkUsersRequest {
   traffic_limit_bytes?: number | null
   /** Обязательны для delete: сколько абонентов удаляется и слово-подтверждение. */
   confirm_count?: number
+  delete_revision?: string
   confirm_phrase?: string
 }
 
@@ -3041,6 +3126,8 @@ interface BulkUsersFailure {
 export interface BulkUsersResult {
   total: number
   succeeded: number
+  pending: number
+  transferred: number
   failed: BulkUsersFailure[]
   warnings?: string[]
   /** Сколько абонентов ушло в фоновую рассылку (массовые приостановка/возобновление). */
@@ -3060,6 +3147,9 @@ export interface UserHistoryEntry {
 
 /** Строка ленты чата абонент ↔ администратор. */
 export interface UserMessageItem {
+  reply_text?: string | null
+  attachment_name?: string | null
+  attachment_mime?: string | null
   id: number
   direction: 'in' | 'out'
   admin_id: number | null
@@ -3071,6 +3161,7 @@ export interface UserMessageItem {
 
 /** Диалог в списке «Сообщения». */
 export interface MessageThread {
+  status?: number
   user_id: number
   username: string
   last_text: string

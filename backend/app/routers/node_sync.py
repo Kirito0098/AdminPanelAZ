@@ -578,7 +578,7 @@ def setup_sync_group(
         db,
         action="node_sync_group_setup",
         admin=admin,
-        details=f"group_id={group.id}, name={group.name}, task_id={response.task_id}",
+        details=f"task_id={response.task_id}, group_id={group.id}, name={group.name}",
         request=request,
     )
     return response
@@ -651,7 +651,7 @@ def apply_shared_domain_endpoint(
         action="node_sync_group_apply_shared_domain",
         admin=admin,
         details=(
-            f"group_id={group.id}, name={group.name}, task_id={response.task_id}, "
+            f"task_id={response.task_id}, group_id={group.id}, name={group.name}, "
             f"domains={format_shared_domains_label(group)}"
         ),
         request=request,
@@ -662,15 +662,28 @@ def apply_shared_domain_endpoint(
 @router.post("/{group_id}/verify", response_model=NodeSyncVerifyResponse)
 def verify_sync_group_endpoint(
     group_id: int,
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     _require_nodes_module(db)
     group = db.get(NodeSyncGroup, group_id)
     if not group:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Группа синхронизации не найдена")
-    result = verify_sync_group(db, group)
-    return NodeSyncVerifyResponse(**result)
+    result = NodeSyncVerifyResponse(**verify_sync_group(db, group))
+    offline = [replica.node_id for replica in result.replicas if not replica.online]
+    differences = sum(len(replica.mismatches) for replica in result.replicas if replica.online)
+    _log_group_action(
+        db,
+        action="node_sync_group_verify",
+        admin=admin,
+        details=(
+            f"outcome={'ok' if result.ready else 'error'}, group_id={group.id}, name={group.name}, "
+            f"offline={offline}, differences={differences}"
+        ),
+        request=request,
+    )
+    return result
 
 
 @router.post(
@@ -705,7 +718,7 @@ def retry_replica_settings_endpoint(
             db,
             action="node_sync_group_retry_settings",
             admin=admin,
-            details=f"group_id={group.id}, name={group.name}, task_id={task.id}",
+            details=f"task_id={task.id}, group_id={group.id}, name={group.name}",
             request=request,
         )
     payload = background_task_service.build_accepted_payload(task, "Отправляем настройки на реплики")

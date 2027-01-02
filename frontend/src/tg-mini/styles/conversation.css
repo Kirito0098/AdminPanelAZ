@@ -1,0 +1,170 @@
+.mini-sections {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 12px;
+  background: hsl(var(--card));
+}
+.mini-sections button {
+  flex: 1 0 auto;
+  min-height: 40px;
+  padding: 4px;
+  border-radius: 8px;
+  color: hsl(var(--muted-foreground));
+  font-size: clamp(12px, 3.35vw, 14px);
+  font-weight: 500;
+}
+.mini-sections button[aria-pressed='true'] {
+  background: hsl(var(--primary) / 0.13);
+  color: hsl(var(--primary));
+}
+.mini-sections button span {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.82;
+}
+.mini-search-reset {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+}
+.mini-inbox {
+  border-radius: 14px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--card));
+  overflow: hidden;
+}
+.mini-inbox .tg-mini-chat-thread {
+  align-items: center;
+  padding: 14px;
+  gap: 12px;
+}
+.mini-inbox .tg-mini-chat-thread:focus-visible {
+  outline-offset: -3px;
+}
+.mini-inbox .tg-mini-chat-thread + .tg-mini-chat-thread {
+  border-top: 1px solid hsl(var(--border));
+}
+.mini-initials,
+.mini-unread {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  font-weight: 600;
+}
+.mini-initials {
+  width: 40px;
+  height: 40px;
+  background: hsl(var(--primary) / 0.13);
+  color: hsl(var(--primary));
+  font-size: 14px;
+}
+.mini-unread {
+  width: 21px;
+  height: 21px;
+  font-size: 11px;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+.tg-mini-chat .tg-mini-chat-feed {
+  height: clamp(12rem, calc(100dvh - 21rem - var(--tg-mini-safe-bottom, 0px)), 40rem);
+  gap: 8px;
+  padding: 12px;
+  background: hsl(var(--card));
+}
+.tg-mini-chat .tg-mini-chat-bubble {
+  padding: 8px 12px;
+}
+.tg-mini-chat .tg-mini-chat-bubble.is-own {
+  background: hsl(var(--primary) / 0.12);
+  color: hsl(var(--foreground));
+  border-color: hsl(var(--primary) / 0.22);
+}
+.tg-mini-chat .tg-mini-chat-time {
+  font-size: 11px;
+}
+.tg-mini-chat .tg-mini-chat-composer {
+  align-items: center;
+}
+.tg-mini-chat .tg-mini-chat-input {
+  min-width: 0;
+  background: hsl(var(--card));
+  border-radius: 12px;
+}
+.tg-mini-chat .mini-reply-send {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+}
+.mini-account {
+  border-top: 1px solid hsl(var(--border));
+  padding-top: 6px;
+}
+.mini-account > div,
+.mini-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mini-account > div {
+  justify-content: space-between;
+  font-size: 13px;
+  min-height: 34px;
+}
+.mini-account > div > span:first-child {
+  color: hsl(var(--muted-foreground));
+  flex: none;
+}
+.mini-account .tg-mini-copy-ip {
+  min-width: 0;
+  min-height: 40px;
+  width: auto;
+  justify-content: flex-end;
+}
+.mini-form-actions {
+  padding-top: 12px;
+  flex-wrap: wrap;
+}
+.mini-form-actions button {
+  min-height: 44px;
+  flex: 1;
+  gap: 6px;
+}
+@media (max-width: 340px) {
+  .mini-form-actions button {
+    padding-inline: 7px;
+  }
+  .mini-sections {
+    flex-wrap: wrap;
+  }
+}
+
+.mini-chat-quote {
+  border-inline-start: 2px solid currentColor;
+  margin-bottom: 6px;
+  padding-inline-start: 8px;
+  opacity: .8;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mini-chat-file img { max-width: 100%; max-height: 48dvh; object-fit: contain; border-radius: 9px }
+.mini-chat-file button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  text-align: left;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.mini-chat-file svg { flex: none; width: 16px; height: 16px }
+.mini-chat-file p { font-size: 12px; margin-bottom: 6px }

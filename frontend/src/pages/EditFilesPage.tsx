@@ -1,3 +1,6 @@
+import { Layers } from 'lucide-react'
+import { FileList, TextDesk, readHidden } from '@/components/edit-files/FileDesk'
+import '@/components/edit-files/editor.css'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -36,27 +39,13 @@ import { formatBytes } from '@/lib/trafficFormat'
 import { editorMatchesTarget, loadEditFile, type LoadedEditFile } from '@/lib/editFileTarget'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { NodeBadge } from '@/components/NodeSelector'
-import { SettingsCollapsible } from '@/components/settings/SettingsChrome'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import ConfirmDialog, { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
-import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { DOCS } from '@/lib/docsUrls'
 import EmptyState from '@/components/ui/EmptyState'
 import Spinner from '@/components/ui/Spinner'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { Textarea } from '@/components/ui/textarea'
+import { Card, CardContent } from '@/components/ui/card'
 import { useAuth } from '@/context/AuthContext'
 import { useNode } from '@/context/NodeContext'
 import { pluralRu } from '@/lib/plural'
@@ -66,16 +55,9 @@ import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
-import {
-  buildLightDiff,
-  countDiffOps,
-} from '@/lib/buildLightDiff'
+import { buildLightDiff, countDiffOps } from '@/lib/buildLightDiff'
 import { ALL_NODES_ONLINE_PHRASE } from '@/lib/uiLabels'
-import { cn } from '@/lib/utils'
 import type { EditFileEntry } from '@/types'
-
-const EDITOR_TEXTAREA_CLASS =
-  'min-h-[16rem] resize-y border-zinc-800 bg-zinc-950 font-mono text-sm leading-relaxed text-zinc-200 placeholder:text-zinc-500 focus-visible:ring-zinc-700 sm:min-h-[22rem] lg:min-h-[28rem]'
 
 type FileGroup = 'hosts' | 'ips' | 'adblock' | 'warp' | 'dns'
 
@@ -320,10 +302,16 @@ export default function EditFilesPage() {
   const nodeReadonly = nodeOffline || haReplicaReadonly
   const nodeUnknown = activeNode?.status === 'unknown'
   const isAdmin = user?.role === 'admin'
-  const isHaAutoPrimary =
-    activeNodeHa?.role === 'primary' && activeNodeHa.sync_mode === 'auto'
+  const isHaAutoPrimary = activeNodeHa?.role === 'primary' && activeNodeHa.sync_mode === 'auto'
   const isHaReplica = activeNodeHa?.role === 'replica'
-  const showTransferButton = isAdmin && nodes.length > 1 && !isHaReplica
+  const groupLabel = activeNodeHa?.group_name?.trim() || String(activeNodeHa?.sync_group_id ?? '')
+  const scopeLabel = /^HA(?:$|[^a-z0-9])/i.test(groupLabel) ? groupLabel : 'HA · ' + groupLabel
+  const serverLabel = activeNode?.name ?? 'не выбран'
+  const fileTarget = activeNodeHa
+    ? scopeLabel + ' · ' + (isHaReplica ? 'реплика' : 'основной узел') + ' «' + serverLabel + '»'
+    : serverLabel
+  const showTransferButton =
+    isAdmin && nodes.some((n) => n.id !== activeNodeId && n.node_kind !== 'proxy') && !isHaReplica
   const hasUnsavedChanges = content !== savedContent
   const pendingApply = activeNodeId != null && pendingApplyNodes.includes(activeNodeId)
   useUnsavedGuard(hasUnsavedChanges)
@@ -334,15 +322,6 @@ export default function EditFilesPage() {
   const activeMeta = activeKey ? getFileMeta(activeKey) : null
   const activeIsKresd = activeKey != null && KRESD_CUSTOM_KEYS.has(activeKey)
   const ActiveIcon = activeMeta?.icon ?? FileEdit
-
-  const groupedFiles = useMemo(() => {
-    const groups: Record<FileGroup, EditFileEntry[]> = { hosts: [], ips: [], adblock: [], warp: [], dns: [] }
-    for (const file of files) {
-      const group = getFileMeta(file.key).group
-      groups[group].push(file)
-    }
-    return groups
-  }, [files])
 
   const stats = useMemo(() => {
     const bytes = new TextEncoder().encode(content).length
@@ -394,7 +373,8 @@ export default function EditFilesPage() {
       const validParam = fileParam && list.some((f) => f.key === fileParam) ? fileParam : null
       setActiveKey((prev) => {
         if (prev && list.some((f) => f.key === prev)) return prev
-        return validParam ?? list[0]?.key ?? null
+        const excluded = readHidden(user?.id)
+        return validParam ?? list.find((f) => !excluded.includes(f.key))?.key ?? list[0]?.key ?? null
       })
       ok = true
     } catch (err) {
@@ -407,8 +387,12 @@ export default function EditFilesPage() {
       doneGlobal()
     }
     return ok
-  }, [doneGlobal, listRequests, notifyError, searchParams, startGlobal])
+  }, [doneGlobal, listRequests, notifyError, searchParams, startGlobal, user?.id])
 
+  useEffect(() => {
+    setTransferOpen(false)
+    setConfirmApply(false)
+  }, [activeNodeId, activeKey])
   const loadFileContent = useCallback(
     (key: string) => {
       setFileLoading(true)
@@ -522,14 +506,11 @@ export default function EditFilesPage() {
     const savedTitle = active?.title ?? saveKey
     setSaving(true)
     try {
-      const resp = await withInline(
-        () => saveEditFilesBatch({ [saveKey]: saveContent }, false),
-        'Сохранение файла...',
-      )
-      const stillCurrent =
-        activeTargetRef.current.key === saveKey && activeTargetRef.current.nodeId === saveNodeId
+      const resp = await withInline(() => saveEditFilesBatch({ [saveKey]: saveContent }, false), 'Сохранение файла...')
+      const stillCurrent = activeTargetRef.current.key === saveKey && activeTargetRef.current.nodeId === saveNodeId
       if (stillCurrent) {
         setSavedContent(saveContent)
+        setDiffOpen(false)
         resetDiffBaseline()
       }
       markPendingApply(saveNodeId, true)
@@ -539,9 +520,7 @@ export default function EditFilesPage() {
           onComplete: () => success('Список передан на реплики'),
           onError: (task, message) => notifyError(task?.error || task?.message || message),
         })
-        success(
-          `Список «${savedTitle}» сохранён, но ещё не применён. Копируется на реплики`,
-        )
+        success(`Список «${savedTitle}» сохранён, но ещё не применён. Копируется на реплики`)
       } else {
         success(`Список «${savedTitle}» сохранён, но ещё не применён к VPN`)
       }
@@ -566,10 +545,10 @@ export default function EditFilesPage() {
         () => saveEditFile(saveKey, saveContent),
         savedIsKresd ? 'Сохранение...' : 'Сохранение и применение...',
       )
-      const stillCurrent =
-        activeTargetRef.current.key === saveKey && activeTargetRef.current.nodeId === saveNodeId
+      const stillCurrent = activeTargetRef.current.key === saveKey && activeTargetRef.current.nodeId === saveNodeId
       if (stillCurrent) {
         setSavedContent(saveContent)
+        setDiffOpen(false)
         resetDiffBaseline()
       }
       if (!savedIsKresd) markPendingApply(saveNodeId, false)
@@ -627,14 +606,7 @@ export default function EditFilesPage() {
     })
 
   const handleCompareWithDisk = async () => {
-    if (
-      !activeKey ||
-      nodeOffline ||
-      fileLoading ||
-      staleDraftNodeId != null ||
-      !editorInSync
-    )
-      return
+    if (!activeKey || nodeOffline || fileLoading || staleDraftNodeId != null || !editorInSync) return
     setDiskCompareLoading(true)
     const isCurrent = fileRequests.begin()
     try {
@@ -657,11 +629,25 @@ export default function EditFilesPage() {
     runDoall: boolean
     contentOverrides: Record<string, string> | null
   }) => {
+    if (
+      !editorInSync ||
+      !activeNodeId ||
+      nodeReadonly ||
+      isHaReplica ||
+      !isAdmin ||
+      saving ||
+      fileLoading ||
+      fileError
+    ) {
+      notifyError('Обновите файл и проверьте доступность исходного узла')
+      throw new Error('Editor target unavailable')
+    }
     setTransferLoading(true)
     try {
       return await withInline(
         () =>
           transferEditFiles({
+            source_node_id: activeNodeId,
             file_keys: options.fileKeys,
             target_node_ids: options.targetNodeIds,
             all_online: options.allOnline,
@@ -687,114 +673,107 @@ export default function EditFilesPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="fe-page">
       <ConfirmDialogHost dialogProps={dialogProps} />
       <HaReplicaBanner />
-      <PageSectionHeader
-        icon={FileEdit}
-        title="Редактор файлов"
-        docsHref={DOCS.editFiles}
-        titleAddon={
-          <>
+      <header className="fe-heading">
+        <div>
+          <h1>Редактор файлов</h1>
+          {activeNodeHa ? (
+            <span className="fe-ha" title={fileTarget}>
+              <Layers size={14} />
+              {scopeLabel}
+            </span>
+          ) : (
             <NodeBadge name={activeNode?.name} status={activeNode?.status} />
-            {hasUnsavedChanges ? (
-              <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
-                Несохранено
-              </Badge>
-            ) : pendingApply ? (
-              <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
-                Не применено
-              </Badge>
-            ) : null}
-          </>
-        }
-        description={
-          <>
-            Списки сайтов и IP для VPN · узел{' '}
-            <span className="font-medium text-foreground">{activeNode?.name ?? 'не выбран'}</span>
-          </>
-        }
-        actions={
-          <>
-            {showTransferButton ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full sm:w-auto"
-                onClick={() => setTransferOpen(true)}
-                disabled={nodeReadonly || transferLoading || files.length === 0}
-              >
-                <ArrowRightLeft size={15} />
-                <span className="hidden sm:inline">На другие серверы</span>
-                <span className="sm:hidden">На узлы</span>
-              </Button>
-            ) : null}
+          )}
+        </div>
+        <div>
+          <Button size="sm" variant="outline" aria-expanded={helpOpen} onClick={() => setHelpOpen(!helpOpen)}>
+            <HelpCircle size={15} />
+            Справка
+          </Button>
+          {showTransferButton ? (
             <Button
               variant="outline"
               size="sm"
               className="w-full sm:w-auto"
-              onClick={handleRefresh}
-              disabled={loading || fileLoading}
-              aria-label="Обновить"
+              onClick={() => setTransferOpen(true)}
+              disabled={nodeReadonly || transferLoading || !editorInSync || saving || fileLoading || !!fileError}
             >
-              <RefreshCw size={15} className={loading || fileLoading ? 'animate-spin' : ''} />
-              Обновить
+              <ArrowRightLeft size={15} />
+              <span className="hidden sm:inline">Копировать на узлы</span>
+              <span className="sm:hidden">На узлы</span>
             </Button>
-          </>
-        }
-      />
-
-      <SettingsCollapsible
-        open={helpOpen}
-        onOpenChange={setHelpOpen}
-        title="Справка"
-        description="Как править списки и что делает «Сохранить и применить»"
-        icon={<HelpCircle size={16} />}
-      >
-        <ol className="space-y-2 text-sm text-muted-foreground">
-          <li>
-            <strong className="text-foreground">1.</strong> Выберите список слева — сайты, IP, рекламу, WARP или
-            DNS.
-          </li>
-          <li>
-            <strong className="text-foreground">2.</strong> Правьте по одной записи на строку, без запятых.
-          </li>
-          <li>
-            <strong className="text-foreground">3.</strong> «Сохранить» — только запись на диск; «Сохранить и
-            применить» — ещё и обновление маршрутов VPN (может занять несколько минут).
-          </li>
-          <li>
-            <strong className="text-foreground">4.</strong> DNS-политики (Lua) применяются сразу: сохранение
-            перезапускает DNS-резолвер, а если он не запустится с новым файлом, прежняя версия вернётся
-            автоматически.
-          </li>
-        </ol>
-        <p className="text-xs text-muted-foreground">
-          Работа идёт на сервере «{activeNode?.name ?? 'не выбран'}». Перед правками нажмите «Обновить».
-          {isHaAutoPrimary
-            ? ` В группе «${activeNodeHa.group_name}» списки после сохранения копируются на резерв автоматически.`
-            : null}
-          {!isHaAutoPrimary && showTransferButton
-            ? ` «На другие серверы» переносит списки на узлы ${ALL_NODES_ONLINE_PHRASE.toLowerCase()}.`
-            : null}
-        </p>
-        {isHaAutoPrimary ? (
-          <details className="text-xs text-muted-foreground">
-            <summary className="cursor-pointer hover:text-foreground">HA auto — технические детали</summary>
-            <p className="mt-1">
-              «Сохранить» и «Сохранить и применить» реплицируют файлы на replica через config_sync.
-              «Сохранить и применить» запускает doall.sh на основном узле; на реплике — при включённом
-              NODE_SYNC_REPLICATE_DOALL (по умолчанию да). Кнопка копирования — запасной вариант, если
-              реплика была недоступна.
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full sm:w-auto"
+            onClick={handleRefresh}
+            disabled={loading || fileLoading}
+            aria-label="Обновить"
+          >
+            <RefreshCw size={15} className={loading || fileLoading ? 'animate-spin' : ''} />
+            Обновить
+          </Button>
+        </div>
+      </header>
+      {helpOpen && (
+        <section className="fe-help">
+          <a href={DOCS.editFiles} target="_blank" rel="noreferrer">
+            Инструкция ↗
+          </a>
+          {activeMeta?.hint && (
+            <p>
+              {active?.title} · {activeMeta.hint}
             </p>
-          </details>
-        ) : null}
-      </SettingsCollapsible>
+          )}
+          <p>
+            Ctrl+F — найти в файле. Enter в поиске или F3 — следующее совпадение. Ctrl+S — сохранить список или открыть
+            подтверждение для DNS.
+          </p>
+          <ol className="space-y-2 text-sm text-muted-foreground">
+            <li>
+              <strong className="text-foreground">1.</strong> Выберите список слева — сайты, IP, рекламу, WARP или DNS.
+            </li>
+            <li>
+              <strong className="text-foreground">2.</strong> Правьте по одной записи на строку, без запятых.
+            </li>
+            <li>
+              <strong className="text-foreground">3.</strong> «Сохранить» — только запись на диск; «Сохранить и
+              применить» — ещё и обновление маршрутов VPN (может занять несколько минут).
+            </li>
+            <li>
+              <strong className="text-foreground">4.</strong> DNS-политики (Lua) применяются сразу: сохранение
+              перезапускает DNS-резолвер, а если он не запустится с новым файлом, прежняя версия вернётся автоматически.
+            </li>
+          </ol>
+          <p className="text-xs text-muted-foreground">
+            {fileTarget}. Перед правками нажмите «Обновить».
+            {isHaAutoPrimary
+              ? ` В группе «${activeNodeHa.group_name}» списки после сохранения копируются на резерв автоматически.`
+              : null}
+            {!isHaAutoPrimary && showTransferButton
+              ? ` «Копировать на узлы» переносит списки на узлы ${ALL_NODES_ONLINE_PHRASE.toLowerCase()}.`
+              : null}
+          </p>
+          {isHaAutoPrimary ? (
+            <details className="text-xs text-muted-foreground">
+              <summary className="cursor-pointer hover:text-foreground">HA auto — технические детали</summary>
+              <p className="mt-1">
+                «Сохранить» и «Сохранить и применить» реплицируют файлы на replica через config_sync. «Сохранить и
+                применить» запускает doall.sh на основном узле; на реплике — при включённом NODE_SYNC_REPLICATE_DOALL
+                (по умолчанию да). Кнопка копирования — запасной вариант, если реплика была недоступна.
+              </p>
+            </details>
+          ) : null}
+        </section>
+      )}
 
       {nodeOffline && (
         <SettingsAlert variant="warning" title="Сервер недоступен">
-          VPN-сервер не отвечает — просмотр и сохранение списков могут не работать. Проверьте связь на
-          странице «Узлы».
+          VPN-сервер не отвечает — просмотр и сохранение списков могут не работать. Проверьте связь на странице «Узлы».
         </SettingsAlert>
       )}
 
@@ -837,144 +816,43 @@ export default function EditFilesPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-[240px_minmax(0,1fr)] lg:items-start">
-          <aside className="hidden overflow-hidden rounded-lg border bg-card lg:block">
-            <div className="border-b px-3 py-2">
-              <p className="text-xs font-medium text-muted-foreground">Списки</p>
-            </div>
-            <div className="max-h-[min(70vh,40rem)] space-y-3 overflow-y-auto p-2">
-              {(Object.keys(GROUP_LABELS) as FileGroup[]).map((group) => {
-                const groupFiles = groupedFiles[group]
-                if (groupFiles.length === 0) return null
-                return (
-                  <div key={group} className="space-y-0.5">
-                    <div className="px-2 pb-1 pt-0.5">
-                      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                        {GROUP_LABELS[group]}
-                      </p>
-                    </div>
-                    {groupFiles.map((f) => {
-                      const meta = getFileMeta(f.key)
-                      const Icon = meta.icon
-                      const isActive = activeKey === f.key
-                      const dirty = isActive && hasUnsavedChanges
-                      return (
-                        <button
-                          key={f.key}
-                          type="button"
-                          onClick={() => selectFile(f.key)}
-                          title={meta.description}
-                          className={cn(
-                            'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors',
-                            isActive
-                              ? 'bg-primary text-primary-foreground'
-                              : 'hover:bg-muted/70',
-                          )}
-                        >
-                          <Icon
-                            size={14}
-                            className={cn('shrink-0', isActive ? 'opacity-90' : 'text-muted-foreground')}
-                          />
-                          <span className="min-w-0 flex-1 truncate font-medium">{f.title}</span>
-                          {dirty ? (
-                            <span
-                              className={cn(
-                                'h-1.5 w-1.5 shrink-0 rounded-full',
-                                isActive ? 'bg-primary-foreground' : 'bg-amber-500',
-                              )}
-                              aria-label="Есть несохранённые правки"
-                            />
-                          ) : null}
-                        </button>
-                      )
-                    })}
-                  </div>
-                )
-              })}
-            </div>
-          </aside>
-
-          <Card className="min-w-0 shadow-sm">
-            <CardHeader className="space-y-3 border-b py-3">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                <div className="min-w-0 space-y-0.5">
-                  <CardTitle className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-                    <ActiveIcon size={16} className="shrink-0 text-muted-foreground" />
-                    {active?.title ?? 'Редактор'}
-                    {hasUnsavedChanges ? (
-                      <Badge variant="secondary" className="text-[10px]">
-                        изменено
-                      </Badge>
-                    ) : null}
-                  </CardTitle>
-                  {activeMeta ? (
-                    <p className="text-xs text-muted-foreground">
-                      {activeMeta.description}
-                      {activeMeta.hint ? ` · ${activeMeta.hint}` : ''}
-                      {active?.filename ? (
-                        <>
-                          {' · '}
-                          <span className="font-mono">{active.filename}</span>
-                        </>
-                      ) : null}
-                    </p>
-                  ) : null}
-                  {staleDraftNodeId != null ? (
-                    <p className="text-xs text-amber-600 dark:text-amber-400">
-                      Правки относятся к файлу другого узла — сохранение заблокировано.{' '}
-                      <button
-                        type="button"
-                        className="underline underline-offset-2"
-                        onClick={() => {
-                          setStaleDraftNodeId(null)
-                          if (activeKey) void loadFileContent(activeKey)
-                        }}
-                      >
-                        Загрузить с текущего узла
-                      </button>
-                    </p>
-                  ) : null}
-                </div>
-                <div className="flex flex-wrap gap-1.5 text-xs">
-                  <Badge variant="outline" className="tabular-nums">
-                    {stats.lines} {pluralRu(stats.lines, ['запись', 'записи', 'записей'])}
-                  </Badge>
-                  <Badge variant="outline" className="tabular-nums">
-                    {formatBytes(stats.bytes)}
-                  </Badge>
-                </div>
+        <div className="fe-grid">
+          <FileList
+            key={user?.id}
+            userId={user?.id}
+            files={files}
+            meta={getFileMeta}
+            labels={GROUP_LABELS}
+            active={activeKey}
+            dirty={hasUnsavedChanges}
+            select={selectFile}
+          />
+          <Card className="fe-main">
+            <div className="fe-title">
+              <div>
+                <ActiveIcon size={17} />
+                <h2>{active?.title}</h2>
+                <code>{active?.filename}</code>
+                {hasUnsavedChanges ? <em>изменено</em> : pendingApply && !activeIsKresd ? <em>Не применено</em> : null}
               </div>
-
-              <div className="lg:hidden">
-                <Label className="mb-1.5 block text-xs text-muted-foreground">Список</Label>
-                <Select value={activeKey ?? undefined} onValueChange={selectFile}>
-                  <SelectTrigger aria-label="Список" className="h-9 w-full min-w-0">
-                    <SelectValue placeholder="Выберите список" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(Object.keys(GROUP_LABELS) as FileGroup[]).map((group) => {
-                      const groupFiles = groupedFiles[group]
-                      if (groupFiles.length === 0) return null
-                      return (
-                        <SelectGroup key={group}>
-                          <SelectLabel>{GROUP_LABELS[group]}</SelectLabel>
-                          {groupFiles.map((f) => {
-                            const label = f.filename ? `${f.title} — ${f.filename}` : f.title
-                            return (
-                              <SelectItem key={f.key} value={f.key} title={label}>
-                                <span className="block truncate">{f.title}</span>
-                              </SelectItem>
-                            )
-                          })}
-                        </SelectGroup>
-                      )
-                    })}
-                  </SelectContent>
-                </Select>
-              </div>
-            </CardHeader>
-
-            <CardContent className="space-y-3 p-3 sm:p-4">
+              <p>{activeMeta?.description}</p>
+              {staleDraftNodeId != null ? (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  Правки относятся к файлу другого узла — сохранение заблокировано.{' '}
+                  <button
+                    type="button"
+                    className="underline underline-offset-2"
+                    onClick={() => {
+                      setStaleDraftNodeId(null)
+                      if (activeKey) void loadFileContent(activeKey)
+                    }}
+                  >
+                    Загрузить с текущего узла
+                  </button>
+                </p>
+              ) : null}
+            </div>
+            <CardContent className="fe-body">
               {fileLoading ? (
                 <Spinner label="Загрузка списка..." className="py-16" />
               ) : fileError ? (
@@ -992,21 +870,31 @@ export default function EditFilesPage() {
                   className="py-10"
                 />
               ) : (
-                <Textarea
+                <TextDesk
+                  key={String(activeNodeId) + ':' + activeKey}
                   value={content}
-                  onChange={(e) => setContent(e.target.value)}
-                  placeholder={
-                    activeMeta?.placeholder ?? 'Введите значения — по одному на строку'
+                  onChange={setContent}
+                  title={active?.title}
+                  placeholder={activeMeta?.placeholder}
+                  readOnly={nodeReadonly || !isAdmin || saving || !editorInSync}
+                  stats={
+                    stats.lines +
+                    ' ' +
+                    pluralRu(stats.lines, ['строка', 'строки', 'строк']) +
+                    ' · ' +
+                    formatBytes(stats.bytes)
                   }
-                  aria-label={`Содержимое списка «${active?.title ?? activeKey ?? ''}»`}
-                  className={EDITOR_TEXTAREA_CLASS}
-                  readOnly={nodeReadonly}
-                  spellCheck={false}
+                  save={() => {
+                    if (hasUnsavedChanges) {
+                      if (activeIsKresd) setConfirmApply(true)
+                      else void handleSaveOnly()
+                    }
+                  }}
                 />
               )}
 
               {!fileLoading && !fileError && (
-                <div className="space-y-2" aria-live="polite">
+                <div className="fe-compare" aria-live="polite">
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
@@ -1025,12 +913,7 @@ export default function EditFilesPage() {
                         size="sm"
                         className="h-8 gap-1.5"
                         onClick={() => void handleCompareWithDisk()}
-                        disabled={
-                          diskCompareLoading ||
-                          nodeReadonly ||
-                          staleDraftNodeId != null ||
-                          !editorInSync
-                        }
+                        disabled={diskCompareLoading || nodeReadonly || staleDraftNodeId != null || !editorInSync}
                         title={
                           staleDraftNodeId != null || !editorInSync
                             ? 'Сравнение недоступно, пока черновик от другого узла'
@@ -1038,17 +921,11 @@ export default function EditFilesPage() {
                         }
                         aria-label="Сравнить с сервером"
                       >
-                        {diskCompareLoading ? (
-                          <Loader2 size={14} className="animate-spin" />
-                        ) : (
-                          <GitCompare size={14} />
-                        )}
+                        {diskCompareLoading ? <Loader2 size={14} className="animate-spin" /> : <GitCompare size={14} />}
                         С сервером
                       </Button>
                     ) : null}
-                    {diffOpen ? (
-                      <span className="text-xs text-muted-foreground">{diffSummaryText}</span>
-                    ) : null}
+                    {diffOpen ? <span className="text-xs text-muted-foreground">{diffSummaryText}</span> : null}
                   </div>
                   {diffOpen && activeDiff ? <DiffPanel ops={activeDiff.ops} mode={activeDiff.mode} /> : null}
                 </div>
@@ -1062,12 +939,12 @@ export default function EditFilesPage() {
               ) : null}
 
               {isAdmin && !fileLoading && !fileError ? (
-                <div className="flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="fe-save">
                   <p className="max-w-xl text-[11px] leading-snug text-muted-foreground">
                     {activeIsKresd ? (
                       <>
-                        Сохранение сразу перезапускает DNS-резолвер; при ошибке в файле вернётся прежняя
-                        версия{isHaAutoPrimary ? '; на резерв уйдёт автоматически' : ''}.
+                        Сохранение сразу перезапускает DNS-резолвер; при ошибке в файле вернётся прежняя версия
+                        {isHaAutoPrimary ? '; на резерв уйдёт автоматически' : ''}.
                       </>
                     ) : (
                       <>
@@ -1107,8 +984,15 @@ export default function EditFilesPage() {
                       size="sm"
                       className="w-full sm:w-auto"
                       onClick={() => setConfirmApply(true)}
-                      disabled={!(hasUnsavedChanges || (pendingApply && !activeIsKresd)) || saving || nodeReadonly || !editorInSync}
-                      title={activeIsKresd ? 'Записать и перезапустить DNS-резолвер' : 'Записать и обновить правила VPN'}
+                      disabled={
+                        !(hasUnsavedChanges || (pendingApply && !activeIsKresd)) ||
+                        saving ||
+                        nodeReadonly ||
+                        !editorInSync
+                      }
+                      title={
+                        activeIsKresd ? 'Записать и перезапустить DNS-резолвер' : 'Записать и обновить правила VPN'
+                      }
                     >
                       {saving ? <Loader2 size={15} className="animate-spin" /> : <Zap size={15} />}
                       {activeIsKresd
@@ -1120,7 +1004,6 @@ export default function EditFilesPage() {
                   </div>
                 </div>
               ) : null}
-
             </CardContent>
           </Card>
         </div>
@@ -1137,8 +1020,7 @@ export default function EditFilesPage() {
             {activeIsKresd ? (
               <>
                 Файл <strong>{active?.filename}</strong> будет записан на сервер{' '}
-                <strong>{activeNode?.name ?? 'активный'}</strong>, затем перезапустится DNS-резолвер Knot
-                Resolver.
+                <strong>{activeNode?.name ?? 'активный'}</strong>, затем перезапустится DNS-резолвер Knot Resolver.
               </>
             ) : (
               <>
@@ -1165,13 +1047,10 @@ export default function EditFilesPage() {
             : {
                 variant: 'warning',
                 title: 'Это может занять несколько минут',
-                children:
-                  'Во время обновления правил VPN у клиентов возможны кратковременные перебои в работе.',
+                children: 'Во время обновления правил VPN у клиентов возможны кратковременные перебои в работе.',
               }
         }
-        confirmLabel={
-          saving ? 'Применение...' : activeIsKresd ? 'Сохранить и перезапустить' : 'Сохранить и применить'
-        }
+        confirmLabel={saving ? 'Применение...' : activeIsKresd ? 'Сохранить и перезапустить' : 'Сохранить и применить'}
         destructive
         loading={saving}
         onConfirm={handleSaveApply}
@@ -1183,9 +1062,11 @@ export default function EditFilesPage() {
       </ConfirmDialog>
 
       <TransferFilesDialog
+        key={`${activeNodeId}:${activeKey}`}
         open={transferOpen}
         onOpenChange={setTransferOpen}
         sourceNode={activeNode}
+        sourceLabel={fileTarget}
         nodes={nodes}
         files={files}
         activeFileKey={activeKey}

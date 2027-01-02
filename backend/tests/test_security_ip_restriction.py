@@ -296,3 +296,12 @@ def test_admin_is_warned_before_locking_themselves_out(client, db_factory):
         assert client.patch("/api/security", json={"ip_restriction_enabled": False}).status_code == 200
     finally:
         service.get_client_ip = original
+
+
+def test_allowlist_notes_follow_existing_addresses_only(client):
+    ip = "203.0.113.10"
+    response = client.patch("/api/security", json={"allowed_ips": [ip], "allowed_ip_notes": {ip: "work", "x": "bad"}})
+    assert response.status_code == 200
+    assert client.get("/api/security").json()["allowed_ip_notes"] == {ip: "work"}
+    assert client.patch("/api/security", json={"allowed_ips": []}).status_code == 200
+    assert client.patch("/api/security", json={"allowed_ips": [ip]}).json()["allowed_ip_notes"] == {}

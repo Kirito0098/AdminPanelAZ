@@ -252,34 +252,19 @@ def _features(monkeypatch, *, enabled: set[str] | None = None):
     )
 
 
-def test_admin_reply_layout_puts_admin_sections_first():
-    keyboard = menu.build_linked_reply_keyboard(is_admin=True)
-
-    assert _keyboard_rows(keyboard) == [
-        [i18n.BTN_MENU_HUB, i18n.BTN_MENU_CONFIGS],
-        [i18n.BTN_MENU_TRAFFIC, i18n.BTN_MENU_SETTINGS],
-    ]
+def _reply_actions(**kwargs):
+    rows = _keyboard_rows(menu.build_linked_reply_keyboard(**kwargs))
+    return {i18n.MENU_ACTIONS[label] for row in rows for label in row}
 
 
-def test_user_reply_layout_keeps_frequent_actions_on_screen(monkeypatch):
-    _features(monkeypatch)
-    keyboard = menu.build_linked_reply_keyboard(is_admin=False)
-
-    assert _keyboard_rows(keyboard) == [
-        [i18n.BTN_MENU_HUB, i18n.BTN_MENU_CONFIGS],
-        [i18n.BTN_MENU_TRAFFIC, i18n.BTN_MENU_HELP],
-    ]
-
-
-def test_user_reply_layout_without_unlock_codes(monkeypatch):
-    _features(monkeypatch, enabled={"routing"})
-    keyboard = menu.build_linked_reply_keyboard(is_admin=False)
-
-    # Редкие действия живут в hub-виджете, нижняя панель от них не зависит.
-    assert _keyboard_rows(keyboard) == [
-        [i18n.BTN_MENU_HUB, i18n.BTN_MENU_CONFIGS],
-        [i18n.BTN_MENU_TRAFFIC, i18n.BTN_MENU_HELP],
-    ]
+def test_reply_actions_follow_role_and_modules(monkeypatch):
+    _features(monkeypatch, enabled={"user_provisioning", "user_messaging", "nodes", "unlock_codes", "qr_downloads"})
+    assert _reply_actions(is_admin=True) == {"requests", "inbox", "subscribers", "summary", "hub_configs", "hub_nodes", "home", "settings"}
+    assert _reply_actions() == {"connect", "hub_configs", "status", "hub_traffic", "support_history", "home", "renew"}
+    assert "chat_stop" in _reply_actions(in_chat=True)
+    _features(monkeypatch, enabled=set())
+    assert _reply_actions(is_admin=True) == {"summary", "hub_configs", "home", "settings"}
+    assert _reply_actions() == {"renew", "hub_configs", "status", "hub_traffic", "help", "home"}
 
 
 def test_panel_status_shows_user_summary(db, sent):
@@ -300,8 +285,8 @@ def test_user_more_menu_holds_rare_actions(db, monkeypatch):
 
     labels = _inline_labels(menu.build_more_inline_menu(_context(db, UserRole.user)))
 
-    assert i18n.BTN_REDEEM_UNLOCK in labels
-    assert i18n.BTN_REQUEST_MORE_CONFIG in labels
+    assert i18n.BTN_RENEW in labels
+    assert i18n.BTN_DEVICES in labels
     assert i18n.BTN_MENU_HELP in labels
 
 

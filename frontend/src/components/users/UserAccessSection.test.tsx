@@ -68,6 +68,20 @@ afterEach(() => {
 })
 
 describe('UserAccessSection база сравнения плана', () => {
+  it('считает только выданные пары узла и протокола из плана', async () => {
+    nodesApi.getNodeSyncGroups.mockResolvedValue([])
+    const profile = { node_id: 1, node_label: 'node-a', vpn_type: 'openvpn' as const, config_id: 7 }
+    render(<UserAccessSection card={card({ desired_protocols: ['openvpn', 'wireguard'] }, {
+      configs: [{ name: 'ivan', nodes: [
+        profile,
+        { ...profile, node_id: 2, config_id: null },
+        { ...profile, node_id: 3, config_id: 8 },
+        { ...profile, vpn_type: 'amneziawg2', config_id: 9 },
+      ] }],
+    })} />)
+    expect(await screen.findByText(/1\/4$/)).toBeTruthy()
+  })
+
   it('узел-реплика не создаёт ложное «Не сохранено»', async () => {
     const onDirtyChange = vi.fn()
     render(<UserAccessSection card={card()} onDirtyChange={onDirtyChange} />)

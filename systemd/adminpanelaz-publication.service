@@ -1,0 +1,17 @@
+[Unit]
+Description=AdminPanelAZ publication recovery
+After=local-fs.target
+
+[Service]
+Type=exec
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=/opt/AdminPanelAZ/backend
+Environment=ADMINPANELAZ_STATE_DIR=/var/lib/adminpanelaz
+ExecStart=/opt/AdminPanelAZ/backend/.venv/bin/python -m app.services.publication_watchdog
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

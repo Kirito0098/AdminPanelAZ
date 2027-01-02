@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronRight, FileKey, Plus, Search } from 'lucide-react'
+import '@/tg-mini/styles/configs.css'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronRight, FileKey, Plus, Search, UserRound } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -24,13 +25,17 @@ import { ProtocolBadge } from '@/components/ui/protocol-badge'
 import type { InstallPlatform, TgMiniConfig, TgMiniConfigFile, User } from '@/types'
 
 /** Admin «Конфиги»: все конфиги на активном узле, полное управление (без CSV). */
-export default function AdminConfigs() {
-  const { settings, features } = useTgAuth()
+export default function AdminConfigs({ createRequested, onCreateHandled }: {
+  createRequested?: boolean
+  onCreateHandled?: () => void
+} = {}) {
+  const { settings, features, featuresReady } = useTgAuth()
   const [configs, setConfigs] = useState<TgMiniConfig[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
+  const [owner, setOwner] = useState('all')
   const [protocol, setProtocol] = useState<ProtocolFilter>('all')
   const [showCreate, setShowCreate] = useState(false)
   const [activeConfig, setActiveConfig] = useState<TgMiniConfig | null>(null)
@@ -41,19 +46,28 @@ export default function AdminConfigs() {
   const [feedback, setFeedback] = useState<ConfigFeedback | null>(null)
   const [platform, setPlatform] = useState<InstallPlatform>(() => guessInstallPlatform())
   const [users, setUsers] = useState<User[]>([])
+  const downloads = features.qr_downloads !== false
+
+  const listRequest = useRef(0)
+  const sheetRequest = useRef(0)
 
   const load = useCallback(async (options?: { silent?: boolean }) => {
+    const request = ++listRequest.current
     if (options?.silent) setRefreshing(true)
     else setLoading(true)
     setError(null)
     try {
       const data = await getTgConfigs()
+      if (request !== listRequest.current) return
       setConfigs(data.configs)
     } catch (err) {
+      if (request !== listRequest.current) return
       setError(err instanceof ApiError ? err.message : 'Ошибка загрузки')
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (request === listRequest.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }, [])
 
@@ -62,10 +76,16 @@ export default function AdminConfigs() {
   }, [load])
 
   useEffect(() => {
+    if (!features.user_management) {
+      setUsers([])
+      return
+    }
+    let active = true
     void getUsers()
-      .then(setUsers)
-      .catch(() => setUsers([]))
-  }, [])
+      .then((rows) => { if (active) setUsers(rows) })
+      .catch(() => { if (active) setUsers([]) })
+    return () => { active = false }
+  }, [features.user_management])
 
   const availableProtocols = useMemo(() => featureEnabledProtocols(features), [features])
   const openvpnEnabled = availableProtocols.includes('openvpn')
@@ -82,55 +102,74 @@ export default function AdminConfigs() {
     }
   }, [protocol, protocolOptions])
 
+  const visible = useMemo(() => configs.filter((config) => {
+    const bucket = protocolFilterForVpnType(config.vpn_type)
+    return bucket && protocolOptions.includes(bucket)
+  }), [configs, protocolOptions])
+
+  const matches = useMemo(() => visible.filter((config) => {
+    if (owner === 'mine' && !config.is_mine) return false
+    if (owner === 'orphan' && config.owner_username) return false
+    if (owner === 'unlinked' && (!config.owner_username || config.owner_telegram_linked !== false)) return false
+    return matchesSearchQuery(`${config.client_name} ${config.owner_username ?? ''}`, search)
+  }), [visible, owner, search])
+
   const protocolCounts = useMemo(() => {
     const counts: Record<ProtocolFilter, number> = {
-      all: configs.length,
+      all: matches.length,
       openvpn: 0,
       wireguard: 0,
       amneziawg2: 0,
     }
-    for (const config of configs) {
+    for (const config of matches) {
       const bucket = protocolFilterForVpnType(config.vpn_type)
       if (bucket) counts[bucket] += 1
     }
     return counts
-  }, [configs])
+  }, [matches])
 
-  const filtered = useMemo(
-    () =>
-      configs.filter(
-        (config) =>
-          matchesProtocolFilter(config.vpn_type, protocol) &&
-          matchesSearchQuery(
-            `${config.client_name} ${config.owner_username ?? ''}`,
-            search,
-          ),
-      ),
-    [configs, protocol, search],
-  )
+  const filtered = matches.filter((config) => matchesProtocolFilter(config.vpn_type, protocol))
+  const filtering = search.trim() !== '' || owner !== 'all' || protocol !== 'all'
+  const resetFilters = () => {
+    setOwner('all')
+    setProtocol('all')
+    setSearch('')
+  }
 
   const openActions = async (config: TgMiniConfig) => {
     setActiveConfig(config)
     setFeedback(null)
     setPlatform(guessInstallPlatform())
+    const request = ++sheetRequest.current
+    setFiles([])
+    setSelectedPath('')
+    if (!downloads) {
+      setSheetLoading(false)
+      return
+    }
     setSheetLoading(true)
     try {
       const data = await getTgAdminConfigFiles(config.id)
+      if (request !== sheetRequest.current) return
       setFiles(data.files)
       const { vpn, antizapret } = splitProfileFilesByRoute(data.files)
       setSelectedPath((vpn[0] ?? antizapret[0] ?? data.files[0])?.path ?? '')
     } catch (err) {
+      if (request !== sheetRequest.current) return
       setFeedback({
         tone: 'error',
         text: err instanceof ApiError ? err.message : 'Ошибка загрузки файлов',
       })
       setFiles([])
     } finally {
-      setSheetLoading(false)
+      if (request === sheetRequest.current) setSheetLoading(false)
     }
   }
 
   const closeSheet = () => {
+    sheetRequest.current++
+    setActionLoading(false)
+    setSheetLoading(false)
     setActiveConfig(null)
     setFiles([])
     setSelectedPath('')
@@ -138,7 +177,8 @@ export default function AdminConfigs() {
   }
 
   const handleSend = async (destination: 'self' | 'owner') => {
-    if (!activeConfig || !selectedPath) return
+    if (!activeConfig || !selectedPath || !downloads) return
+    const request = sheetRequest.current
     setActionLoading(true)
     setFeedback(null)
     try {
@@ -147,86 +187,122 @@ export default function AdminConfigs() {
         destination,
         platform,
       })
-      setFeedback({ tone: 'success', text: result.message, sent: result.sent })
+      if (request !== sheetRequest.current) return
+      setFeedback({ tone: result.sent ? 'success' : 'error', text: result.message, sent: result.sent })
     } catch (err) {
+      if (request !== sheetRequest.current) return
       setFeedback({
         tone: 'error',
         text: err instanceof ApiError ? err.message : 'Ошибка отправки',
       })
     } finally {
-      setActionLoading(false)
+      if (request === sheetRequest.current) setActionLoading(false)
     }
   }
 
+  useEffect(() => {
+    if (createRequested && featuresReady && !loading) {
+      if (availableProtocols.length) setShowCreate(true)
+      onCreateHandled?.()
+    }
+  }, [createRequested, featuresReady, loading, onCreateHandled, availableProtocols.length])
+
+  if (featuresReady === false) {
+    return <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
+  }
+
   return (
-    <div className="tg-mini-dashboard space-y-3">
+    <div className="tg-mini-dashboard mc-page space-y-3">
       <MiniPageHeader
         title="Конфиги"
-        subtitle={adminConfigsSubtitle(configs.length)}
+        subtitle={loading || error ? undefined : adminConfigsSubtitle(visible.length)}
         onRefresh={() => void load({ silent: true })}
-        refreshing={refreshing}
+        refreshing={refreshing || loading}
       />
 
-      <MiniNodeSelector onChanged={() => void load({ silent: true })} />
+      {features.nodes && <MiniNodeSelector
+        onChanged={() => {
+          closeSheet()
+          setShowCreate(false)
+          setConfigs([])
+          resetFilters()
+          void load()
+        }}
+      />}
 
-      <Button type="button" className="w-full gap-2" onClick={() => setShowCreate(true)}>
-        <Plus size={18} aria-hidden />
-        Создать конфиг
-      </Button>
+      {availableProtocols.length > 0 && (
+        <Button type="button" className="w-full gap-2" onClick={() => setShowCreate(true)} disabled={loading}>
+          <Plus size={18} aria-hidden />
+          Создать конфиг
+        </Button>
+      )}
 
       {error && <MiniLoadError error={error} onRetry={() => void load()} retrying={loading || refreshing} />}
 
-      <MiniListToolbar
-        search={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="Имя клиента или владелец…"
-        protocol={protocol}
-        onProtocolChange={setProtocol}
-        protocolCounts={protocolCounts}
-        protocolOptions={protocolOptions}
-      />
+      {visible.length > 0 && (
+        <>
+          <MiniListToolbar
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="Имя клиента или владелец"
+            protocol={protocol}
+            onProtocolChange={setProtocol}
+            protocolCounts={protocolCounts}
+            protocolOptions={protocolOptions}
+          />
+          <div className="mc-results">
+            <label>
+              <UserRound size={16} aria-hidden />
+              <select aria-label="Фильтр по владельцу" value={owner} onChange={(e) => setOwner(e.target.value)}>
+                <option value="all">Все владельцы</option>
+                <option value="mine">Мои</option>
+                <option value="orphan">Без владельца</option>
+                <option value="unlinked">Без Telegram</option>
+              </select>
+            </label>
+            {filtering && <button type="button" onClick={resetFilters}>Сбросить</button>}
+            <span role="status">{filtered.length} из {visible.length}</span>
+          </div>
+        </>
+      )}
 
-      {loading && configs.length === 0 ? (
+      {loading && !configs.length ? (
         <div className="tg-mini-skeleton tg-mini-skeleton-section" aria-busy="true" />
-      ) : !error && filtered.length === 0 ? (
+      ) : !error && !filtered.length ? (
         <div className="tg-mini-filter-empty">
-          {configs.length === 0 ? <FileKey size={22} className="text-muted-foreground" aria-hidden /> : <Search size={20} className="text-muted-foreground" aria-hidden />}
-          <p className="text-sm font-medium">
-            {configs.length === 0 ? 'Нет конфигов' : 'Ничего не найдено'}
-          </p>
+          {visible.length ? <Search size={20} aria-hidden /> : <FileKey size={22} aria-hidden />}
+          <p className="text-sm font-medium">{visible.length ? 'Ничего не найдено' : 'Нет конфигов'}</p>
           <p className="text-xs text-muted-foreground">
-            {configs.length === 0
-              ? 'Создайте первый конфиг кнопкой выше'
-              : 'Измените поиск или сбросьте фильтр'}
+            {!availableProtocols.length
+              ? 'Нет включённых протоколов'
+              : visible.length ? 'Измените поиск или сбросьте фильтр' : 'Создайте первый конфиг кнопкой выше'}
           </p>
         </div>
-      ) : (
-        filtered.map((config) => (
-          <Card key={config.id} className="tg-mini-config-card">
-            <CardContent className="p-0">
-              <button
-                type="button"
-                className="flex w-full items-center justify-between gap-3 p-3 text-left hover:bg-muted/50"
-                onClick={() => void openActions(config)}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate font-medium">{config.client_name}</span>
-                    <ProtocolBadge protocol={config.vpn_type} />
-                  </div>
-                  <p className="mt-1 truncate text-xs text-muted-foreground">
-                    {config.owner_username ? `Владелец: ${config.owner_username}` : 'Без владельца'}
-                  </p>
-                </div>
-                <ChevronRight size={18} className="shrink-0 text-muted-foreground" aria-hidden />
+      ) : filtered.length > 0 && (
+        <Card className="mc-list">
+          <CardContent className="p-0">
+            {filtered.map((config) => (
+              <button key={config.id} type="button" className="mc-row" onClick={() => void openActions(config)}>
+                <span className="mc-name">
+                  {config.client_name}
+                  <small>
+                    {config.owner_username || 'Без владельца'}
+                    {config.is_mine ? ' · мой' : config.owner_username && config.owner_telegram_linked === false && (
+                      <span className="text-amber-700 dark:text-amber-400"> · без Telegram</span>
+                    )}
+                  </small>
+                </span>
+                <ProtocolBadge protocol={config.vpn_type} />
+                <ChevronRight size={17} className="text-muted-foreground" aria-hidden />
               </button>
-            </CardContent>
-          </Card>
-        ))
+            ))}
+          </CardContent>
+        </Card>
       )}
 
       <ConfigActionDialog
         config={activeConfig}
+        downloads={downloads}
         files={files}
         selectedPath={selectedPath}
         onSelectedPathChange={(path) => {

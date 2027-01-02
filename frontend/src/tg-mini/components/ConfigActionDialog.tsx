@@ -28,6 +28,7 @@ export type ConfigFeedback = { tone: 'success' | 'error' | 'info'; text: string;
 type SheetTab = 'delivery' | 'manage'
 
 interface ConfigActionDialogProps {
+  downloads?: boolean
   config: TgMiniConfig | null
   files: TgMiniConfigFile[]
   selectedPath: string
@@ -92,6 +93,7 @@ function StepCard({
 }
 
 export default function ConfigActionDialog({
+  downloads = true,
   config,
   files,
   selectedPath,
@@ -128,7 +130,8 @@ export default function ConfigActionDialog({
 
   const ownerBlocked = isForeignConfig && config?.owner_telegram_linked === false
   const canAct = files.length > 0 && Boolean(selectedPath) && !loading && !ownerBlocked
-  const showDeliveryFooter = activeTab === 'delivery' && !loading
+  const manage = canManage && (!downloads || activeTab === 'manage')
+  const showDeliveryFooter = downloads && !manage && !loading
 
   return (
     <Dialog open={Boolean(config)} onOpenChange={(open) => !open && onClose()}>
@@ -146,7 +149,7 @@ export default function ConfigActionDialog({
                 {config && <ProtocolBadge protocol={config.vpn_type} />}
               </div>
               <DialogDescription className="tg-mini-config-hero-desc">
-                {sentSuccess
+                {!downloads ? 'Выдача профилей отключена администратором.' : sentSuccess
                   ? 'Конфиг и инструкция отправлены в Telegram'
                   : isForeignConfig
                     ? `Отправка пользователю ${ownerLabel || ''}`.trim()
@@ -155,7 +158,7 @@ export default function ConfigActionDialog({
             </div>
           </div>
 
-          {isForeignConfig && ownerLabel && !sentSuccess && (
+          {downloads && isForeignConfig && ownerLabel && !sentSuccess && (
             <div className="tg-mini-config-hero-chip">
               <UserRound size={14} aria-hidden />
               <span>{ownerLabel}</span>
@@ -163,7 +166,7 @@ export default function ConfigActionDialog({
           )}
         </header>
 
-        {canManage && !sentSuccess && (
+        {downloads && canManage && !sentSuccess && (
           <div className="tg-mini-sheet-tabs" role="tablist" aria-label="Разделы конфига">
             <button
               type="button"
@@ -189,26 +192,26 @@ export default function ConfigActionDialog({
         )}
 
         <div className="tg-mini-config-sheet-body">
-          {loading ? (
+          {downloads && loading ? (
             <div className="tg-mini-center py-12">
               <Loader2 size={28} className="animate-spin text-muted-foreground" aria-hidden />
               <p className="text-sm text-muted-foreground">Загрузка файлов профиля…</p>
             </div>
-          ) : sentSuccess ? (
+          ) : downloads && sentSuccess ? (
             <div className="tg-mini-success-panel">
               <div className="tg-mini-success-icon" aria-hidden>
                 <CheckCircle2 size={40} />
               </div>
               <p className="tg-mini-success-title">Готово</p>
               <p className="tg-mini-success-text">
-                Проверьте чат с ботом — там файл профиля и пошаговая установка
+                {isForeignConfig ? 'Бот отправил файл и инструкцию владельцу профиля' : 'Проверьте чат с ботом — там файл профиля и пошаговая установка'}
               </p>
               {feedback && <FeedbackBanner feedback={feedback} />}
-              <Button type="button" variant="outline" className="w-full" onClick={() => window.Telegram?.WebApp.close()}>
+              {!isForeignConfig && <Button type="button" variant="outline" className="w-full" onClick={() => window.Telegram?.WebApp.close()}>
                 Вернуться в чат с ботом
-              </Button>
+              </Button>}
             </div>
-          ) : activeTab === 'delivery' ? (
+          ) : downloads && !manage ? (
             <div className="tg-mini-config-steps">
               <StepCard step={1} title="Профиль">
                 <MiniProfileFilePicker
@@ -276,7 +279,7 @@ export default function ConfigActionDialog({
           </footer>
         )}
 
-        {activeTab === 'manage' && !loading && !sentSuccess && (
+        {manage && !loading && !sentSuccess && (
           <footer className="tg-mini-config-sheet-footer tg-mini-config-sheet-footer--hint">
             <p className="text-center text-xs text-muted-foreground">
               Изменения применяются сразу на сервере этого конфига

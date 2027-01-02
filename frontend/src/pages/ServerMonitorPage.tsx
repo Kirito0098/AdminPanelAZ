@@ -731,11 +731,11 @@ export default function ServerMonitorPage() {
         </Button>
       </div>
 
-      <SettingsAlert variant="info" title="Данные активного узла">
+      <details className="watch-source"><summary>Источник · {activeNode?.name ?? 'Активный узел'}</summary><SettingsAlert variant="info" title="Данные активного узла">
         Метрики собираются с <strong>{activeNode?.name ?? metrics?.node_name ?? 'активного узла'}</strong>
         {activeNode?.is_local ? ' (локальный controller)' : ' (удалённый node agent)'}.
         Переключите узел в шапке или на странице «Узлы», чтобы смотреть другой сервер.
-      </SettingsAlert>
+      </SettingsAlert></details>
 
       {nodeOffline && (
         <SettingsAlert variant="warning" title="Узел офлайн">

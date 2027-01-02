@@ -1,17 +1,16 @@
+import DeleteImpact from '@/components/users/DeleteImpact'
+import '@/components/users/subscribers.css'
+import DirectoryHead from '@/components/users/DirectoryHead'
 import { buildApproveRequestPayload } from '@/lib/approveRequestPayload'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useParams, useNavigate, useSearchParams, Navigate } from 'react-router-dom'
+import { useParams, useLocation, useNavigate, useSearchParams, Navigate } from 'react-router-dom'
 import {
-  Activity,
   AlertTriangle,
+  ArrowLeft,
   ArrowDown,
   ArrowUp,
-  CalendarClock,
-  Download,
-  Filter,
+  SlidersHorizontal,
   LayoutGrid,
-  Layers,
-  PauseCircle,
   Search,
   Table2,
   Ticket,
@@ -25,6 +24,7 @@ import {
   approveRequest,
   createProvisionedUser,
   createUserFromExisting,
+  previewUserDelete,
   deleteProvisionedUser,
   downloadBulkNodesReport,
   extendUserAccess,
@@ -37,22 +37,13 @@ import {
 import { useAuth } from '@/context/AuthContext'
 import AppDialog from '@/components/shared/AppDialog'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
-import PageSectionHeader from '@/components/shared/PageSectionHeader'
-import ToolbarButton from '@/components/shared/ToolbarButton'
-import MetricCard from '@/components/noc/MetricCard'
 import EmptyState from '@/components/ui/EmptyState'
 import Spinner from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/button'
-import { CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { CardContent, CardHeader } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
@@ -70,12 +61,14 @@ import { pluralRu } from '@/lib/plural'
 import { provisionTaskOutcome } from '@/lib/provisionTaskOutcome'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { cn } from '@/lib/utils'
+import { loadUsersCardViewPrefs, saveUsersCardViewPrefs, type UsersCardViewPrefs } from '@/lib/usersCardViewPrefs'
 import {
-  loadUsersCardViewPrefs,
-  saveUsersCardViewPrefs,
-  type UsersCardViewPrefs,
-} from '@/lib/usersCardViewPrefs'
-import { PAGE_SIZE_OPTIONS, type UsersSortKey, loadUsersViewMode, saveUsersViewMode, type UsersViewMode } from '@/lib/usersListPrefs'
+  PAGE_SIZE_OPTIONS,
+  type UsersSortKey,
+  loadUsersViewMode,
+  saveUsersViewMode,
+  type UsersViewMode,
+} from '@/lib/usersListPrefs'
 import { REQUEST_PROTOCOLS } from '@/lib/accessRequests'
 import type {
   AccessRequestResponse,
@@ -90,9 +83,7 @@ import AccessCooldownDialog from '@/components/users/AccessCooldownDialog'
 import { UsersFilters } from '@/components/users/UsersFilters'
 import UsersTable from '@/components/users/UsersTable'
 import UsersCardViewSettings from '@/components/users/UsersCardViewSettings'
-import CreateUserDialog, {
-  type CreateUserPayload,
-} from '@/components/users/CreateUserDialog'
+import CreateUserDialog, { type CreateUserPayload } from '@/components/users/CreateUserDialog'
 import BulkNodesDialog from '@/components/users/BulkNodesDialog'
 import BulkUsersActionDialog from '@/components/users/BulkUsersActionDialog'
 import BulkUsersNotifyDialog from '@/components/users/BulkUsersNotifyDialog'
@@ -120,14 +111,15 @@ const SORT_OPTIONS: { value: SortKey; label: string }[] = [
   { value: 'last_seen', label: 'Активность' },
 ]
 
-type DeletableUser = {
-  id: number
-  username: string
-}
+type DeletableUser = Pick<User, 'id' | 'username' | 'client_base_name'>
 
 export default function UsersPage() {
   const { userId } = useParams<{ userId: string }>()
   const navigate = useNavigate()
+  const { state } = useLocation()
+  const fromMessages = state?.fromMessages === true
+  const [dialogId, openDetail] = useState<number | null>(null)
+  const triggerRef = useRef<HTMLElement | null>(null)
   const [searchParams, setSearchParams] = useSearchParams()
   const { user: authUser } = useAuth()
   const isAdmin = authUser?.role === 'admin'
@@ -190,6 +182,7 @@ export default function UsersPage() {
     presetNodeId?: number
   }>({ open: false, action: 'add' })
   const [viewPrefs, setViewPrefs] = useState<UsersCardViewPrefs>(() => loadUsersCardViewPrefs())
+  const [filtersShown, setFiltersShown] = useState(false)
   const [viewMode, setViewMode] = useState<UsersViewMode>(() => loadUsersViewMode())
   useEffect(() => {
     saveUsersViewMode(viewMode)
@@ -214,15 +207,10 @@ export default function UsersPage() {
   )
   const [tab, setTab] = usePageTab<UsersTab>({ tabs: availableTabs, fallback: 'users' })
   const availableRequestProtocols = useMemo(
-    () =>
-      REQUEST_PROTOCOLS.filter((p) => p.featureKeys.some((key) => isEnabled(key))),
+    () => REQUEST_PROTOCOLS.filter((p) => p.featureKeys.some((key) => isEnabled(key))),
     [isEnabled],
   )
-  const unlockProtocols = availableRequestProtocols.map((p) => p.id) as (
-    | 'openvpn'
-    | 'wireguard'
-    | 'amneziawg2'
-  )[]
+  const unlockProtocols = availableRequestProtocols.map((p) => p.id) as ('openvpn' | 'wireguard' | 'amneziawg2')[]
 
   /** Диалог заявок отдаёт готовый список после одобрения — без повторного запроса. */
   const handleUsersChanged = useCallback(
@@ -411,8 +399,15 @@ export default function UsersPage() {
   }
 
   const closeDetail = useCallback(() => {
-    void navigate('/users', { replace: true })
-  }, [navigate])
+    if (userId) {
+      if (fromMessages) void navigate(-1)
+      else void navigate('/users', { replace: true })
+      return
+    }
+    openDetail(null)
+    const trigger = triggerRef.current
+    requestAnimationFrame(() => trigger?.focus({ preventScroll: true }))
+  }, [navigate, userId, fromMessages])
 
   const cardDirtyRef = useRef(false)
   const requestCloseDetail = () => {
@@ -429,22 +424,17 @@ export default function UsersPage() {
     })
   }
 
-  const openDetail = useCallback(
-    (id: number) => {
-      void navigate(`/users/${id}`)
-    },
-    [navigate],
-  )
+  const showDetail = (id: number) => {
+    triggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    openDetail(id)
+  }
+  const routeId = Number(userId)
+  const pageId = Number.isSafeInteger(routeId) && routeId > 0 ? routeId : null
+  const detailId = pageId ?? dialogId
 
-  const detailId = useMemo(() => {
-    if (!userId) return null
-    const id = Number.parseInt(userId, 10)
-    return Number.isFinite(id) && id > 0 ? id : null
-  }, [userId])
-
-  const performDeleteUser = async (user: DeletableUser, deleteConfigs: boolean) => {
+  const performDeleteUser = async (user: DeletableUser, deleteConfigs: boolean, revision?: string) => {
     try {
-      const result = await deleteProvisionedUser(user.id, deleteConfigs)
+      const result = await deleteProvisionedUser(user.id, deleteConfigs, revision)
       success(
         result.task_id
           ? `Удаление «${user.username}» запущено`
@@ -460,13 +450,17 @@ export default function UsersPage() {
     }
   }
 
-  const handleDeleteUser = (
-    user: DeletableUser,
-    opts?: { skipConfirm?: boolean; deleteConfigs?: boolean },
-  ) => {
+  const handleDeleteUser = async (user: DeletableUser, opts?: { skipConfirm?: boolean; deleteConfigs?: boolean; revision?:string }) => {
     const deleteConfigs = opts?.deleteConfigs ?? true
-    if (opts?.skipConfirm) {
-      void performDeleteUser(user, deleteConfigs)
+    if (opts?.skipConfirm && opts.revision) {
+      void performDeleteUser(user, deleteConfigs, opts.revision)
+      return
+    }
+    let plan
+    try {
+      plan=await previewUserDelete([user.id])
+    } catch (error) {
+      notifyError(error instanceof Error ? error.message : 'Не удалось проверить профили')
       return
     }
     confirm({
@@ -474,13 +468,16 @@ export default function UsersPage() {
       description: (
         <>
           Аккаунт «<strong>{user.username}</strong>» будет удалён без возможности восстановления.
-          Конфиги по плану панель удалит на серверах, конфиги вне плана перейдут вам
-          заблокированными.
+          <DeleteImpact plan={plan}/>
+          {plan.planned
+            ? ' Конфиги по плану панель удалит на серверах, остальные перейдут вам заблокированными.'
+            : ' Панель удалит все конфиги абонента с серверов. Чтобы оставить их себе, откройте «Аккаунт» в профиле абонента и при удалении снимите галочку «Удалить конфиги с серверов».'}
+          {' '}Если узел недоступен, очистка продолжится после его подключения.
         </>
       ),
       confirmLabel: 'Удалить',
       destructive: true,
-      onConfirm: () => performDeleteUser(user, deleteConfigs),
+      onConfirm: () => performDeleteUser(user, deleteConfigs, plan.revision),
     })
   }
 
@@ -543,9 +540,10 @@ export default function UsersPage() {
   const handleExtend = (user: User, days: number) => {
     confirm({
       title: `Продлить доступ «${user.username}» на ${days} дн.?`,
-      description: user.access_until == null
-        ? `Сейчас доступ бессрочный. После продления он закончится через ${days} дн.`
-        : `Срок считается от текущей даты или от действующего срока, если он позже. Счётчик трафика обнулится, блок по лимиту снимется, недостающие конфиги панель создаст заново.`,
+      description:
+        user.access_until == null
+          ? `Сейчас доступ бессрочный. После продления он закончится через ${days} дн.`
+          : `Срок считается от текущей даты или от действующего срока, если он позже. Счётчик трафика обнулится, блок по лимиту снимется, недостающие конфиги панель создаст заново.`,
       confirmLabel: user.access_until == null ? 'Поставить срок' : 'Продлить',
       onConfirm: () => performExtend(user, days),
     })
@@ -651,14 +649,12 @@ export default function UsersPage() {
     )
     const csv = [header.map((h) => `"${h}"`).join(','), ...rows].join('\n')
     triggerFileDownload(csv, `users-${new Date().toISOString().slice(0, 10)}.csv`)
-    success(`CSV экспортирован: ${filteredUsers.length} ${pluralRu(filteredUsers.length, ['абонент', 'абонента', 'абонентов'])}` )
+    success(
+      `CSV экспортирован: ${filteredUsers.length} ${pluralRu(filteredUsers.length, ['абонент', 'абонента', 'абонентов'])}`,
+    )
   }
 
-  const handleSaveUser = async (
-    userId: number,
-    data: UserUpdatePayload,
-    message?: string,
-  ): Promise<boolean> => {
+  const handleSaveUser = async (userId: number, data: UserUpdatePayload, message?: string): Promise<boolean> => {
     try {
       const updated = await updateUser(userId, data)
       // PATCH возвращает UserResponse без вычисляемых полей списка — перечитываем список.
@@ -675,474 +671,395 @@ export default function UsersPage() {
 
   if (loading) return <Spinner label="Загрузка пользователей…" />
 
-  const requestsWord = pluralRu(requestsCount, ['заявка', 'заявки', 'заявок'])
-  const requestsVerb =
-    requestsCount % 10 === 1 && requestsCount % 100 !== 11 ? 'ждёт' : 'ждут'
   // Ошибка загрузки при пустом списке: это не «абонентов нет», а «данные не пришли».
   const loadFailed = loadError != null && users.length === 0
 
-  return (
-    <div className="space-y-4">
-      {tab === 'users' && provisioningOn && requestsCount > 0 && (
-        <button
-          type="button"
-          onClick={() => setRequestsOpen(true)}
-          className="flex w-full items-center gap-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-left transition-colors hover:bg-primary/10"
-        >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-            <Ticket size={16} />
-          </span>
-          <span className="min-w-0 flex-1 text-sm">
-            <b>{requestsCount}</b> {requestsWord} {requestsVerb} решения
-            <span className="ml-2 font-medium text-primary">Открыть →</span>
-          </span>
-        </button>
-      )}
-      <PageSectionHeader
-        card
-        icon={Users}
-        title="Абоненты"
-        docsHref={DOCS.subscribers}
-        description="Абоненты VPN: сроки доступа, лимиты трафика и конфиги, привязанные к узлам."
-        actions={
-          tab === 'users' ? (
-            <>
-              {provisioningOn && (
-                <ToolbarButton
-                  variant="outline"
-                  className="relative bg-card/80"
-                  icon={<Ticket size={16} />}
-                  label={requestsCount > 0 ? `Заявки (${requestsCount})` : 'Заявки'}
-                  shortLabel="Заявки"
-                  onClick={() => setRequestsOpen(true)}
-                />
-              )}
-              {provisioningOn && (
-                <ToolbarButton
-                  variant="outline"
-                  className="bg-card/80"
-                  icon={<Layers size={16} />}
-                  label="Шаблоны"
-                  shortLabel="Шаблоны"
-                  onClick={() => setPresetsOpen(true)}
-                />
-              )}
-              {provisioningOn && (
-                <ToolbarButton
-                  variant="outline"
-                  className="bg-card/80"
-                  icon={<CalendarClock size={16} />}
-                  label="Пауза заявок"
-                  shortLabel="Пауза заявок"
-                  onClick={() => setCooldownOpen(true)}
-                />
-              )}
-              <ToolbarButton
-                variant="outline"
-                className="bg-card/80"
-                icon={<Download size={16} />}
-                label={`Экспорт CSV (${filteredUsers.length})`}
-                shortLabel="CSV"
-                onClick={handleExportCsv}
-              />
-              <ToolbarButton
-                size="lg"
-                variant="default"
-                icon={<UserPlus size={18} />}
-                label="Создать абонента"
-                shortLabel="Создать"
-                onClick={() => setCreateOpen(true)}
-                disabled={!provisioningOn}
-              />
-            </>
-          ) : undefined
+  const profile =
+    detailId != null ? (
+      <UserCardView
+        key={detailId}
+        userId={detailId}
+        onBack={closeDetail}
+        onDirtyChange={(dirty) => {
+          cardDirtyRef.current = dirty
+        }}
+        onSave={(id, data, message) => handleSaveUser(id, data, message)}
+        onDelete={(user, options) =>
+          void handleDeleteUser(user, { skipConfirm: true, deleteConfigs: options?.deleteConfigs, revision:options?.revision })
         }
       />
+    ) : null
 
-      <Tabs value={tab} onValueChange={(next) => setTab(next as UsersTab)} className="space-y-4">
-        {availableTabs.length > 1 && (
-          <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
-            <TabsTrigger value="users" className="gap-1.5">
-              <Users size={14} />
-              Абоненты
-            </TabsTrigger>
-            <TabsTrigger value="portal" className="gap-1.5">
-              <Ticket size={14} />
-              Портал и коды
-            </TabsTrigger>
-          </TabsList>
-        )}
+  if (pageId != null) {
+    return (
+      <div className="ru-page">
+        <h1 className="sr-only">Профиль абонента</h1>
+        <button type="button" className="ru-back" onClick={requestCloseDetail}>
+          <ArrowLeft size={16} aria-hidden />
+          {fromMessages ? 'К обращениям' : 'К списку абонентов'}
+        </button>
+        <div className="ru-profile">{profile}</div>
+        <ConfirmDialogHost dialogProps={confirmProps} />
+      </div>
+    )
+  }
 
-        <TabsContent value="users" className="space-y-4">
-          {!loadFailed && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-              <MetricCard
-                label="Всего"
-                value={String(listMetrics.total)}
-                sub={`${filteredUsers.length} по фильтру`}
-                icon={Users}
-                accent="cyan"
-              />
-              <MetricCard
-                label="Активны"
-                value={String(listMetrics.active24h)}
-                sub="заходили за 24 часа"
-                icon={Activity}
-                accent="green"
-              />
-              <MetricCard
-                label="С тарифом"
-                value={String(listMetrics.withPlan)}
-                sub="план конфигов на узлах"
-                icon={Ticket}
-                accent="green"
-              />
-              <MetricCard
-                label="Срок / истекли"
-                value={String(listMetrics.expiringOrExpired)}
-                sub="истекают в 7 дней или уже истекли"
-                icon={listMetrics.expiringOrExpired > 0 ? AlertTriangle : CalendarClock}
-                accent={listMetrics.expiringOrExpired > 0 ? 'amber' : 'default'}
-              />
-              <MetricCard
-                label="На паузе"
-                value={String(listMetrics.suspended)}
-                sub="приостановленный доступ"
-                icon={PauseCircle}
-                accent={listMetrics.suspended > 0 ? 'red' : 'default'}
-              />
-            </div>
+  return (
+    <div className="ru-page">
+      <div className="ru-index">
+        <DirectoryHead
+          tab={tab}
+          metrics={loadFailed ? null : listMetrics}
+          count={requestsCount}
+          enabled={provisioningOn}
+          onRequests={() => setRequestsOpen(true)}
+          onPresets={() => setPresetsOpen(true)}
+          onPause={() => setCooldownOpen(true)}
+          onExport={handleExportCsv}
+          onCreate={() => setCreateOpen(true)}
+          found={filteredUsers.length}
+          docs={DOCS.subscribers}
+        />
+        <Tabs value={tab} onValueChange={(next) => setTab(next as UsersTab)} className="space-y-4">
+          {availableTabs.length > 1 && (
+            <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
+              <TabsTrigger value="users" className="gap-1.5">
+                <Users size={14} />
+                Абоненты
+              </TabsTrigger>
+              <TabsTrigger value="portal" className="gap-1.5">
+                <Ticket size={14} />
+                Портал и коды
+              </TabsTrigger>
+            </TabsList>
           )}
 
-          {loadFailed ? (
-            <EmptyState
-              icon={AlertTriangle}
-              title="Не удалось загрузить абонентов"
-              description={loadError ?? 'Сервер не вернул список.'}
-              action={
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void reloadUsers()}
-                  disabled={reloading}
-                >
-                  {reloading ? 'Загружаем…' : 'Повторить'}
-                </Button>
-              }
-              className="rounded-2xl border border-border/80 bg-card py-10 shadow-sm"
-            />
-          ) : (
-            <div className="rounded-2xl border border-border/80 bg-card shadow-sm">
-              <div className="h-1 rounded-t-2xl bg-gradient-to-r from-primary/80 via-primary/40 to-transparent" />
-              <CardHeader className="border-b border-border/60 bg-muted/15 pb-4">
-                <div className="flex flex-col gap-3">
+          <TabsContent value="users" className="space-y-4">
+            {loadFailed ? (
+              <EmptyState
+                icon={AlertTriangle}
+                title="Не удалось загрузить абонентов"
+                description={loadError ?? 'Сервер не вернул список.'}
+                action={
+                  <Button type="button" variant="outline" onClick={() => void reloadUsers()} disabled={reloading}>
+                    {reloading ? 'Загружаем…' : 'Повторить'}
+                  </Button>
+                }
+                className="rounded-2xl border border-border/80 bg-card py-10 shadow-sm"
+              />
+            ) : (
+              <div className="ru-directory">
+                <CardHeader className="ru-list-head">
                   <div>
-                    <CardTitle className="flex items-center gap-2 text-base">
-                      <Users size={18} />
-                      Список абонентов
-                    </CardTitle>
-                    <CardDescription className="mt-1">
-                      {filteredUsers.length > 0
-                        ? `${users.length} ${pluralRu(users.length, ['абонент', 'абонента', 'абонентов'])} · ${filteredUsers.length} по фильтру`
-                        : 'Абоненты не найдены'}
-                    </CardDescription>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative min-w-[12rem] flex-1 basis-[18rem]">
-                      <Search
-                        className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-                        aria-hidden
-                      />
-                      <Input
-                        value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                        placeholder="Поиск по логину, TG, заметке…"
-                        className="h-9 bg-background pl-9 pr-9"
-                        aria-label="Поиск абонентов"
-                      />
-                      {search.trim() !== '' ? (
-                        <button
-                          type="button"
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                          onClick={() => setSearch('')}
-                          title="Очистить поиск"
-                        >
-                          <X size={14} />
-                        </button>
-                      ) : null}
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Select value={sortKey} onValueChange={(next) => setSortKey(next as SortKey)}>
-                        <SelectTrigger
-                          className="h-9 w-[10.5rem] shrink-0 max-md:min-h-[44px]"
-                          aria-label="Сортировка"
-                          title="Сортировка"
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {SORT_OPTIONS.map((option) => (
-                            <SelectItem key={option.value} value={option.value}>
-                              {option.label}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="icon"
-                        className="size-9 shrink-0"
-                        onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-                        aria-label={
-                          sortDir === 'asc' ? 'Сортировать по убыванию' : 'Сортировать по возрастанию'
-                        }
-                        title={
-                          sortDir === 'asc' ? 'Сортировать по убыванию' : 'Сортировать по возрастанию'
-                        }
-                      >
-                        {sortDir === 'asc' ? <ArrowUp size={16} /> : <ArrowDown size={16} />}
-                      </Button>
-                    </div>
-                    <div className="ml-auto flex items-center gap-1">
-                      <Button
-                        type="button"
-                        variant={viewMode === 'cards' ? 'secondary' : 'ghost'}
-                        size="icon"
-                        className="size-9"
-                        aria-pressed={viewMode === 'cards'}
-                        aria-label="Вид карточками"
-                        onClick={() => setViewMode('cards')}
-                      >
-                        <LayoutGrid size={16} />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant={viewMode === 'table' ? 'secondary' : 'ghost'}
-                        size="icon"
-                        className="size-9"
-                        aria-pressed={viewMode === 'table'}
-                        aria-label="Вид таблицей"
-                        onClick={() => setViewMode('table')}
-                      >
-                        <Table2 size={16} />
-                      </Button>
-                      {viewMode === 'cards' ? (
-                        <UsersCardViewSettings prefs={viewPrefs} onChange={handleChangeViewPrefs} />
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-4 p-4 sm:p-5">
-                <div className="space-y-3 rounded-xl border border-dashed bg-muted/15 p-3 sm:sticky sm:top-14 sm:z-20 sm:bg-card/95 sm:backdrop-blur">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                        <Filter size={13} />
-                        Статус
-                      </span>
-                      <UsersFilters
-                        filter={filter}
-                        onFilterChange={setFilter}
-                        stale={stale}
-                        onStaleChange={setStale}
-                      />
-                    </div>
-                    {provisioningOn && filter !== 'deleting' && pagedUserIds.length > 0 ? (
-                      <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                        <Checkbox
-                          checked={allPageSelected ? true : somePageSelected ? 'indeterminate' : false}
-                          onCheckedChange={(checked) => {
-                            const ids = new Set(pagedUserIds)
-                            if (checked === true) {
-                              setSelectedIds((prev) => {
-                                const next = new Set(prev)
-                                for (const id of ids) next.add(id)
-                                return [...next]
-                              })
-                            } else {
-                              setSelectedIds((prev) => prev.filter((id) => !ids.has(id)))
-                            }
-                          }}
-                          aria-label="Выбрать всех на странице"
+                    <div className="ru-search">
+                      <div className="relative min-w-[12rem] flex-1 basis-[18rem]">
+                        <Search
+                          className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                          aria-hidden
                         />
-                        Выбрать всех на странице ({pagedUserIds.length})
-                      </label>
-                    ) : null}
-                  </div>
-                </div>
-
-                {provisioningOn && filter !== 'deleting' && (
-                  <UsersBulkBar
-                    selectedCount={selectedIds.length}
-                    filteredCount={filteredUsers.length}
-                    hiddenCount={selectedIds.filter((id) => !filteredUsers.some((u) => u.id === id)).length}
-                    onSelectFiltered={() =>
-                      setSelectedIds((prev) => [...new Set([...prev, ...filteredUsers.map((u) => u.id)])])
-                    }
-                    onClearSelection={() => setSelectedIds([])}
-                    busy={
-                      backgroundTask?.task_type === 'bulk_user_nodes' &&
-                      ['queued', 'running'].includes(backgroundTask.status)
-                    }
-                    task={backgroundTask?.task_type === 'bulk_user_nodes' ? backgroundTask : null}
-                    onAction={(action) => setBulkDialog({ open: true, action })}
-                    onDownloadReport={(taskId) => void handleDownloadReport(taskId)}
-                    onBulkAction={() => setBulkActionOpen(true)}
-                    onNotify={() => setNotifyOpen(true)}
-                    notifyTaskId={notifyTaskId}
-                    onDownloadNotifyReport={(id) => void handleDownloadNotifyReport(id)}
-                  />
-                )}
-
-                {filteredUsers.length === 0 ? (
-                  <EmptyState
-                    icon={Users}
-                    title={
-                      filter === 'deleting' || (!search && filter === 'all' && stale == null)
-                        ? 'Пока нет абонентов'
-                        : 'Ничего не найдено'
-                    }
-                    description={
-                      filter === 'deleting'
-                        ? 'Нет абонентов, ожидающих удаления.'
-                        : search || filter !== 'all' || stale != null
-                          ? 'Измените фильтр или поисковый запрос'
-                          : provisioningOn
-                            ? 'Создайте первого абонента — панель сама выпустит конфиги на выбранных серверах.'
-                            : 'Включите модуль «Абоненты» в настройках разделов, чтобы управлять абонентами VPN.'
-                    }
-                    className="py-10"
-                    action={
-                      provisioningOn && !search && filter === 'all' && stale == null ? (
+                        <Input
+                          value={search}
+                          onChange={(e) => setSearch(e.target.value)}
+                          placeholder="Поиск по логину, TG, заметке…"
+                          className="h-9 bg-background pl-9 pr-9"
+                          aria-label="Поиск абонентов"
+                        />
+                        {search.trim() !== '' ? (
+                          <button
+                            type="button"
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                            onClick={() => setSearch('')}
+                            title="Очистить поиск"
+                          >
+                            <X size={14} />
+                          </button>
+                        ) : null}
+                      </div>
+                      <button
+                        className="ru-filter-btn"
+                        type="button"
+                        aria-label="Фильтры"
+                        aria-controls="subscriber-filters"
+                        aria-expanded={filtersShown}
+                        onClick={() => setFiltersShown((v) => !v)}
+                      >
+                        <SlidersHorizontal size={15} />
+                        Фильтры{filteredUsers.length !== users.length && <b>{filteredUsers.length}</b>}
+                      </button>
+                      <div className="ru-sort">
+                        <Select value={sortKey} onValueChange={(next) => setSortKey(next as SortKey)}>
+                          <SelectTrigger
+                            className="h-9 w-[10.5rem] shrink-0 max-md:min-h-[44px]"
+                            aria-label="Сортировка"
+                            title="Сортировка"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {SORT_OPTIONS.map((option) => (
+                              <SelectItem key={option.value} value={option.value}>
+                                {option.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
                         <Button
                           type="button"
-                          onClick={() => setCreateOpen(true)}
-                          aria-label="Создать первого пользователя"
+                          variant="outline"
+                          size="icon"
+                          className="size-9 shrink-0"
+                          onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                          aria-label={sortDir === 'asc' ? 'Сортировать по убыванию' : 'Сортировать по возрастанию'}
+                          title={sortDir === 'asc' ? 'Сортировать по убыванию' : 'Сортировать по возрастанию'}
                         >
-                          <UserPlus size={15} />
-                          Создать абонента
+                          {sortDir === 'asc' ? <ArrowUp size={16} /> : <ArrowDown size={16} />}
                         </Button>
-                      ) : null
-                    }
-                  />
-                ) : viewMode === 'table' ? (
-                  <UsersTable
-                    users={pagedUsers}
-                    selectedIds={selectedIds}
-                    onSelectChange={handleSelectOne}
-                    onOpen={(user) => openDetail(user.id)}
-                    onExtend={handleExtend}
-                    onResetTraffic={(user) => void handleResetTraffic(user)}
-                    onSuspend={(user) => setSuspendTarget(user)}
-                    onResume={(user) => void handleResume(user)}
-                    onDelete={(user) => void handleDeleteUser(user)}
-                    onRetryDelete={(user) => void handleRetryDelete(user)}
-                    onCreateKey={isEnabled('unlock_codes') ? (user) => setUnlockDialogUser(user) : undefined}
-                    sortKey={sortKey}
-                    sortDir={sortDir}
-                    onSortChange={handleSortChange}
-                    actionBusyId={cardBusyId}
-                  />
-                ) : (
-                  <div className={cn('grid gap-3', gridColsClass(viewPrefs.gridCols))}>
-                    {pagedUsers.map((u) => (
-                      <SubscriberCard
-                        key={u.id}
-                        user={u}
-                        selected={selectedIds.includes(u.id)}
-                        showSelect={provisioningOn}
-                        viewPrefs={viewPrefs}
-                        actionBusy={cardBusyId === u.id}
-                        onSuspend={u.role === 'admin' ? undefined : () => setSuspendTarget(u)}
-                        onResume={() => void handleResume(u)}
-                        onDelete={() => void handleDeleteUser(u)}
-                        onSelectChange={(checked) =>
-                          setSelectedIds((prev) =>
-                            checked ? [...prev, u.id] : prev.filter((id) => id !== u.id),
-                          )
-                        }
-                        onOpen={() => openDetail(u.id)}
-                        onResetTraffic={
-                          u.traffic_limit_bytes && u.traffic_limit_bytes > 0
-                            ? () => void handleResetTraffic(u)
-                            : undefined
-                        }
-                        onCreateKey={
-                          isEnabled('unlock_codes') ? () => setUnlockDialogUser(u) : undefined
-                        }
-                        onRetryDelete={
-                          u.provision_state === 'pending_deletion'
-                            ? () => void handleRetryDelete(u)
-                            : undefined
-                        }
-                      />
-                    ))}
-                  </div>
-                )}
-                {filteredUsers.length > 0 && (
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                    <div className="flex items-center gap-2">
-                      <span>На странице</span>
-                      <select
-                        value={pageSize}
-                        onChange={(e) => setPageSize(Number.parseInt(e.target.value, 10))}
-                        className="h-8 max-md:min-h-[44px] rounded-md border border-input bg-background px-2 text-sm"
-                        aria-label="Размер страницы"
-                      >
-                        {PAGE_SIZE_OPTIONS.map((n) => (
-                          <option key={n} value={n}>
-                            {n}
-                          </option>
-                        ))}
-                      </select>
+                      </div>
+                      <div className="ru-view">
+                        <Button
+                          type="button"
+                          variant={viewMode === 'cards' ? 'secondary' : 'ghost'}
+                          size="icon"
+                          className="size-9"
+                          aria-pressed={viewMode === 'cards'}
+                          aria-label="Вид карточками"
+                          onClick={() => setViewMode('cards')}
+                        >
+                          <LayoutGrid size={16} />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant={viewMode === 'table' ? 'secondary' : 'ghost'}
+                          size="icon"
+                          className="size-9"
+                          aria-pressed={viewMode === 'table'}
+                          aria-label="Вид таблицей"
+                          onClick={() => setViewMode('table')}
+                        >
+                          <Table2 size={16} />
+                        </Button>
+                        {viewMode === 'cards' ? (
+                          <UsersCardViewSettings prefs={viewPrefs} onChange={handleChangeViewPrefs} />
+                        ) : null}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="h-8 max-md:min-w-[44px]"
-                        onClick={() => setPage((p) => Math.max(0, p - 1))}
-                        disabled={safePage <= 0}
-                      >
-                        ‹
-                      </Button>
-                      <span>
-                        {safePage + 1} / {totalPages}
+                  </div>
+                </CardHeader>
+                <CardContent className="ru-body">
+                  <div className="ru-selection">
+                    <div className="ru-select">
+                      <span className="ru-count" role="status">
+                        Найдено {filteredUsers.length} из {users.length}
+                        {(search || filter !== 'all' || stale != null) && (
+                          <button
+                            onClick={() => {
+                              setFilter('all')
+                              setStale(null)
+                              setSearch('')
+                            }}
+                          >
+                            Сбросить
+                          </button>
+                        )}
                       </span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="h-8 max-md:min-w-[44px]"
-                        onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-                        disabled={safePage >= totalPages - 1}
-                      >
-                        ›
-                      </Button>
+                      <div id="subscriber-filters" hidden={!filtersShown} className="ru-filters">
+                        <UsersFilters
+                          filter={filter}
+                          onFilterChange={setFilter}
+                          stale={stale}
+                          onStaleChange={setStale}
+                        />
+                      </div>
+                      {provisioningOn && filter !== 'deleting' && pagedUserIds.length > 0 ? (
+                        <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                          <Checkbox
+                            checked={allPageSelected ? true : somePageSelected ? 'indeterminate' : false}
+                            onCheckedChange={(checked) => {
+                              const ids = new Set(pagedUserIds)
+                              if (checked === true) {
+                                setSelectedIds((prev) => {
+                                  const next = new Set(prev)
+                                  for (const id of ids) next.add(id)
+                                  return [...next]
+                                })
+                              } else {
+                                setSelectedIds((prev) => prev.filter((id) => !ids.has(id)))
+                              }
+                            }}
+                            aria-label="Выбрать всех на странице"
+                          />
+                          Все на странице ({pagedUserIds.length})
+                        </label>
+                      ) : null}
                     </div>
                   </div>
-                )}
-              </CardContent>
-            </div>
-          )}
 
-          {!loadFailed && authUser?.role === 'admin' ? <SubscriberRulesPanel /> : null}
-        </TabsContent>
+                  {provisioningOn &&
+                    filter !== 'deleting' &&
+                    (selectedIds.length > 0 || notifyTaskId || backgroundTask?.task_type === 'bulk_user_nodes') && (
+                      <UsersBulkBar
+                        selectedCount={selectedIds.length}
+                        filteredCount={filteredUsers.length}
+                        hiddenCount={selectedIds.filter((id) => !filteredUsers.some((u) => u.id === id)).length}
+                        onSelectFiltered={() =>
+                          setSelectedIds((prev) => [...new Set([...prev, ...filteredUsers.map((u) => u.id)])])
+                        }
+                        onClearSelection={() => setSelectedIds([])}
+                        busy={
+                          backgroundTask?.task_type === 'bulk_user_nodes' &&
+                          ['queued', 'running'].includes(backgroundTask.status)
+                        }
+                        task={backgroundTask?.task_type === 'bulk_user_nodes' ? backgroundTask : null}
+                        onAction={(action) => setBulkDialog({ open: true, action })}
+                        onDownloadReport={(taskId) => void handleDownloadReport(taskId)}
+                        onBulkAction={() => setBulkActionOpen(true)}
+                        onNotify={() => setNotifyOpen(true)}
+                        notifyTaskId={notifyTaskId}
+                        onDownloadNotifyReport={(id) => void handleDownloadNotifyReport(id)}
+                      />
+                    )}
 
-        {portalTabAvailable && (
-          <TabsContent value="portal" className="space-y-4">
-            <Suspense fallback={<Spinner label="Загрузка портала…" className="py-8" />}>
-              <SubscriptionPage embedded />
-            </Suspense>
+                  {filteredUsers.length === 0 ? (
+                    <EmptyState
+                      icon={Users}
+                      title={
+                        filter === 'deleting' || (!search && filter === 'all' && stale == null)
+                          ? 'Пока нет абонентов'
+                          : 'Ничего не найдено'
+                      }
+                      description={
+                        filter === 'deleting'
+                          ? 'Нет абонентов, ожидающих удаления.'
+                          : search || filter !== 'all' || stale != null
+                            ? 'Измените фильтр или поисковый запрос'
+                            : provisioningOn
+                              ? 'Создайте первого абонента — панель сама выпустит конфиги на выбранных серверах.'
+                              : 'Включите модуль «Абоненты» в настройках разделов, чтобы управлять абонентами VPN.'
+                      }
+                      className="py-10"
+                      action={
+                        provisioningOn && !search && filter === 'all' && stale == null ? (
+                          <Button
+                            type="button"
+                            onClick={() => setCreateOpen(true)}
+                            aria-label="Создать первого пользователя"
+                          >
+                            <UserPlus size={15} />
+                            Создать абонента
+                          </Button>
+                        ) : null
+                      }
+                    />
+                  ) : viewMode === 'table' ? (
+                    <UsersTable
+                      users={pagedUsers}
+                      selectedIds={selectedIds}
+                      onSelectChange={handleSelectOne}
+                      onOpen={(user) => showDetail(user.id)}
+                      onExtend={handleExtend}
+                      onResetTraffic={(user) => void handleResetTraffic(user)}
+                      onSuspend={(user) => setSuspendTarget(user)}
+                      onResume={(user) => void handleResume(user)}
+                      onDelete={(user) => void handleDeleteUser(user)}
+                      onRetryDelete={(user) => void handleRetryDelete(user)}
+                      onCreateKey={isEnabled('unlock_codes') ? (user) => setUnlockDialogUser(user) : undefined}
+                      sortKey={sortKey}
+                      sortDir={sortDir}
+                      onSortChange={handleSortChange}
+                      actionBusyId={cardBusyId}
+                    />
+                  ) : (
+                    <div className={cn('ru-cards grid gap-3', gridColsClass(viewPrefs.gridCols))}>
+                      {pagedUsers.map((u) => (
+                        <SubscriberCard
+                          key={u.id}
+                          user={u}
+                          selected={selectedIds.includes(u.id)}
+                          showSelect={provisioningOn}
+                          viewPrefs={viewPrefs}
+                          actionBusy={cardBusyId === u.id}
+                          onSuspend={u.role === 'admin' ? undefined : () => setSuspendTarget(u)}
+                          onResume={() => void handleResume(u)}
+                          onDelete={() => void handleDeleteUser(u)}
+                          onSelectChange={(checked) =>
+                            setSelectedIds((prev) => (checked ? [...prev, u.id] : prev.filter((id) => id !== u.id)))
+                          }
+                          onOpen={() => showDetail(u.id)}
+                          onResetTraffic={
+                            u.traffic_limit_bytes && u.traffic_limit_bytes > 0
+                              ? () => void handleResetTraffic(u)
+                              : undefined
+                          }
+                          onCreateKey={isEnabled('unlock_codes') ? () => setUnlockDialogUser(u) : undefined}
+                          onRetryDelete={
+                            u.provision_state === 'pending_deletion' ? () => void handleRetryDelete(u) : undefined
+                          }
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {filteredUsers.length > 0 && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <div className="flex items-center gap-2">
+                        <span>На странице</span>
+                        <select
+                          value={pageSize}
+                          onChange={(e) => setPageSize(Number.parseInt(e.target.value, 10))}
+                          className="h-8 max-md:min-h-[44px] rounded-md border border-input bg-background px-2 text-sm"
+                          aria-label="Размер страницы"
+                        >
+                          {PAGE_SIZE_OPTIONS.map((n) => (
+                            <option key={n} value={n}>
+                              {n}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 max-md:min-w-[44px]"
+                          onClick={() => setPage((p) => Math.max(0, p - 1))}
+                          disabled={safePage <= 0}
+                        >
+                          ‹
+                        </Button>
+                        <span>
+                          {safePage + 1} / {totalPages}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 max-md:min-w-[44px]"
+                          onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                          disabled={safePage >= totalPages - 1}
+                        >
+                          ›
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </div>
+            )}
+
+            {!loadFailed && authUser?.role === 'admin' ? <SubscriberRulesPanel /> : null}
           </TabsContent>
-        )}
-      </Tabs>
 
+          {portalTabAvailable && (
+            <TabsContent value="portal" className="space-y-4">
+              <Suspense fallback={<Spinner label="Загрузка портала…" className="py-8" />}>
+                <SubscriptionPage embedded />
+              </Suspense>
+            </TabsContent>
+          )}
+        </Tabs>
+      </div>
       <AppDialog
-        open={detailId != null}
+        open={dialogId != null && pageId == null}
         onOpenChange={(open) => {
           if (!open) requestCloseDetail()
         }}
@@ -1150,22 +1067,10 @@ export default function UsersPage() {
         description="Доступ, конфиги и учётная запись"
         icon={UserRound}
         size="xl"
-        bodyClassName="px-0 py-0"
+        className="ru-dialog rp-modal"
+        bodyClassName="ru-profile px-0 py-0"
       >
-        {detailId != null ? (
-          <UserCardView
-            key={detailId}
-            userId={detailId}
-            onBack={closeDetail}
-            onDirtyChange={(dirty) => {
-              cardDirtyRef.current = dirty
-            }}
-            onSave={(id, data, message) => handleSaveUser(id, data, message)}
-            onDelete={(user, options) =>
-              void handleDeleteUser(user, { skipConfirm: true, deleteConfigs: options?.deleteConfigs })
-            }
-          />
-        ) : null}
+        {pageId == null && profile}
       </AppDialog>
 
       <ConfirmDialogHost dialogProps={confirmProps} />
@@ -1234,7 +1139,6 @@ export default function UsersPage() {
         />
       )}
 
-
       {unlockDialogUser && (
         <UnlockCodeCreateDialog
           open={unlockDialogUser != null}
@@ -1294,12 +1198,8 @@ function UserCardView({
   userId: number
   onBack: () => void
   onDirtyChange: (dirty: boolean) => void
-  onSave: (
-    id: number,
-    data: Partial<UserUpdatePayload>,
-    message?: string,
-  ) => boolean | void | Promise<boolean | void>
-  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
+  onSave: (id: number, data: Partial<UserUpdatePayload>, message?: string) => boolean | void | Promise<boolean | void>
+  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean; revision?: string }) => void
 }) {
   const [card, setCard] = useState<UserProvisioningCard | null>(null)
   const [loading, setLoading] = useState(true)

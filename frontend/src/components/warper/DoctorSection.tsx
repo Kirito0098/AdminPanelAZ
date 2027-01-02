@@ -8,7 +8,7 @@ import {
   Stethoscope,
   XCircle,
 } from 'lucide-react'
-import { getWarperDoctor } from '@/api/client'
+import { getWarperDoctor, getWarperDoctorHistory } from '@/api/client'
 import EmptyState from '@/components/ui/EmptyState'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
@@ -16,7 +16,8 @@ import { Button } from '@/components/ui/button'
 import { useNotifications } from '@/context/NotificationContext'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { runLatest } from '@/lib/latestRequest'
-import type { Node, WarperDoctorItem, WarperDoctorStatus, WarperHealthResponse } from '@/types'
+import { formatDateTime } from '@/lib/datetime'
+import type { Node, WarperDoctorItem, WarperDoctorRun, WarperDoctorStatus, WarperHealthResponse } from '@/types'
 
 interface DoctorSectionProps {
   health: WarperHealthResponse | null
@@ -67,6 +68,78 @@ function itemText(item: WarperDoctorItem): string {
   return String(item.text ?? item.check ?? item.name ?? item.message ?? '—')
 }
 
+const outcomes = ['error', 'warn', 'ok', 'info'] as const
+
+function DoctorHistory({ nodeId, revision }: { nodeId: number; revision: number }) {
+  const [runs, setRuns] = useState<WarperDoctorRun[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    const request = new AbortController()
+    setFailed(false)
+    setRuns(null)
+    getWarperDoctorHistory(request.signal).then((rows) => {
+      if (request.signal.aborted) return
+      if (rows.some((row) => row.node_id !== nodeId)) setFailed(true)
+      else setRuns(rows)
+    }).catch(() => {
+      if (!request.signal.aborted) setFailed(true)
+    })
+    return () => request.abort()
+  }, [nodeId, revision, retry])
+
+  return (
+    <section className="mt-5 min-w-0 border-t pt-4 text-sm">
+      <h4 className="font-semibold">История диагностики</h4>
+      <p className="mt-1 text-xs text-muted-foreground">До 30 проверок этого узла за 30 дней. Сохраняются только итоги.</p>
+      {failed ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2" role="status">
+          Не удалось получить историю
+          <Button type="button" size="sm" variant="outline" onClick={() => setRetry((v) => v + 1)}>Повторить</Button>
+        </div>
+      ) : !runs ? (
+        <Spinner label="Загружаем историю..." />
+      ) : !runs.length ? (
+        <p className="mt-3 text-muted-foreground">Проверок пока нет.</p>
+      ) : (
+        <ol className="mt-3 max-h-96 divide-y overflow-y-auto">
+          {runs.map((run, index) => {
+            const previous = runs[index + 1]
+            const empty = outcomes.every((key) => !run[key])
+            const compare = !empty && previous && outcomes.some((key) => previous[key] > 0)
+            return (
+              <li key={run.id} className="space-y-2 py-3 pr-2">
+                <div className="flex flex-wrap items-baseline justify-between gap-1">
+                  <span className="font-medium tabular-nums">{formatDateTime(run.created_at)}</span>
+                  <span className="break-all text-xs text-muted-foreground">Вручную · AZ-WARP {run.version ?? '—'}</span>
+                </div>
+                {empty ? <p className="text-muted-foreground">Нет данных проверки</p> : (
+                  <div className="flex flex-wrap gap-2">
+                    {outcomes.map((key) => {
+                      const delta = compare ? run[key] - previous[key] : 0
+                      const meta = STATUS_META[key]
+                      return (
+                        <Badge key={key} variant={run[key] ? meta.badgeVariant : 'secondary'} className="tabular-nums">
+                          {meta.label} · {run[key]}{delta !== 0 && ` (${delta > 0 ? '+' : ''}${delta})`}
+                        </Badge>
+                      )
+                    })}
+                  </div>
+                )}
+                {compare && <p className="text-xs text-muted-foreground">
+                  {outcomes.every((key) => run[key] === previous[key])
+                    ? 'Число результатов не изменилось'
+                    : 'В скобках — разница с предыдущей проверкой'}
+                </p>}
+              </li>
+            )
+          })}
+        </ol>
+      )}
+    </section>
+  )
+}
+
 export default function DoctorSection({ health, activeNode }: DoctorSectionProps) {
   const { error: notifyError } = useNotifications()
   const [items, setItems] = useState<WarperDoctorItem[]>([])
@@ -74,12 +147,22 @@ export default function DoctorSection({ health, activeNode }: DoctorSectionProps
   const [summary, setSummary] = useState<Record<string, number> | null>(null)
   const [running, setRunning] = useState(false)
   const [hasRun, setHasRun] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const [notSaved, setNotSaved] = useState(false)
   const requests = useLatestRequest(activeNode?.id ?? null)
 
   const runDoctor = useCallback(async () => {
     setRunning(true)
+    setHasRun(false)
+    setNotSaved(false)
     await runLatest(requests, getWarperDoctor, {
       apply: (data) => {
+        if (data.node_id != null && data.node_id !== activeNode?.id) {
+          notifyError('Узел изменился. Запустите проверку заново.')
+          return
+        }
+        setNotSaved(data.history_saved === false)
+        if (data.history_saved) setRevision((value) => value + 1)
         setItems(data.items ?? [])
         setPassed(data.passed ?? null)
         setSummary(data.summary ?? null)
@@ -88,7 +171,7 @@ export default function DoctorSection({ health, activeNode }: DoctorSectionProps
       fail: (err) => notifyError(err instanceof Error ? err.message : 'Не удалось выполнить диагностику'),
       settle: () => setRunning(false),
     })
-  }, [notifyError, requests])
+  }, [notifyError, requests, activeNode?.id])
 
   useEffect(() => {
     setItems([])
@@ -116,6 +199,8 @@ export default function DoctorSection({ health, activeNode }: DoctorSectionProps
   }, [items, summary])
 
   const disabled = !health?.installed
+  const outcome = counts.error || passed === false ? 'error' : counts.warn ? 'warn' : counts.ok ? 'ok' : 'info'
+  const OutcomeIcon = STATUS_META[outcome].icon
 
   return (
     <>
@@ -145,21 +230,12 @@ export default function DoctorSection({ health, activeNode }: DoctorSectionProps
             <EmptyState icon={Stethoscope} title="Нет данных диагностики" className="py-8" />
           ) : (
             <>
-              <div
-                className={`rounded-lg border p-4 ${
-                  passed
-                    ? 'border-emerald-500/40 bg-emerald-500/10'
-                    : 'border-destructive/40 bg-destructive/10'
-                }`}
-              >
+              <div className={`rounded-lg border p-4 ${STATUS_META[outcome].rowClass}`}>
                 <div className="flex flex-wrap items-center gap-2">
-                  {passed ? (
-                    <CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <XCircle className="h-5 w-5 text-destructive" />
-                  )}
+                  <OutcomeIcon className="h-5 w-5 shrink-0" />
                   <span className="font-medium">
-                    {passed ? 'Все проверки пройдены' : 'Обнаружены проблемы'}
+                    {{ ok: 'Все проверки пройдены', warn: 'Есть предупреждения',
+                      error: 'Обнаружены проблемы', info: 'Информация о проверке' }[outcome]}
                   </span>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -193,7 +269,7 @@ export default function DoctorSection({ health, activeNode }: DoctorSectionProps
                         }`}
                       />
                       <div className="min-w-0 flex-1">
-                        <p className="leading-snug">{text}</p>
+                        <p className="leading-snug [overflow-wrap:anywhere]">{text}</p>
                       </div>
                       <Badge variant={meta.badgeVariant} className="shrink-0">
                         {meta.label}
@@ -213,6 +289,8 @@ export default function DoctorSection({ health, activeNode }: DoctorSectionProps
           Нажмите «Запустить диагностику», чтобы увидеть результат проверок.
         </div>
       )}
+      {notSaved && <p role="status" className="mt-3 text-sm text-muted-foreground">Результат не сохранился в истории.</p>}
+      {activeNode && <DoctorHistory nodeId={activeNode.id} revision={revision} />}
     </>
   )
 }

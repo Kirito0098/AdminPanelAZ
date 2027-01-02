@@ -4,7 +4,8 @@ import { clearAccessToken, getAccessToken, setAccessToken } from '@/lib/accessTo
 import { getActiveTimeZone } from '@/lib/datetime'
 import {
   applyExpectedNodeHeader,
-  isActiveNodeChangedPayload,
+  restoreNodeHeaders,
+  isNodeConflictPayload,
   notifyActiveNodeChanged,
   whenNodeShown,
 } from '@/lib/expectedNode'
@@ -156,8 +157,8 @@ interface ApiTransport {
   prepareHeaders?: (headers: Headers, request: ApiRequestContext) => void
   /** 401 hook: true — the session was renewed, retry once. May throw its own ApiError. */
   onUnauthorized?: (request: UnauthorizedContext) => Promise<boolean>
-  /** 409 hook (panel: another tab switched the active node). */
-  onConflict?: (payload: unknown) => void
+  /** 409 hook (panel: the active node was switched elsewhere or the node of this tab is gone). */
+  onConflict?: (payload: unknown, request: ApiRequestContext) => void
   /** Turns a network failure into an ApiError; without it the original error is rethrown. */
   networkError?: (error: unknown) => Error
   credentials?: RequestCredentials
@@ -188,8 +189,9 @@ const panelTransport: ApiTransport = {
     clearAccessToken()
     return false
   },
-  onConflict(payload) {
-    if (isActiveNodeChangedPayload(payload)) notifyActiveNodeChanged()
+  onConflict(payload, { path }) {
+    // The listener asks for the active node again: its own refusal must not start another round.
+    if (path !== '/nodes/active' && isNodeConflictPayload(payload)) notifyActiveNodeChanged()
   },
   networkError: () => new ApiError(SERVER_UNREACHABLE_MESSAGE, 0),
   credentials: 'include',
@@ -237,6 +239,7 @@ async function requestAtBase(
   path: string,
   options: RequestInit,
   retry: boolean,
+  originalHeaders?: Headers,
 ): Promise<Response> {
   const resolvedBase = resolveSafeApiBase(base)
   const headers = new Headers(options.headers)
@@ -247,6 +250,7 @@ async function requestAtBase(
   if (token) headers.set('Authorization', `Bearer ${token}`)
   const request: ApiRequestContext = { base: resolvedBase, path, options }
   transport.prepareHeaders?.(headers, request)
+  if (originalHeaders) restoreNodeHeaders(headers, originalHeaders)
 
   let response: Response
   try {
@@ -262,14 +266,14 @@ async function requestAtBase(
     const body = await response.text()
     const payload = parseBody(body)
     if (await transport.onUnauthorized({ ...request, sentToken: token, body, payload })) {
-      return requestAtBase(resolvedBase, path, options, false)
+      return requestAtBase(resolvedBase, path, options, false, headers)
     }
     throw errorFromBody(401, body, payload)
   }
   if (!response.ok) {
     const body = await response.text()
     const payload = parseBody(body)
-    if (response.status === 409) transport.onConflict?.(payload)
+    if (response.status === 409) transport.onConflict?.(payload, request)
     throw errorFromBody(response.status, body, payload)
   }
   return response
@@ -282,8 +286,8 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}, retry
 const heldReads = new Map<string, Promise<unknown>>()
 
 /**
- * The active node was switched elsewhere: the banner asks which node to show, and the page keeps
- * loading until then instead of failing. Polls of one address share a single repeated request.
+ * The active node was switched elsewhere or the node of this tab is gone: the page keeps loading
+ * until the tab knows its node again instead of failing. Polls of one address share a single repeated request.
  */
 function readAfterNodeShown<T>(base: string, path: string, options: RequestInit): Promise<T> {
   const key = `${base}${path}`
@@ -309,7 +313,7 @@ export async function apiFetchAtBase<T>(
     response = await requestAtBase(base, path, options, retry)
   } catch (error) {
     const read = (options.method ?? 'GET').toUpperCase() === 'GET'
-    if (!read || !(error instanceof ApiError) || !isActiveNodeChangedPayload(error.payload)) throw error
+    if (!read || !(error instanceof ApiError) || !isNodeConflictPayload(error.payload)) throw error
     const data = await readAfterNodeShown<T>(base, path, options)
     options.signal?.throwIfAborted()
     return data

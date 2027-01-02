@@ -1,9 +1,14 @@
-import { GitBranch, Play, RefreshCw } from 'lucide-react'
+import { ArrowRightLeft, BookOpen, Layers, MoreHorizontal, Pause, Play, RefreshCw } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { useFeatureModules } from '@/context/FeatureModulesContext'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { useEffect, useState } from 'react'
-import AutoRefreshControl from '@/components/noc/AutoRefreshControl'
-import { NodeBadge, NodeStatusBadge } from '@/components/NodeSelector'
 import { Button } from '@/components/ui/button'
-import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { DOCS } from '@/lib/docsUrls'
 import { REFRESH_INTERVAL } from './useRoutingPage'
 import type { NodeStatus } from '@/types'
@@ -59,50 +64,54 @@ export default function RoutingPageHeader({
 }: RoutingPageHeaderProps) {
   const countdown = useCountdown(nextRefreshAt, autoRefresh)
 
+  const { isEnabled } = useFeatureModules()
+  const busy = refreshing || pipelineBusy
   return (
-    <PageSectionHeader
-      card
-      icon={GitBranch}
-      title="Маршрутизация / CIDR"
-      titleAddon={
-        <>
-          <NodeBadge name={nodeName} />
-          {nodeStatus && <NodeStatusBadge status={nodeStatus} />}
-        </>
-      }
-      description="CIDR-списки провайдеров, обновление списков и маршруты AntiZapret"
-      docsHref={DOCS.routing}
-      actions={
-        <>
-          <AutoRefreshControl
-            enabled={autoRefresh}
-            countdown={countdown}
-            intervalSec={REFRESH_INTERVAL}
-            refreshing={refreshing}
-            onToggle={onToggleAutoRefresh}
-            onManualRefresh={onRefresh}
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={pipelineBusy || readonly}
-            onClick={onSyncProviders}
-            title="Передать на узел списки провайдеров. Правила не применяются"
-          >
-            <RefreshCw size={14} className="mr-1.5" />
-            Синхронизировать
-          </Button>
-          <Button
-            size="sm"
-            disabled={pipelineBusy || readonly}
-            onClick={onApplyDoall}
-            title="Запустить doall.sh на узле: списки, правила и профили WireGuard"
-          >
-            <Play size={14} className="mr-1.5" />
-            Применить маршрутизацию
-          </Button>
-        </>
-      }
-    />
+    <header className="rt-head">
+      <div>
+        <h1>Маршрутизация</h1>
+        <span className="rt-node" data-on={nodeStatus === 'online'}>
+          {nodeName || 'Узел не выбран'}
+          {nodeStatus && nodeStatus !== 'online' && (nodeStatus === 'offline' ? ' · Не в сети' : ' · Статус неизвестен')}
+        </span>
+      </div>
+      <div>
+        <Button
+          variant="outline"
+          disabled={busy}
+          onClick={onRefresh}
+          aria-label="Обновить данные"
+          title="Обновить данные"
+        >
+          <RefreshCw size={16} className={refreshing ? 'animate-spin' : undefined} />
+          {autoRefresh && <span className="tabular-nums">{countdown} с</span>}
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" aria-label="Меню маршрутизации"><MoreHorizontal size={17} /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="max-w-[calc(100vw-24px)]">
+            {isEnabled('qr_downloads') && isEnabled('openvpn') && (
+              <DropdownMenuItem asChild>
+                <Link to="/settings/config_delivery?part=routes"><Layers />Файлы для роутеров</Link>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onSelect={onToggleAutoRefresh}>
+              {autoRefresh ? <Pause /> : <Play />}
+              {autoRefresh ? 'Приостановить автообновление' : 'Включить автообновление'}
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={busy || readonly} onSelect={onSyncProviders}>
+              <ArrowRightLeft />Синхронизировать списки
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <a href={DOCS.routing} target="_blank" rel="noopener noreferrer"><BookOpen />Инструкция</a>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button disabled={busy || readonly} onClick={onApplyDoall} title="Применить маршрутизацию">
+          Применить
+        </Button>
+      </div>
+    </header>
   )
 }

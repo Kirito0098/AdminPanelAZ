@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import TelegramSettingsPanel from './TelegramSettingsPanel'
 import type { TelegramSettingsHook } from './useTelegramSettings'
 import type { AdminNotifyEventItem, AdminNotifyGroupInfo, TelegramLinkedUser } from '@/types'
+
+vi.mock('@/context/NotificationContext', () => ({
+  useNotifications: () => ({ success: vi.fn(), error: vi.fn() }),
+}))
 
 const group = (id: string, title: string, keys: string[]): AdminNotifyGroupInfo => ({
   group: id,
@@ -41,7 +45,7 @@ const events = [
 function panelStub(): TelegramSettingsHook {
   return {
     loading: false,
-    settings: null,
+    settings: { bot_token_set: true },
     adminNotify: {
       bot_token_set: true,
       groups,
@@ -85,7 +89,10 @@ function panelStub(): TelegramSettingsHook {
 function renderPanel(activeTab: 'notify' | 'miniapp' = 'notify', overrides: Record<string, unknown> = {}) {
   render(
     <MemoryRouter>
-      <TelegramSettingsPanel tg={{ ...panelStub(), ...overrides } as unknown as TelegramSettingsHook} activeTab={activeTab} />
+      <TelegramSettingsPanel
+        tg={{ ...panelStub(), ...overrides } as unknown as TelegramSettingsHook}
+        activeTab={activeTab}
+      />
     </MemoryRouter>,
   )
 }
@@ -93,8 +100,15 @@ function renderPanel(activeTab: 'notify' | 'miniapp' = 'notify', overrides: Reco
 afterEach(cleanup)
 
 describe('TelegramSettingsPanel: уведомления', () => {
+  it('тестовая отправка требует подтверждения', async () => {
+    const send = vi.fn()
+    renderPanel('notify', { dirty: { notify: false }, handleTestAdminNotify: send })
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить — отправить тест' }))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+    expect(send).not.toHaveBeenCalled()
+  })
   it('с несохранёнными получателями проверка заблокирована', () => {
-    renderPanel('notify', { notifySettingsDirty: true })
+    renderPanel('notify', { dirty: { notify: true } })
 
     const button = screen.getByRole('button', { name: 'Проверить — отправить тест' }) as HTMLButtonElement
     expect(button.disabled).toBe(true)

@@ -175,8 +175,10 @@ nginx_apply_publish_firewall_for_mode() {
   [[ "${NGINX_SKIP_FIREWALL:-false}" == "true" ]] && return 0
   # shellcheck source=scripts/firewall-setup.sh
   source "$ROOT_DIR/scripts/firewall-setup.sh"
-  firewall_apply_publish_mode "$mode" "$backend_port" "$https_port" "$http_port" || \
+  firewall_apply_publish_mode "$mode" "$backend_port" "$https_port" "$http_port" || {
+    [[ -z "${APAZ_PUBLISH_JOURNAL:-}" ]] || nginx_die "Не удалось обновить firewall"
     nginx_warn "Не удалось обновить firewall — откройте порты вручную"
+  }
 }
 
 nginx_log_access_url() {
@@ -314,8 +316,9 @@ setup_nginx_selfsigned() {
   resolve_access_path
   nginx_ensure_nginx || nginx_die "Не удалось установить nginx"
 
-  mkdir -p /etc/ssl/private
+  mkdir -p "$(dirname "$NGINX_SELF_SIGNED_KEY")"
   if [[ ! -f "$NGINX_SELF_SIGNED_CERT" ]]; then
+    nginx_publish_record contents "$NGINX_SELF_SIGNED_CERT" "$NGINX_SELF_SIGNED_KEY"
     openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
       -keyout "$NGINX_SELF_SIGNED_KEY" \
       -out "$NGINX_SELF_SIGNED_CERT" \
@@ -414,7 +417,10 @@ setup_uvicorn_letsencrypt() {
   if [[ "${NGINX_SKIP_FIREWALL:-false}" != true ]]; then
     # shellcheck source=scripts/firewall-setup.sh
     source "$ROOT_DIR/scripts/firewall-setup.sh"
-    firewall_apply_direct_port 80 || nginx_warn "Не удалось открыть порт 80 — откройте вручную"
+    firewall_apply_direct_port 80 || {
+      [[ -z "${APAZ_PUBLISH_JOURNAL:-}" ]] || nginx_die "Не удалось открыть порт 80"
+      nginx_warn "Не удалось открыть порт 80 — откройте вручную"
+    }
   fi
   # NGINX_FAIL_SOFT=true (установщик): сертификат не выдан — код 3, установка продолжается без HTTPS.
   if ! nginx_obtain_letsencrypt_cert "$domain" "$email"; then
@@ -448,7 +454,7 @@ setup_uvicorn_selfsigned() {
   require_safe_domain "$domain"
   resolve_backend_port
 
-  mkdir -p /etc/ssl/private
+  mkdir -p "$(dirname "$NGINX_SELF_SIGNED_KEY")"
   local need_cert=true
   if [[ -f "$NGINX_SELF_SIGNED_CERT" ]]; then
     if openssl x509 -in "$NGINX_SELF_SIGNED_CERT" -noout -subject 2>/dev/null | grep -q "CN=${domain}"; then
@@ -458,6 +464,7 @@ setup_uvicorn_selfsigned() {
     fi
   fi
   if [[ "$need_cert" == "true" ]]; then
+    nginx_publish_record contents "$NGINX_SELF_SIGNED_CERT" "$NGINX_SELF_SIGNED_KEY"
     openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
       -keyout "$NGINX_SELF_SIGNED_KEY" \
       -out "$NGINX_SELF_SIGNED_CERT" \

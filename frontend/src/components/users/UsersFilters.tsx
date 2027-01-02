@@ -38,12 +38,7 @@ const FILTERS: { id: string; label: string }[] = [
 
 export const USERS_FILTER_IDS: readonly string[] = FILTERS.map((item) => item.id)
 
-export function UsersFilters({
-  filter,
-  onFilterChange,
-  stale,
-  onStaleChange,
-}: UsersFiltersProps) {
+export function UsersFilters({ filter, onFilterChange, stale, onStaleChange }: UsersFiltersProps) {
   const handleClick = useCallback(
     (id: string) => () => {
       onFilterChange(id)
@@ -76,7 +71,7 @@ export function UsersFilters({
             aria-pressed={stale != null}
             aria-label="Фильтр по последней активности"
           >
-            {stale == null ? 'Не заходил' : 'Не заходил: выбран'}
+            {stale == null ? 'Не заходил' : stale === 'never' ? 'Не заходил ни разу' : 'Не заходил ' + stale + ' дн.'}
             <ChevronDown size={12} />
           </Button>
         </DropdownMenuTrigger>

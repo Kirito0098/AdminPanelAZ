@@ -16,11 +16,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.services.background_tasks import background_task_service
 from app.services.process_identity import is_owner_alive
+from app.services.publication_watchdog import load as publication_state
 
 PANEL_OPS_GROUP = "panel_ops"
 
@@ -98,8 +100,22 @@ def panel_ops_lock(db: Session | None) -> Iterator[None]:
         os.close(fd)
 
 
+@contextmanager
+def exclude_publication(db: Session) -> Iterator[None]:
+    """Serialize synchronous nginx/firewall writers with the publication reservation."""
+    with panel_ops_lock(db):
+        if publication_state():
+            raise HTTPException(409, "Сначала завершите публикацию панели")
+        yield
+
+
 def find_conflict(group: str = PANEL_OPS_GROUP) -> TaskConflict | None:
     """Первая активная задача группы с живым владельцем, иначе None."""
+    if group == PANEL_OPS_GROUP and (operation := publication_state()):
+        detail = "Сначала завершите публикацию панели"
+        if operation["phase"].endswith("_failed"):
+            detail = "Ошибка защиты публикации. Проверьте журнал службы adminpanelaz-publication"
+        return TaskConflict(operation["operation_id"], "publication_guard", detail)
     for task_type, detail in _GROUPS.get(group, ()):
         task = background_task_service.find_active_task(task_type)
         if task is None:
@@ -115,6 +131,8 @@ def conflict_response(group: str = PANEL_OPS_GROUP) -> JSONResponse | None:
     conflict = find_conflict(group)
     if conflict is None:
         return None
+    if conflict.task_type == "publication_guard":
+        return JSONResponse(status_code=409, content={"detail": conflict.detail, "operation_id": conflict.task_id})
     return JSONResponse(
         status_code=409,
         content={"detail": conflict.detail, "active_task_id": conflict.task_id},

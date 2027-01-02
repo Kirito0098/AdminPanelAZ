@@ -81,7 +81,7 @@ describe('NodeBulkActionsBar: выбор только в видимом срез
     renderBar(visibleOfflineNodes, [3, 4, 5])
 
     expect(screen.getByText('Выбрано: 0 из 2')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Проверить здоровье' }).hasAttribute('disabled')).toBe(
+    expect(screen.getByRole('button', { name: 'Проверить связь' }).hasAttribute('disabled')).toBe(
       true,
     )
     expect(screen.getByRole('button', { name: 'Обновить агентов по очереди' }).hasAttribute('disabled')).toBe(

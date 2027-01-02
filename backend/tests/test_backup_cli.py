@@ -267,6 +267,30 @@ def _create_with(module, monkeypatch, tmp_path, *extra: str) -> dict:
     return seen
 
 
+def test_cli_update_backup_survives_later_manual_rotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _load_cli()
+    install, _ = _panel_with_backups(tmp_path)
+    backend = install / "backend"
+    (backend / "data").mkdir()
+    with sqlite3.connect(backend / "data" / "adminpanel.db") as db:
+        db.execute("CREATE TABLE app_settings (key TEXT, value TEXT)")
+        db.execute("INSERT INTO app_settings VALUES ('backup_retention', '1')")
+    monkeypatch.setenv("DDNS_CONFIG", str(tmp_path / "absent-ddns"))
+    with (backend / ".env").open("a", encoding="utf-8") as env:
+        env.write(f"NODE_AGENT_MTLS_DIR={tmp_path / 'absent-mtls'}\n")
+    args = ["--install-dir", str(install), "create", "--keep-running"]
+    monkeypatch.setenv("APAZ_PRE_UPDATE_BACKUP", "1")
+    assert module.main([*args, "--no-prune"]) == 0
+    manager = module._build_manager(str(install))
+    update = manager.list_backups()[0]["file_name"]
+    monkeypatch.delenv("APAZ_PRE_UPDATE_BACKUP")
+    assert module.main(args) == 0
+    assert module.main(args) == 0
+    archives = manager.list_backups()
+    assert len(archives) == 2
+    assert [row["file_name"] for row in archives if row["pinned"]] == [update]
+
+
 def test_cli_create_no_prune_keeps_every_archive(tmp_path, monkeypatch, capsys):
     module = _load_cli()
     seen = _create_with(module, monkeypatch, tmp_path, "--no-prune")

@@ -35,13 +35,19 @@ def _bytes_to_mb(value: int | float | None) -> int:
 
 
 def metrics_to_sample_fields(metrics: dict[str, Any]) -> dict[str, Any]:
+    # Both columns are NOT NULL. A partial response must not invent an idle
+    # processor or a completely empty disk and close an active alert.
+    for key in ("cpu_percent", "disk_percent"):
+        value = metrics.get(key)
+        if type(value) not in (int, float) or not 0 <= value <= 100:
+            raise ValueError(f"Missing or invalid {key}")
     load = metrics.get("load_average") or {}
     return {
-        "cpu_percent": float(metrics.get("cpu_percent") or 0),
+        "cpu_percent": float(metrics["cpu_percent"]),
         "memory_percent": float(metrics.get("memory_percent") or 0),
         "memory_used_mb": _bytes_to_mb(metrics.get("memory_used")),
         "memory_total_mb": _bytes_to_mb(metrics.get("memory_total")),
-        "disk_percent": float(metrics.get("disk_percent") or 0),
+        "disk_percent": float(metrics["disk_percent"]),
         "load_1": load.get("load_1m"),
         "load_5": load.get("load_5m"),
         "load_15": load.get("load_15m"),

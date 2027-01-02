@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { RefreshCw, Wifi, WifiOff } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -6,7 +7,9 @@ import type { MonitoringService } from '@/types'
 
 interface ServiceMatrixProps {
   services: MonitoringService[]
-  allowRestart?: boolean
+  nodeId: number
+  allowLogs?: boolean
+  restartable: string[]
   onRestart?: (serviceName: string) => void
   restartingName?: string | null
 }
@@ -18,6 +21,7 @@ const SERVICE_STATUS_LABELS: Record<string, string> = {
   activating: 'запускается',
   deactivating: 'останавливается',
   reloading: 'перезагружается',
+  unknown: 'нет данных',
 }
 
 function serviceStatusLabel(status: string) {
@@ -26,12 +30,14 @@ function serviceStatusLabel(status: string) {
 
 export default function ServiceMatrix({
   services,
-  allowRestart = false,
+  nodeId,
+  allowLogs = false,
+  restartable,
   onRestart,
   restartingName = null,
 }: ServiceMatrixProps) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="watch-matrix">
       {services.map((s) => (
         <div
           key={s.name}
@@ -53,8 +59,20 @@ export default function ServiceMatrix({
             <Badge variant={s.active ? 'success' : 'destructive'} className="mt-1">
               {serviceStatusLabel(s.status)}
             </Badge>
+            {(s.name.startsWith('wg-quick@') || s.name === 'wireguard') && (
+              <p className="mt-1 text-xs text-muted-foreground">Журнал событий WireGuard недоступен в панели.</p>
+            )}
+            {allowLogs && (
+              <Link
+                to={`/monitoring?tab=logs&log=actions&node=${nodeId}&service=${encodeURIComponent(s.name)}`}
+                state={{ fromMonitoring: true }}
+                className="mt-1 block text-xs text-primary hover:underline"
+              >
+                Перезапуски в журнале действий
+              </Link>
+            )}
           </div>
-          {allowRestart && onRestart && (
+          {restartable.includes(s.name) && onRestart && (
             <Button
               type="button"
               variant="outline"
@@ -66,7 +84,7 @@ export default function ServiceMatrix({
               title={s.active ? 'Перезапустить службу' : 'Перезапустить неактивную службу'}
             >
               <RefreshCw size={12} className={cn(restartingName === s.name && 'animate-spin')} />
-              <span className="md:hidden">Перезапустить</span>
+              <span className="watch-restart">Перезапустить</span>
             </Button>
           )}
         </div>

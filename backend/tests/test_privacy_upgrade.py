@@ -267,11 +267,14 @@ def test_to_response_nulls_owner_id_for_grantee(monkeypatch):
     db = SimpleNamespace(query=lambda *_a: _UQ())
     monkeypatch.setattr(configs_router, "_ha_info_for_config", lambda *_a: None)
 
+    config.device, config.os = "phone", "android"
     resp = configs_router._to_response(config, db, viewer=viewer)
     assert isinstance(resp, VpnConfigResponse)
     assert resp.owner_username is None
     assert resp.owner_id is None
+    assert resp.device is None and resp.os is None
 
     own = configs_router._to_response(config, db, viewer=SimpleNamespace(id=1, role=UserRole.user))
     assert own.owner_id == 1
+    assert (own.device, own.os) == ("phone", "android")
     assert own.owner_username == "alice"

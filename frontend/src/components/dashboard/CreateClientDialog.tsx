@@ -1,21 +1,24 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { Loader2, Plus } from 'lucide-react'
 import {
-  ApiError,
-  createConfig,
-  setClientAccessUntil,
-} from '@/api/client'
+  Loader2,
+  Plus,
+  UserPlus,
+  UserRound,
+  Search,
+  Check,
+  ChevronDown,
+  Cable,
+  Shield,
+  Layers,
+  Gauge,
+} from 'lucide-react'
+import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
+import { configOwnerCandidates, formatOwnerLabel } from '@/lib/configOwners'
+import { ApiError, createConfig, setClientAccessUntil } from '@/api/client'
 import { AWG2_TTL_OPTIONS } from '@/components/awg2/utils'
-import ConfigOwnerSelect from '@/components/dashboard/ConfigOwnerSelect'
+import { DeviceFields } from '@/components/dashboard/ClientDevice'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import DatePickerField from '@/components/ui/DatePickerField'
@@ -25,22 +28,102 @@ import { accessDateToIso } from '@/lib/accessUntil'
 import { setProfileTrafficLimits } from '@/lib/profileTrafficLimit'
 import { panelToday } from '@/lib/trafficPeriod'
 import { protocolLabel } from '@/lib/vpnTypes'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import { cn } from '@/lib/utils'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import './ClientActionsDialog.css'
+import './CreateClientDialog.css'
 import type { User, VpnType } from '@/types'
 
 const PROTOCOL_ORDER: VpnType[] = ['openvpn', 'wireguard', 'amneziawg2']
 
-function vpnHint(type: VpnType): string {
-  if (type === 'openvpn') return 'Сертификат + .ovpn'
-  if (type === 'wireguard') return 'Профиль WG/AWG 1.5'
-  return 'AWG 2.0 peer'
+interface OwnerPickerProps {
+  users: User[]
+  value: number | null
+  change: (id: number) => void
+  disabled: boolean
+}
+
+function OwnerPicker({ users, value, change, disabled }: OwnerPickerProps) {
+  const [open, setOpen] = useState(false)
+  const [query, search] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
+  const firstOption = useRef<HTMLButtonElement>(null)
+  const options = useMemo(() => configOwnerCandidates(users), [users])
+  const current = options.find((u) => u.id === value)
+  const matches = options.filter((u) => formatOwnerLabel(u).toLowerCase().includes(query.trim().toLowerCase()))
+  function choose(u: User) {
+    change(u.id)
+    setOpen(false)
+    search('')
+  }
+  return (
+    <div>
+      <Label htmlFor="createConfigOwner">Владелец</Label>
+      <Popover
+        open={open}
+        onOpenChange={(v) => {
+          setOpen(v)
+          search('')
+        }}
+        modal
+      >
+        <PopoverTrigger asChild>
+          <button id="createConfigOwner" type="button" disabled={disabled} className="rc-owner">
+            <UserRound size={16} />
+            <span>{current?.username ?? 'Выбрать владельца'}</span>
+            <ChevronDown size={16} />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent className="rc-owners" align="start" aria-label="Выбор владельца">
+          <div>
+            <Search size={16} />
+            <input
+              ref={searchRef}
+              autoComplete="off"
+              placeholder="Поиск по логину"
+              aria-label="Поиск владельца"
+              value={query}
+              onChange={(e) => search(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  if (matches.length) choose(matches[0])
+                }
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  firstOption.current?.focus()
+                }
+              }}
+            />
+          </div>
+          <div>
+            {!matches.length && <p>Никого не нашли</p>}
+            {matches.map((u, index) => (
+              <button
+                type="button"
+                ref={index === 0 ? firstOption : undefined}
+                onKeyDown={(e) => {
+                  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+                  e.preventDefault()
+                  const next =
+                    e.key === 'ArrowDown'
+                      ? e.currentTarget.nextElementSibling
+                      : (e.currentTarget.previousElementSibling ?? searchRef.current)
+                  if (next instanceof HTMLElement) next.focus()
+                }}
+                key={u.id}
+                onClick={() => choose(u)}
+                aria-pressed={u.id === value}
+              >
+                <span>{u.username}</span>
+                {u.role === 'admin' && <small>Администратор</small>}
+                {u.id === value && <Check size={16} />}
+              </button>
+            ))}
+          </div>
+        </PopoverContent>
+      </Popover>
+    </div>
+  )
 }
 
 interface CreateClientDialogProps {
@@ -93,9 +176,16 @@ export default function CreateClientDialog({
 
   const showAwg2MissingHint = awg2CreateEnabled && !awg2Installed
 
+  const [equipment, setEquipment] = useState({ device: '', os: '' })
   const [clientName, setClientName] = useState('')
   const [description, setDescription] = useState('')
   const [selectedProtocols, setSelectedProtocols] = useState<VpnType[]>([])
+  const [completed, setCompleted] = useState<VpnType[]>([])
+  const [failure, setFailure] = useState('')
+  const failureRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (failure) failureRef.current?.focus()
+  }, [failure])
   const [certDays, setCertDays] = useState(3650)
   const [awg2Ttl, setAwg2Ttl] = useState('none')
   const [accessUntilDate, setAccessUntilDate] = useState('')
@@ -113,18 +203,21 @@ export default function CreateClientDialog({
     if (!open) return
     setSelectedProtocols(availableRef.current)
     setOwnerId(currentUserId ?? null)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when the dialog opens; protocol availability changes are intersected below
   }, [open, currentUserId])
 
   useEffect(() => {
     if (!open) return
     setSelectedProtocols((prev) => {
-      const next = prev.filter((protocol) => availableProtocols.includes(protocol))
-      return next.length ? next : availableProtocols
+      const remaining = availableProtocols.filter((protocol) => !completed.includes(protocol))
+      const next = prev.filter((protocol) => remaining.includes(protocol))
+      return next.length || completed.length ? next : remaining
     })
-  }, [availableProtocols, open])
+  }, [availableProtocols, open, completed])
 
   const resetForm = () => {
+    setCompleted([])
+    setFailure('')
+    setEquipment({ device: '', os: '' })
     setClientName('')
     setDescription('')
     setSelectedProtocols(availableProtocols)
@@ -144,9 +237,7 @@ export default function CreateClientDialog({
   }
 
   const toggleProtocol = (type: VpnType) => {
-    setSelectedProtocols((prev) =>
-      prev.includes(type) ? prev.filter((item) => item !== type) : [...prev, type],
-    )
+    setSelectedProtocols((prev) => (prev.includes(type) ? prev.filter((item) => item !== type) : [...prev, type]))
   }
 
   const applyAccessUntil = async (name: string, protocol: VpnType, dateValue: string) => {
@@ -177,13 +268,7 @@ export default function CreateClientDialog({
     if (period != null && ![1, 7, 30].includes(period)) {
       return 'период лимита: 1, 7 или 30 дней'
     }
-    const { applied, failed } = await setProfileTrafficLimits(
-      name,
-      created,
-      value,
-      limitUnit,
-      period,
-    )
+    const { applied, failed } = await setProfileTrafficLimits(name, created, value, limitUnit, period)
     const failures = failed.map((item) => `${protocolLabel(item.protocol)}: ${item.message}`)
     if (applied.length === 0) {
       return `лимит трафика не применён (${failures.join('; ')})`
@@ -196,6 +281,7 @@ export default function CreateClientDialog({
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault()
+    if (submitting || haReplicaReadonly) return
 
     const trimmedName = clientName.trim()
     if (!trimmedName) {
@@ -213,7 +299,7 @@ export default function CreateClientDialog({
     if (
       isAdmin &&
       selectedProtocols.includes('openvpn') &&
-      (!Number.isFinite(certDays) || certDays < 1 || certDays > 3650)
+      (!Number.isInteger(certDays) || certDays < 1 || certDays > 3650)
     ) {
       onError('Срок сертификата: от 1 до 3650 дней')
       return
@@ -232,6 +318,7 @@ export default function CreateClientDialog({
     }
 
     const ordered = PROTOCOL_ORDER.filter((type) => selectedProtocols.includes(type))
+    setFailure('')
     setSubmitting(true)
     const accessDateSnapshot = accessUntilDate
     const created: VpnType[] = []
@@ -240,36 +327,44 @@ export default function CreateClientDialog({
     let trafficWarning: string | null = null
 
     try {
-      await withProgress(async () => {
-        for (const vpnType of ordered) {
-          try {
-            const result = await createConfig({
-              client_name: trimmedName,
-              vpn_type: vpnType,
-              cert_expire_days: isAdmin && vpnType === 'openvpn' ? certDays : undefined,
-              ttl: isAdmin && vpnType === 'amneziawg2' && awg2Ttl !== 'none' ? awg2Ttl : undefined,
-              description: description || undefined,
-              owner_id: isAdmin && ownerId ? ownerId : undefined,
-            })
-            created.push(vpnType)
-            if (result.ha_replicate_warning) lastHaWarning = result.ha_replicate_warning
-            if (result.ha_sync_task_id) haSyncTaskIds.push(result.ha_sync_task_id)
-            await applyAccessUntil(trimmedName, vpnType, accessDateSnapshot)
-          } catch (err) {
-            if (created.length === 0) {
-              throw err
+      await withProgress(
+        async () => {
+          for (const vpnType of ordered) {
+            try {
+              const result = await createConfig({
+                client_name: trimmedName,
+                vpn_type: vpnType,
+                cert_expire_days: isAdmin && vpnType === 'openvpn' ? certDays : undefined,
+                ttl: isAdmin && vpnType === 'amneziawg2' && awg2Ttl !== 'none' ? awg2Ttl : undefined,
+                description: description || undefined,
+                device: equipment.device || undefined,
+                os: equipment.os || undefined,
+                owner_id: isAdmin && ownerId ? ownerId : undefined,
+              })
+              created.push(vpnType)
+              if (result.ha_replicate_warning) lastHaWarning = result.ha_replicate_warning
+              if (result.ha_sync_task_id) haSyncTaskIds.push(result.ha_sync_task_id)
+              await applyAccessUntil(trimmedName, vpnType, accessDateSnapshot)
+            } catch (err) {
+              if (created.length === 0) {
+                throw err
+              }
+              const detail = err instanceof ApiError ? err.message : 'ошибка создания'
+              setFailure(`${protocolLabel(vpnType)} — ${detail}`)
+              break
             }
-            const detail = err instanceof ApiError ? err.message : 'ошибка создания'
-            onWarning(
-              `Создано: ${created.map(protocolLabel).join(', ')}. Не удалось: ${protocolLabel(vpnType)} — ${detail}`,
-            )
-            break
           }
-        }
-        trafficWarning = await applyTrafficLimits(trimmedName, created)
-        closeForm()
-        await onCreated()
-      }, ordered.length > 1 ? `Создание профиля (${ordered.length} конф.)...` : 'Создание клиента...')
+          trafficWarning = await applyTrafficLimits(trimmedName, created)
+          if (created.length === ordered.length) {
+            closeForm()
+          } else {
+            setCompleted([...completed, ...created])
+            setSelectedProtocols(ordered.filter((type) => !created.includes(type)))
+          }
+          await onCreated()
+        },
+        ordered.length > 1 ? `Создание профиля (${ordered.length} конф.)...` : 'Создание клиента...',
+      )
 
       const limitNote =
         isAdmin && trafficLimitEnabled && !trafficWarning
@@ -289,8 +384,6 @@ export default function CreateClientDialog({
             ? `Клиент «${trimmedName}» создан (${protocolLabel(created[0])})${limitNote}`
             : `Профиль «${trimmedName}»: ${created.map(protocolLabel).join(', ')}${limitNote}`,
         )
-      } else if (created.length > 0) {
-        onSuccess(`Профиль «${trimmedName}»: создано ${created.map(protocolLabel).join(', ')}${limitNote}`)
       }
       if (trafficWarning) {
         onWarning(`Профиль создан, но ${trafficWarning}`)
@@ -305,19 +398,16 @@ export default function CreateClientDialog({
         })
       }
     } catch (err) {
-      onError(err instanceof ApiError ? err.message : 'Ошибка создания клиента')
+      const message = err instanceof ApiError ? err.message : 'Ошибка создания клиента'
+      if (completed.length) setFailure(message)
+      else onError(message)
     } finally {
       setSubmitting(false)
     }
   }
 
-  const createLabel =
-    selectedProtocols.length > 1
-      ? `Создать · ${selectedProtocols.length}`
-      : 'Создать'
+  const createLabel = selectedProtocols.length > 1 ? `Создать · ${selectedProtocols.length}` : 'Создать'
 
-  const fieldClass = 'h-10 text-sm lg:h-11 lg:text-base xl:h-12 xl:text-base'
-  const hintClass = 'text-xs text-muted-foreground lg:text-sm'
   const showOpenVpnOpts = selectedProtocols.includes('openvpn')
   const showAwg2Opts = selectedProtocols.includes('amneziawg2')
 
@@ -328,283 +418,226 @@ export default function CreateClientDialog({
         if (!next && !submitting) closeForm()
       }}
     >
-      <DialogContent
-        className={cn(
-          'flex w-[calc(100vw-1.25rem)] flex-col gap-0 overflow-hidden p-0',
-          'max-h-[min(92dvh,34rem)] max-w-lg',
-          'sm:max-w-xl sm:max-h-[min(90dvh,40rem)]',
-          'md:max-w-2xl md:max-h-[min(88dvh,44rem)]',
-          'lg:w-[min(100vw-2rem,52rem)] lg:max-w-[52rem] lg:max-h-[min(90dvh,50rem)]',
-          'xl:w-[min(100vw-3rem,60rem)] xl:max-w-[60rem] xl:max-h-[min(88dvh,54rem)]',
-          '2xl:w-[min(70vw,68rem)] 2xl:max-w-[68rem] 2xl:max-h-[min(85dvh,58rem)]',
-          'max-[920px]:lg:max-h-[min(92dvh,calc(100dvh-1.5rem))]',
-          'max-[820px]:md:max-h-[min(94dvh,calc(100dvh-1rem))]',
-        )}
-      >
-        <DialogHeader className="shrink-0 space-y-1.5 border-b px-4 py-3 text-left sm:px-6 sm:py-4 lg:px-8 lg:py-5 xl:px-10">
-          <DialogTitle className="flex items-center gap-2 text-lg lg:text-xl xl:text-[1.35rem]">
-            <Plus size={18} className="lg:h-5 lg:w-5" />
-            Новый клиент
-          </DialogTitle>
-          <DialogDescription className="text-sm lg:text-base">
-            Один профиль — несколько конфигураций на активном узле
-          </DialogDescription>
-        </DialogHeader>
-
-        <form noValidate onSubmit={(e) => void handleCreate(e)} className="flex min-h-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6 lg:space-y-5 lg:px-8 lg:py-5 xl:px-10 xl:py-6">
-            <div className="space-y-2">
-              <Label htmlFor="createClientName" className="lg:text-base">
-                Имя профиля
+      <DialogContent className="relay-create">
+        <div className="ra-head">
+          <span className="ra-symbol">
+            <UserPlus size={23} />
+          </span>
+          <div>
+            <div className="ra-title">
+              <DialogTitle>Новый клиент</DialogTitle>
+            </div>
+            <DialogDescription>Один профиль для выбранных протоколов</DialogDescription>
+          </div>
+        </div>
+        <form noValidate onSubmit={(e) => void handleCreate(e)}>
+          <div className="rc-scroll">
+            {completed.length > 0 && (
+              <div role="alert" tabIndex={-1} ref={failureRef} className="rc-partial">
+                <strong>Уже создано · {completed.map(protocolLabel).join(', ')}</strong>
+                {failure && <span>{failure}</span>}
+                <small>Повторная отправка затронет только выбранные ниже протоколы.</small>
+              </div>
+            )}
+            <div className="rc-fields">
+              <div>
+                <Label htmlFor="createClientName">Имя профиля</Label>
+                <Input
+                  id="createClientName"
+                  value={clientName}
+                  onChange={(e) => setClientName(e.target.value)}
+                  placeholder="ivan"
+                  disabled={submitting || completed.length > 0}
+                  aria-describedby="rc-hint"
+                />
+                <small id="rc-hint">До 32 символов · латиница, цифры, _ и -</small>
+              </div>
+              {isAdmin && (
+                <OwnerPicker
+                  users={panelUsers}
+                  value={ownerId}
+                  change={setOwnerId}
+                  disabled={submitting || completed.length > 0}
+                />
+              )}
+            </div>
+            <div>
+              <Label htmlFor="createDescription">
+                Описание <small>необязательно</small>
               </Label>
               <Input
-                id="createClientName"
-                className={fieldClass}
-                value={clientName}
-                onChange={(e) => setClientName(e.target.value)}
-                placeholder="ivan"
-                autoFocus
+                id="createDescription"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Например, рабочий ноутбук"
                 disabled={submitting}
               />
-              <p className={hintClass}>
-                Латиница, цифры, <span className="font-medium">_</span> и{' '}
-                <span className="font-medium">-</span>, до 32 символов. Одно имя для всех выбранных
-                конфигураций.
-              </p>
             </div>
-
-            <div className="space-y-2">
-              <div className="flex items-baseline justify-between gap-2">
-                <Label className="lg:text-base">Конфигурации</Label>
-                <span className={hintClass}>можно несколько</span>
-              </div>
-              <div className="grid gap-2 sm:grid-cols-3 sm:gap-3 xl:gap-4">
+            <DeviceFields value={equipment} change={setEquipment} disabled={submitting} />
+            <fieldset>
+              <legend>
+                Протоколы <small>можно выбрать несколько</small>
+              </legend>
+              <div className="rc-options">
                 {availableProtocols.map((type) => {
                   const checked = selectedProtocols.includes(type)
+                  const Icon = type === 'openvpn' ? Cable : type === 'wireguard' ? Shield : Layers
                   return (
                     <button
                       key={type}
                       type="button"
-                      disabled={submitting}
+                      disabled={submitting || completed.includes(type)}
                       onClick={() => toggleProtocol(type)}
                       aria-pressed={checked}
-                      className={cn(
-                        'rounded-lg border px-3 py-2.5 text-left text-sm transition-colors',
-                        'lg:px-4 lg:py-3.5 lg:text-base xl:min-h-[4.75rem] xl:py-4',
-                        checked ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted/50',
-                      )}
                     >
-                      <span className="block font-medium leading-tight">{protocolLabel(type)}</span>
-                      <span className="mt-0.5 block text-xs text-muted-foreground lg:mt-1 lg:text-sm">
-                        {checked ? vpnHint(type) : 'Не выбрано'}
+                      <Icon size={19} />
+                      <span>
+                        {protocolLabel(type)}
+                        {completed.includes(type) && <small className="block">Создано</small>}
                       </span>
+                      <i>{checked && <Check size={12} strokeWidth={3} />}</i>
                     </button>
                   )
                 })}
               </div>
-              {showAwg2MissingHint && (
-                <p className={hintClass}>AWG 2.0 не установлен на активном узле.</p>
-              )}
-              {availableProtocols.length === 0 && (
-                <p className="text-xs text-destructive lg:text-sm">Нет доступных протоколов на этом узле.</p>
-              )}
-            </div>
-
-            {isAdmin && (showOpenVpnOpts || showAwg2Opts) && (
-              <div
-                className={cn(
-                  'grid gap-4',
-                  showOpenVpnOpts && showAwg2Opts ? 'md:grid-cols-2' : 'grid-cols-1',
-                )}
-              >
-                {showOpenVpnOpts && (
-                  <div className="space-y-2">
-                    <Label htmlFor="createCertDays" className="lg:text-base">
-                      Срок сертификата OpenVPN (дней)
-                    </Label>
-                    <Input
-                      id="createCertDays"
-                      className={fieldClass}
-                      type="number"
-                      min={1}
-                      max={3650}
-                      value={certDays}
-                      onChange={(e) => setCertDays(Number(e.target.value))}
-                      disabled={submitting}
-                    />
-                  </div>
-                )}
-                {showAwg2Opts && (
-                  <div className="space-y-2">
-                    <Label htmlFor="createAwg2Ttl" className="lg:text-base">
-                      TTL {protocolLabel('amneziawg2')}
-                    </Label>
-                    <Select value={awg2Ttl} onValueChange={setAwg2Ttl} disabled={submitting}>
-                      <SelectTrigger id="createAwg2Ttl" className={fieldClass}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {AWG2_TTL_OPTIONS.map((option) => (
-                          <SelectItem key={option.value} value={option.value}>
-                            {option.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-              </div>
-            )}
-
+              {showAwg2MissingHint && <small>На узле нет AWG 2.0</small>}
+              {availableProtocols.length === 0 && <p>Нет доступных протоколов на этом узле.</p>}
+            </fieldset>
             {isAdmin && (
-              <div className="space-y-3 rounded-lg border border-border/80 p-3 sm:p-4">
-                <label className="flex cursor-pointer items-start gap-3">
-                  <input
-                    type="checkbox"
-                    className="mt-1 h-4 w-4 rounded border-input"
-                    checked={trafficLimitEnabled}
-                    onChange={(e) => setTrafficLimitEnabled(e.target.checked)}
-                    disabled={submitting}
-                  />
-                  <span>
-                    <span className="block text-sm font-medium lg:text-base">Лимит трафика</span>
-                    <span className={hintClass}>
-                      Один лимит на все выбранные конфигурации. Без периода — на весь срок жизни
-                      конфига; с периодом — счётчик обновляется каждый день, раз в 7 дней или раз в
-                      месяц.
-                    </span>
-                  </span>
-                </label>
-                {trafficLimitEnabled && (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="createTrafficLimit" className="lg:text-base">
-                        Объём
-                      </Label>
-                      <div className="flex gap-2">
+              <>
+                <div className="rc-fields rc-terms">
+                  {showOpenVpnOpts && (
+                    <div>
+                      <Label htmlFor="createCertDays">Сертификат OpenVPN</Label>
+                      <div className="rc-days">
                         <Input
-                          id="createTrafficLimit"
-                          className={fieldClass}
+                          id="createCertDays"
                           type="number"
-                          min={0.01}
-                          step="any"
-                          value={limitValue}
-                          onChange={(e) => setLimitValue(e.target.value)}
+                          min={1}
+                          max={3650}
+                          value={certDays}
+                          onChange={(e) => setCertDays(Number(e.target.value))}
                           disabled={submitting}
                         />
+                        <span>дн.</span>
+                      </div>
+                    </div>
+                  )}
+                  {showAwg2Opts && (
+                    <div>
+                      <Label htmlFor="createAwg2Ttl">Срок AWG 2.0</Label>
+                      <Select value={awg2Ttl} onValueChange={setAwg2Ttl} disabled={submitting}>
+                        <SelectTrigger id="createAwg2Ttl">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {AWG2_TTL_OPTIONS.map((o) => (
+                            <SelectItem key={o.value} value={o.value}>
+                              {
+                                {
+                                  none: 'Без срока',
+                                  '30m': '30 минут',
+                                  '2h': '2 часа',
+                                  '6h': '6 часов',
+                                  '7d': '7 дней',
+                                }[o.value]
+                              }
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                  <div>
+                    <Label htmlFor="createAccessUntil">Доступ до</Label>
+                    <DatePickerField
+                      id="createAccessUntil"
+                      value={accessUntilDate}
+                      onChange={setAccessUntilDate}
+                      disabled={submitting}
+                      fromDate={panelToday()}
+                    />
+                  </div>
+                </div>
+                <div className="rc-limit">
+                  <label>
+                    <Gauge size={19} />
+                    <span>
+                      Лимит трафика<small>Для всех выбранных протоколов</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label="Лимит трафика"
+                      checked={trafficLimitEnabled}
+                      onChange={(e) => setTrafficLimitEnabled(e.target.checked)}
+                      disabled={submitting}
+                    />
+                  </label>
+                  {trafficLimitEnabled && (
+                    <div className="rc-fields">
+                      <div>
+                        <Label htmlFor="createTrafficLimit">Объём</Label>
+                        <div className="rc-amount">
+                          <Input
+                            id="createTrafficLimit"
+                            type="number"
+                            min={0.01}
+                            step="any"
+                            value={limitValue}
+                            onChange={(e) => setLimitValue(e.target.value)}
+                            disabled={submitting}
+                          />
+                          <select
+                            aria-label="Единица лимита"
+                            value={limitUnit}
+                            onChange={(e) => setLimitUnit(e.target.value)}
+                            disabled={submitting}
+                          >
+                            <option value="MB">МБ</option>
+                            <option value="GB">ГБ</option>
+                            <option value="TB">ТБ</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <Label htmlFor="createTrafficPeriod">Сброс счётчика</Label>
                         <select
-                          aria-label="Единица лимита"
-                          className={cn(
-                            'rounded-md border border-input bg-background px-2 text-sm',
-                            fieldClass,
-                            'w-[5.5rem] shrink-0',
-                          )}
-                          value={limitUnit}
-                          onChange={(e) => setLimitUnit(e.target.value)}
+                          id="createTrafficPeriod"
+                          value={limitPeriodDays}
+                          onChange={(e) => setLimitPeriodDays(e.target.value)}
                           disabled={submitting}
                         >
-                          <option value="MB">МБ</option>
-                          <option value="GB">ГБ</option>
-                          <option value="TB">ТБ</option>
+                          <option value="">Без сброса</option>
+                          <option value="1">Каждый день</option>
+                          <option value="7">Каждый понедельник</option>
+                          <option value="30">Каждый месяц</option>
                         </select>
                       </div>
                     </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="createTrafficPeriod" className="lg:text-base">
-                        Период
-                      </Label>
-                      <select
-                        id="createTrafficPeriod"
-                        className={cn(
-                          'w-full rounded-md border border-input bg-background px-3 text-sm',
-                          fieldClass,
-                        )}
-                        value={limitPeriodDays}
-                        onChange={(e) => setLimitPeriodDays(e.target.value)}
-                        disabled={submitting}
-                      >
-                        <option value="">Всё время (без сброса)</option>
-                        <option value="1">1 день (календарный)</option>
-                        <option value="7">7 дней (пн–вс)</option>
-                        <option value="30">30 дней (месяц)</option>
-                      </select>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className={cn('grid gap-4', isAdmin ? 'md:grid-cols-2' : 'grid-cols-1')}>
-              {isAdmin && (
-                <div className="space-y-2">
-                  <Label htmlFor="createAccessUntil" className="lg:text-base">
-                    Доступ до
-                  </Label>
-                  <DatePickerField
-                    id="createAccessUntil"
-                    value={accessUntilDate}
-                    onChange={setAccessUntilDate}
-                    disabled={submitting}
-                    fromDate={panelToday()}
-                  />
-                  <p className={hintClass}>Необязательно. Одна дата для всех выбранных конфигураций.</p>
+                  )}
                 </div>
-              )}
-              <div className="space-y-2">
-                <Label htmlFor="createDescription" className="lg:text-base">
-                  Описание
-                </Label>
-                <Input
-                  id="createDescription"
-                  className={fieldClass}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Необязательно"
-                  disabled={submitting}
-                />
-              </div>
-            </div>
-
-            {isAdmin && (
-              <ConfigOwnerSelect
-                id="createConfigOwner"
-                users={panelUsers}
-                value={ownerId}
-                onChange={setOwnerId}
-                disabled={submitting}
-                description="Владелец увидит все созданные конфигурации этого профиля."
-              />
+              </>
             )}
           </div>
-
-          <DialogFooter className="shrink-0 gap-2 border-t px-4 py-3 sm:gap-0 sm:px-6 sm:py-4 lg:px-8 lg:py-5 xl:px-10">
-            <Button
-              type="button"
-              variant="outline"
-              className="lg:h-11 lg:px-5 lg:text-base xl:h-12"
-              onClick={closeForm}
-              disabled={submitting}
-            >
-              Отмена
+          <footer>
+            <Button type="button" variant="ghost" onClick={closeForm} disabled={submitting}>
+              {completed.length ? 'Закрыть' : 'Отмена'}
             </Button>
-            <Button
-              type="submit"
-              className="lg:h-11 lg:px-5 lg:text-base xl:h-12"
-              disabled={submitting || haReplicaReadonly || selectedProtocols.length === 0}
-            >
+            <Button type="submit" disabled={submitting || haReplicaReadonly || !selectedProtocols.length}>
               {submitting ? (
                 <>
-                  <Loader2 size={16} className="animate-spin lg:h-[18px] lg:w-[18px]" />
-                  Создание...
+                  <Loader2 size={16} className="animate-spin" />
+                  Создание…
                 </>
               ) : (
                 <>
-                  <Plus size={16} className="lg:h-[18px] lg:w-[18px]" />
+                  <Plus size={16} />
                   {createLabel}
                 </>
               )}
             </Button>
-          </DialogFooter>
+          </footer>
         </form>
       </DialogContent>
     </Dialog>

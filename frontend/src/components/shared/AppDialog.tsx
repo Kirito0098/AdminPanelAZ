@@ -15,14 +15,14 @@ const sizeClasses: Record<DialogSize, string> = {
   sm: 'max-w-sm',
   md: 'max-w-md',
   lg: 'max-w-lg',
-  xl: 'max-w-5xl w-[min(96vw,64rem)]',
+  xl: 'max-w-5xl w-[min(100vw-24px,64rem)]',
 }
 
 const heightClasses: Record<DialogSize, string> = {
   sm: 'max-h-[min(90dvh,36rem)]',
   md: 'max-h-[min(90dvh,40rem)]',
   lg: 'max-h-[min(90dvh,44rem)]',
-  xl: 'max-h-[min(94dvh,56rem)]',
+  xl: 'max-h-[min(92dvh,56rem)]',
 }
 
 interface AppDialogProps {
@@ -57,8 +57,9 @@ export default function AppDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        data-size={size}
         className={cn(
-          'flex flex-col gap-0 overflow-hidden p-0',
+          'relay-app-dialog flex flex-col gap-0 overflow-hidden p-0',
           heightClasses[size],
           sizeClasses[size],
           className,

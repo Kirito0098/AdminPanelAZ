@@ -1,0 +1,587 @@
+.aw-page {
+  --aw-line: 1px solid hsl(var(--border));
+  font-size: 14px;
+}
+.aw-nets,
+.aw-help {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.aw-page .aw-tabs {
+  display: flex;
+  justify-content: flex-start;
+  background: none;
+  padding: 0;
+  gap: 19px;
+  border-radius: 0;
+  border-bottom: var(--aw-line);
+  width: 100%;
+  height: auto;
+  overflow: auto;
+}
+.aw-tabs [role='tab'] {
+  flex: none;
+  border-radius: 0;
+  background: none !important;
+  box-shadow: none !important;
+  padding: 12px 0;
+  border-bottom: 2px solid transparent;
+  font-size: 13px;
+}
+.aw-tabs [role='tab'][data-state='active'] {
+  color: hsl(var(--primary));
+  border-color: currentColor;
+}
+.aw-page [role='tabpanel'] {
+  min-width: 0;
+  animation: aw-in 0.16s ease-out;
+}
+.aw-page pre,
+.aw-page code,
+[data-aw-dialog] pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.aw-page [role='tabpanel'] h2,
+.aw-page [role='tabpanel'] h3 {
+  font-size: 16px;
+}
+@keyframes aw-in {
+  from {
+    opacity: 0.5;
+    transform: translateY(3px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-page [role='tabpanel'] {
+    animation: none;
+  }
+}
+@media (max-width: 1020px) {
+  .aw-nets,
+  .aw-help {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 650px) {
+  .aw-page .az-tools {
+    gap: 5px;
+  }
+  .aw-page .az-tools > *:is(a, button) {
+    padding: 0 6px;
+    font-size: 11px;
+  }
+  .aw-net {
+    padding: 10px;
+  }
+  .aw-net span {
+    font-size: 11px;
+  }
+  .aw-net code {
+    font-size: 12px;
+  }
+  .aw-page .aw-tabs {
+    gap: 11px;
+  }
+  .aw-tabs [role='tab'] {
+    font-size: 12px;
+  }
+  .aw-tabs svg {
+    display: none;
+  }
+  .aw-page td,
+  .aw-page th {
+    padding: 6px;
+    font-size: 12px;
+  }
+}
+.aw-desk {
+  display: grid;
+  gap: 14px;
+  --soft: hsl(var(--muted-foreground));
+  --accent: hsl(var(--primary));
+}
+.aw-tabs [role='tab'] {
+  gap: 6px;
+}
+.aw-desk svg {
+  width: 16px;
+  height: 16px;
+}
+.aw-box,
+.aw-remind,
+.aw-pre {
+  min-width: 0;
+  background: hsl(var(--card));
+  border: 1px solid hsl(var(--border));
+  border-radius: 13px;
+  padding: 15px 19px;
+}
+.aw-desk :is(header, h2, .aw-row, .aw-line, .aw-vol, .aw-vol span, a, summary) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aw-box header,
+.aw-row,
+.aw-line {
+  justify-content: space-between;
+}
+.aw-desk .aw-box h2,
+.aw-desk summary {
+  font-size: 14px;
+  font-weight: 600;
+}
+.aw-desk :is(h2, summary) svg,
+.aw-desk a,
+.aw-desk .aw-row button,
+.aw-pre a {
+  color: hsl(var(--primary));
+}
+.aw-desk :is(p, small),
+.aw-pre span,
+.aw-ports {
+  display: block;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  line-height: 1.55;
+}
+.aw-desk p {
+  margin-top: 4px;
+}
+.aw-row {
+  font-size: 13px;
+  padding-top: 10px;
+  overflow-wrap: anywhere;
+}
+.aw-box header + .aw-row,
+.aw-row:has(h2) {
+  border-top: var(--aw-line);
+  margin-top: 12px;
+}
+.aw-line,
+.aw-box a {
+  font-size: 12px;
+}
+.aw-install {
+  border: var(--aw-line);
+  border-radius: 12px;
+  padding: 16px;
+  background: hsl(var(--card));
+}
+.aw-install strong,
+.aw-install .aw-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aw-install strong svg {
+  color: hsl(var(--primary));
+}
+.aw-install p,
+.aw-ssh {
+  color: hsl(var(--muted-foreground));
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 6px 0 14px;
+}
+.aw-install details {
+  margin-top: 12px;
+}
+.aw-install summary {
+  cursor: pointer;
+}
+.aw-page .aw-tabs {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.aw-desk :is(header, .aw-row) {
+  flex-wrap: wrap;
+}
+.aw-page [role='tabpanel'] :is(.rounded-xl, .rounded-lg).border.bg-card {
+  box-shadow: none;
+  border-radius: 12px;
+}
+.aw-page [role='tabpanel'] :is(.rounded-xl, .rounded-lg).border.bg-card > .p-6 {
+  padding: 16px;
+}
+.aw-page [role='tabpanel'] .space-y-4:has(> .aw-profile) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 410px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.aw-page [role='tabpanel'] .space-y-4:has(> .aw-profile) > * {
+  min-width: 0;
+  margin: 0;
+}
+.aw-page [role='tabpanel'] .space-y-4:has(> .aw-profile) > :not(.aw-profile) {
+  grid-column: 1/-1;
+}
+.aw-page :is(.aw-install, .aw-box, .aw-profile) {
+  overflow-wrap: anywhere;
+}
+.aw-page :is(.aw-install, .aw-box, .aw-profile) button:not([role='switch']) {
+  max-width: 100%;
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+}
+
+.aw-panels {
+  --soft: hsl(var(--muted-foreground));
+  --accent: hsl(var(--primary));
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.aw-panels
+  :is(header, h2, footer, .aw-buttons, summary, .aw-summary, .aw-filters, .aw-filters label, li, .aw-note strong) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.aw-panels :is(header, footer, .aw-summary, .aw-filters, .aw-buttons) {
+  flex-wrap: wrap;
+}
+.aw-panels :is(header, .aw-filters, summary, .aw-facts div) {
+  justify-content: space-between;
+}
+.aw-panels :is(h2, .aw-note strong) svg,
+.aw-panels a:not([class]),
+.aw-guide details > button {
+  color: var(--accent);
+}
+.aw-panels svg {
+  height: 16px;
+  width: 16px;
+  flex-shrink: 0;
+}
+.aw-panels .aw-box h2 {
+  font-size: 15px;
+  font-weight: 600;
+}
+.aw-panels .aw-box {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.aw-panels header {
+  min-height: 36px;
+}
+.aw-panels :is(p, dt, small, .aw-summary) {
+  color: var(--soft);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.aw-panels small {
+  font-size: 12px;
+}
+.aw-panels :is(.aw-facts, footer, .aw-summary, .aw-list, .aw-note, ul) {
+  border-top: var(--aw-line);
+}
+.aw-facts div {
+  display: flex;
+  gap: 14px;
+  padding: 8px 0;
+}
+.aw-facts dd {
+  font-weight: 550;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.aw-facts div:first-child,
+.aw-panels :is(footer, ul, .aw-note) {
+  padding-top: 14px;
+}
+.aw-panels :is(.aw-note, footer) {
+  margin-top: auto;
+}
+.aw-note p,
+.aw-panels header p {
+  margin-top: 5px;
+}
+.aw-panels li {
+  padding: 5px 0;
+}
+.aw-panels li svg,
+.aw-diff code {
+  color: #39c790;
+}
+.aw-panels .aw-summary {
+  padding: 14px 0 2px;
+  gap: 8px 23px;
+}
+.aw-summary b {
+  margin-left: 5px;
+  color: hsl(var(--foreground));
+}
+.aw-filters label:first-child {
+  padding: 9px 12px;
+  border: var(--aw-line);
+  background: hsl(var(--background));
+  border-radius: 8px;
+  flex: 1;
+  max-width: 380px;
+  color: var(--soft);
+}
+.aw-filters label:focus-within {
+  outline: 2px solid var(--accent);
+}
+.aw-filters input {
+  min-width: 0;
+  background: transparent;
+  accent-color: var(--accent);
+}
+.aw-filters input[type='search'] {
+  width: 100%;
+  outline: none;
+  color: hsl(var(--foreground));
+}
+.aw-panels summary {
+  cursor: pointer;
+  font-weight: 550;
+  padding: 13px 0;
+  list-style: none;
+}
+.aw-panels summary svg {
+  color: var(--soft);
+  transition: transform 0.15s;
+}
+.aw-panels details[open] summary svg {
+  transform: rotate(180deg);
+}
+.aw-panels details + details,
+.aw-guide details {
+  border-top: var(--aw-line);
+}
+.aw-panels details[open] {
+  padding-bottom: 13px;
+}
+.aw-panels details[open]:last-child {
+  padding-bottom: 0;
+}
+.aw-client summary b {
+  margin-right: auto;
+  min-width: 0;
+}
+.aw-client summary span {
+  font-size: 12px;
+  color: var(--soft);
+}
+.aw-diff {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.aw-diff code {
+  font-size: 12px;
+  background: hsl(var(--background));
+  padding: 5px 9px;
+  border-radius: 6px;
+}
+.aw-diff code.minus {
+  color: #ff9979;
+}
+.aw-guide {
+  align-items: start;
+}
+.aw-guide .aw-box {
+  gap: 0;
+}
+.aw-guide header,
+.aw-guide p,
+.aw-guide .aw-box > button {
+  margin-bottom: 13px;
+}
+.aw-guide pre {
+  font-size: 12px;
+  padding: 12px;
+  background: hsl(var(--background));
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+.aw-guide .aw-example {
+  border: 0;
+  border-top: var(--aw-line);
+  padding: 0;
+  border-radius: 0;
+  font-size: 13px;
+}
+.aw-guide .aw-example > summary:after {
+  content: '＋';
+}
+.aw-guide .aw-example[open] > summary:after {
+  content: '−';
+}
+.aw-guide .aw-example[open] {
+  padding-bottom: 14px;
+}
+.aw-panels .aw-summary {
+  gap: 9px 22px;
+}
+@media (max-width: 650px) {
+  .aw-panels .aw-box {
+    padding: 14px;
+  }
+  .aw-panels .aw-buttons button {
+    padding: 0 10px;
+    font-size: 12px;
+  }
+  .aw-panels .aw-summary {
+    gap: 6px 12px;
+  }
+  .aw-panels .aw-summary span {
+    font-size: 12px;
+  }
+  .aw-panels .aw-filters {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .aw-panels :is(footer, .aw-buttons) {
+    gap: 7px;
+  }
+}
+[role='dialog'][data-aw-dialog] {
+  width: min(640px, calc(100vw - 24px));
+  padding: 0;
+  gap: 0;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 28px);
+  overflow: hidden;
+  border-radius: 15px;
+}
+[data-aw-dialog] > div:first-child {
+  padding: 18px 56px 16px 20px;
+  text-align: left;
+  border-bottom: 1px solid hsl(var(--border));
+}
+[data-aw-dialog] > div:nth-child(2) {
+  overflow: auto;
+  min-width: 0;
+  padding: 16px 20px;
+  overscroll-behavior: contain;
+}
+[data-aw-dialog] .aw-foot {
+  border-top: 1px solid hsl(var(--border));
+  padding: 14px 20px;
+  display: flex;
+  flex-flow: row wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+[data-aw-dialog] .aw-foot button {
+  margin: 0;
+}
+[data-aw-dialog] .aw-log {
+  min-height: 60px;
+  max-height: 145px;
+  background: hsl(var(--card));
+}
+[data-aw-dialog] .aw-ports {
+  min-width: 0;
+}
+[data-aw-dialog] .aw-ports input {
+  height: 36px;
+  font-size: 14px;
+}
+@media (max-width: 500px) {
+  .aw-long {
+    display: none;
+  }
+  .aw-short {
+    display: inline;
+  }
+  .aw-page .aw-tabs {
+    gap: 0;
+    justify-content: space-between;
+  }
+  .aw-page .aw-tabs [role='tab'] {
+    font-size: clamp(10px, 3vw, 12px);
+  }
+  [data-aw-dialog] > div:nth-child(2),
+  [data-aw-dialog] .aw-foot {
+    padding: 12px 14px;
+  }
+  [data-aw-dialog] .aw-foot button {
+    font-size: 12px;
+    padding: 0 10px;
+  }
+  [data-aw-dialog] > div:first-child {
+    padding: 14px 56px 12px 14px;
+  }
+}
+.aw-facts dt {
+  flex: none;
+  max-width: 48%;
+}
+.aw-facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.aw-desk {
+  --accent: hsl(var(--primary));
+  --soft: hsl(var(--muted-foreground));
+}
+.aw-vol,
+.aw-vol span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aw-vol svg {
+  height: 16px;
+  width: 16px;
+}
+.aw-remind button {
+  color: var(--accent);
+  border: var(--aw-line);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.aw-remind strong {
+  font-size: 14px;
+}
+.aw-vol {
+  margin: 16px 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.aw-vol span:first-child svg {
+  color: var(--accent);
+}
+.aw-vol span + span svg {
+  color: #84acf0;
+}
+.aw-vol small {
+  margin-left: auto;
+  font-weight: 400;
+}
+.aw-plot {
+  height: 56px;
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+}
+.aw-plot button {
+  position: relative;
+  flex: 1;
+  background: linear-gradient(to top, #84acf0 17%, transparent 17% 21%, var(--accent) 21%);
+  border-radius: 3px 3px 0 0;
+  opacity: 0.76;
+}
+.aw-plot button[data-hot='true'] {
+  opacity: 1;
+  outline: 1px solid currentColor;
+}
+
+html:not(.dark) .aw-panels li svg,
+html:not(.dark) .aw-diff code {color: hsl(var(--success))}
+html:not(.dark) .aw-diff code.minus {color: hsl(var(--destructive))}
+html:not(.dark) .aw-vol span + span svg {color: #255dae}

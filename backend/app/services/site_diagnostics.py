@@ -6,8 +6,10 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from time import perf_counter_ns
 from typing import Literal
 
 from app.services.firewall_tools_check import apt_install_hint, check_firewall_tools
@@ -19,6 +21,7 @@ from app.services.nginx_default_deny import (
 )
 
 Status = Literal["ok", "warn", "fail"]
+DiagnosticStep = Literal["systemd", "files", "https", "port", "http", "nginx", "firewall"]
 RunCategory = Literal["systemd", "files", "https", "port", "http", "nginx", "firewall", "summary"]
 RunCmd = Callable[[list[str], float], subprocess.CompletedProcess]
 
@@ -99,7 +102,9 @@ class DiagnosticsContext:
 class DiagnosticsReport:
     results: list[CheckResult] = field(default_factory=list)
     recommended_commands: list[str] = field(default_factory=list)
+    selected_steps: frozenset[DiagnosticStep] | None = None
     _current_category: RunCategory = field(default="summary", repr=False, compare=False)
+    step_times_ms: dict[str, float] = field(default_factory=dict, compare=False)
 
     @property
     def ok_count(self) -> int:
@@ -190,8 +195,12 @@ def _env_bool(value: str | None) -> bool:
     return (value or "").lower() in ("1", "true", "yes", "on")
 
 
-def _set_category(report: DiagnosticsReport, category: RunCategory) -> None:
+@contextmanager
+def _timed_step(report: DiagnosticsReport, category: RunCategory) -> Iterator[None]:
     report._current_category = category
+    start = perf_counter_ns()
+    yield
+    report.step_times_ms[category] = round((perf_counter_ns() - start) / 1_000_000, 3)
 
 
 def _append_result(report: DiagnosticsReport, result: CheckResult) -> None:
@@ -261,10 +270,13 @@ def report_to_dict(report: DiagnosticsReport, ctx: DiagnosticsContext) -> dict:
     steps = []
     for step_def in RUNBOOK_STEPS:
         step_id = step_def["id"]
+        if report.selected_steps is not None and step_id != "summary" and step_id not in report.selected_steps:
+            continue
         step_results = by_category.get(step_id, [])
         steps.append(
             {
                 **step_def,
+                "duration_ms": report.step_times_ms.get(step_id),
                 "status": _step_status(step_results),
                 "checks": [check_result_to_dict(r) for r in step_results],
             }
@@ -1059,31 +1071,41 @@ def run_site_diagnostics(
     ctx: DiagnosticsContext,
     *,
     run_cmd: RunCmd | None = None,
+    steps: frozenset[DiagnosticStep] | None = None,
 ) -> DiagnosticsReport:
     """Последовательная диагностика запуска сайта."""
     runner = run_cmd or _default_run_cmd
-    report = DiagnosticsReport()
+    if steps is not None and not steps:
+        raise ValueError("At least one diagnostic step must be selected")
+    report = DiagnosticsReport(selected_steps=steps)
 
     env_path = os.path.join(ctx.backend_dir(), ".env")
     env = _read_env_file(env_path) if os.path.isfile(env_path) else {}
 
-    _set_category(report, "systemd")
-    _check_systemd(ctx, env, report, runner)
-    _set_category(report, "files")
-    env = _check_project_files(ctx, report)
-    _set_category(report, "https")
-    _check_https(env, report)
-    _set_category(report, "port")
-    _check_port(env, report, runner)
-    _set_category(report, "http")
-    _check_http_probe(env, report, runner)
-    _set_category(report, "nginx")
-    _check_nginx(env, report, runner)
-    _check_ip_access(ctx, env, report, runner)
-    _set_category(report, "firewall")
-    _check_firewall_tools(report, runner)
-    _set_category(report, "summary")
-    _build_summary(report, ctx)
+    if steps is None or "systemd" in steps:
+        with _timed_step(report, "systemd"):
+            _check_systemd(ctx, env, report, runner)
+    if steps is None or "files" in steps:
+        with _timed_step(report, "files"):
+            env = _check_project_files(ctx, report)
+    if steps is None or "https" in steps:
+        with _timed_step(report, "https"):
+            _check_https(env, report)
+    if steps is None or "port" in steps:
+        with _timed_step(report, "port"):
+            _check_port(env, report, runner)
+    if steps is None or "http" in steps:
+        with _timed_step(report, "http"):
+            _check_http_probe(env, report, runner)
+    if steps is None or "nginx" in steps:
+        with _timed_step(report, "nginx"):
+            _check_nginx(env, report, runner)
+            _check_ip_access(ctx, env, report, runner)
+    if steps is None or "firewall" in steps:
+        with _timed_step(report, "firewall"):
+            _check_firewall_tools(report, runner)
+    with _timed_step(report, "summary"):
+        _build_summary(report, ctx)
 
     return report
 

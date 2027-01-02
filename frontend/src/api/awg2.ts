@@ -45,6 +45,8 @@ export async function applyAwg2Obfuscation(payload: {
 export function openAwg2InstallStream(
   options: {
     mode: 'install' | 'update'
+    ports?: [number, number]
+    expectedNodeId?: number | null
     preset?: string
     template?: string
     mtu?: number | null
@@ -53,6 +55,11 @@ export function openAwg2InstallStream(
   onError?: (message: string) => void,
 ): StreamHandle {
   const params: Record<string, string> = { mode: options.mode }
+  if (options.expectedNodeId != null) params.expected_node_id = String(options.expectedNodeId)
+  if (options.mode === 'install' && options.ports) {
+    params.az_port = String(options.ports[0])
+    params.vpn_port = String(options.ports[1])
+  }
   if (options.preset?.trim()) params.preset = options.preset.trim()
   if (options.template?.trim()) params.template = options.template.trim()
   if (options.mtu != null && Number.isFinite(options.mtu)) params.mtu = String(options.mtu)
@@ -83,4 +90,14 @@ export async function refreshAwg2ClientRoutes(payload: { dry_run?: boolean }) {
 
 export function downloadAwg2Backup() {
   return apiFetchResponse('/awg2/backup', { method: 'POST' })
+}
+
+export interface Awg2TunnelTraffic {
+  received: number[]
+  sent: number[]
+  online: number
+}
+
+export function getAwg2Traffic() {
+  return apiFetch<{node_id:number,start:string,vpn:Awg2TunnelTraffic,antizapret:Awg2TunnelTraffic}>('/awg2/traffic')
 }

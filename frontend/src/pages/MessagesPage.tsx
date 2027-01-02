@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, MessageSquare } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowRight, ArrowUpRight, ChevronLeft, MessageSquare, MessagesSquare, Search, X } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiError } from '@/api/client'
-import { getMessageThreads } from '@/api/messages'
+import { getMessageThreads, setMessageStatus } from '@/api/messages'
+import { STAGES, CasePresence, useCaseProfile } from '@/components/messages/CaseTools'
 import ChatThread from '@/components/messages/ChatThread'
-import PageSectionHeader from '@/components/shared/PageSectionHeader'
+import { useFeatureModules } from '@/context/FeatureModulesContext'
 import EmptyState from '@/components/ui/EmptyState'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { formatRelative } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
@@ -18,14 +18,30 @@ const THREADS_PAGE_SIZE = 50
 const MAX_THREADS_LIMIT = 200
 const SKELETON_ROWS = ['one', 'two', 'three', 'four', 'five'] as const
 
-/** Раздел «Сообщения»: список диалогов и лента выбранного (на узких экранах — по очереди). */
+function Initials({ name }: { name: string }) {
+  const hues = [22, 169, 215, 265, 342, 44]
+  const hue = hues[Array.from(name).reduce((sum, char) => sum + char.charCodeAt(0), 0) % hues.length]
+  return (
+    <i aria-hidden className="mail-face" style={{ '--h': hue } as React.CSSProperties}>
+      {Array.from(name).slice(0, 2).join('').toUpperCase()}
+    </i>
+  )
+}
+
+/** Раздел «Обращения»: список диалогов и лента выбранного (на узких экранах — по очереди). */
 export default function MessagesPage() {
+  const { isEnabled } = useFeatureModules()
+  const profileEnabled = isEnabled('user_provisioning')
   const [searchParams, setSearchParams] = useSearchParams()
-  const selectedId = Number.parseInt(searchParams.get('user') ?? '', 10)
-  const hasSelected = Number.isFinite(selectedId) && selectedId > 0
+  const rawId = searchParams.get('user') ?? ''
+  const selectedId = /^\d+$/.test(rawId) ? Number(rawId) : 0
+  const hasSelected = Number.isSafeInteger(selectedId) && selectedId > 0
   const [threads, setThreads] = useState<MessageThread[]>([])
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
+  const [stage, setStage] = useState('')
+  const [savingStatus, setSavingStatus] = useState<number | null>(null)
+  const [statusError, setStatusError] = useState<{ id: number; text: string } | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Скелетон — только на первой загрузке: поиск и фильтр не должны дёргать список.
@@ -42,7 +58,7 @@ export default function MessagesPage() {
     return () => window.clearTimeout(timer)
   }, [search])
 
-  const filterKey = JSON.stringify([query, unreadOnly])
+  const filterKey = JSON.stringify([query, unreadOnly, stage])
   const requests = useLatestRequest(filterKey)
   const filterKeyRef = useRef('')
   const loadingMoreRef = useRef(false)
@@ -65,6 +81,7 @@ export default function MessagesPage() {
       const data = await getMessageThreads({
         q: query || undefined,
         unread: unreadOnly,
+        ...(stage !== '' ? { status: Number(stage) } : {}),
         limit,
         offset: 0,
       })
@@ -87,7 +104,7 @@ export default function MessagesPage() {
     } finally {
       if (isCurrent()) setFirstLoad(false)
     }
-  }, [filterKey, query, requests, unreadOnly])
+  }, [filterKey, query, requests, unreadOnly, stage])
 
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current || !hasMore) return
@@ -101,6 +118,7 @@ export default function MessagesPage() {
       const data = await getMessageThreads({
         q: query || undefined,
         unread: unreadOnly,
+        ...(stage !== '' ? { status: Number(stage) } : {}),
         limit: THREADS_PAGE_SIZE,
         ...(last && typeof last.last_message_id === 'number'
           ? { beforeLastMessageId: last.last_message_id }
@@ -123,24 +141,15 @@ export default function MessagesPage() {
         setLoadingMore(false)
       }
     }
-  }, [hasMore, query, requests, unreadOnly])
+  }, [hasMore, query, requests, unreadOnly, stage])
 
   useEffect(() => {
     void load()
   }, [load])
 
-  // Список диалогов освежаем раз в 30 с (тихо, только на видимой вкладке).
-  // Интервал не перезапускается от ввода в поиск: колбэк читается из ref.
-  const loadRef = useRef(load)
-  useEffect(() => {
-    loadRef.current = load
-  }, [load])
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void loadRef.current(true)
-    }, 30_000)
-    return () => window.clearInterval(timer)
-  }, [])
+  useIntervalWhenVisible(() => void load(true), 30_000, {
+    onBecomeVisible: () => void load(true),
+  })
 
   const selected = useMemo(
     () => {
@@ -155,15 +164,91 @@ export default function MessagesPage() {
     if (selected) setThreadSnapshot(selected)
   }, [selected])
 
-  const filterActive = query !== '' || unreadOnly
+  // Прямая ссылка может указывать на диалог за пределами первой страницы.
+  // Ищем по курсору, не меняя фильтры, порядок и позицию видимого списка.
+  const [lookup, setLookup] = useState<{ id: number; error?: string } | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const filterActive = stage !== '' || query !== '' || unreadOnly
+  const needsLookup = hasSelected && !selected && !firstLoad && !error && (hasMore || filterActive)
+  useEffect(() => {
+    if (!needsLookup) return
+    let cancelled = false
+    const find = async () => {
+      setLookup(null)
+      const shown = threadsRef.current
+      let cursor = filterActive ? undefined : shown[shown.length - 1]?.last_message_id
+      try {
+        while (!cancelled) {
+          const rows = await getMessageThreads({ beforeLastMessageId: cursor, limit: MAX_THREADS_LIMIT })
+          if (cancelled) return
+          const match = rows.find((thread) => thread.user_id === selectedId)
+          if (match) {
+            setThreadSnapshot(match)
+            return
+          }
+          const next = rows[rows.length - 1]?.last_message_id
+          if (rows.length < MAX_THREADS_LIMIT || !next || (cursor && next >= cursor)) break
+          cursor = next
+        }
+        if (!cancelled) setLookup({ id: selectedId })
+      } catch (err) {
+        if (!cancelled) {
+          setLookup({ id: selectedId, error: err instanceof ApiError ? err.message : 'Не удалось загрузить диалог' })
+        }
+      }
+    }
+    void find()
+    return () => { cancelled = true }
+  }, [needsLookup, selectedId, filterActive, attempt])
+  const finding = needsLookup && lookup?.id !== selectedId
+  const threadError = error || (needsLookup && lookup?.id === selectedId ? lookup.error : null)
+  const firstUnread = threads.find((thread) => thread.unread_count > 0)
+
+  const profile = useCaseProfile(profileEnabled ? selected?.user_id : undefined)
+  const updateStatus = async (id: number, status: number) => {
+    setStatusError(null)
+    setSavingStatus(id)
+    try {
+      await setMessageStatus(id, status)
+      setThreadSnapshot((prev) => prev?.user_id === id ? { ...prev, status } : prev)
+      setThreads((prev) => prev.map((row) => row.user_id === id ? { ...row, status } : row))
+      await load(true)
+    } catch (err) {
+      setStatusError({ id, text: err instanceof ApiError ? err.message : 'Не удалось изменить статус' })
+    } finally {
+      setSavingStatus(null)
+    }
+  }
 
   const resetFilters = () => {
     setSearch('')
     setQuery('')
+    setStage('')
     setUnreadOnly(false)
   }
 
-  const openThread = (userId: number | null) => {
+  const backButton = useRef<HTMLButtonElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
+  const threadOpener = useRef<HTMLButtonElement | null>(null)
+  const focusAfterNavigation = useRef(false)
+  useLayoutEffect(() => {
+    if (!focusAfterNavigation.current) return
+    focusAfterNavigation.current = false
+    if (hasSelected) {
+      if (backButton.current?.offsetParent) backButton.current.focus()
+    } else {
+      const opener = threadOpener.current
+      const target = opener?.isConnected ? opener : searchInput.current
+      target?.focus({ preventScroll: true })
+      threadOpener.current = null
+    }
+  }, [selectedId, hasSelected])
+
+  const openThread = (userId: number | null, opener?: HTMLButtonElement) => {
+    if (userId !== selectedId) {
+      if (userId !== null) threadOpener.current = opener ?? null
+      focusAfterNavigation.current = userId !== null || Boolean(backButton.current?.offsetParent)
+    }
     const next = new URLSearchParams(searchParams)
     if (userId === null) next.delete('user')
     else next.set('user', String(userId))
@@ -179,39 +264,41 @@ export default function MessagesPage() {
   }, [load])
 
   return (
-    <div className="flex h-[calc(100dvh-9rem)] min-h-[24rem] flex-col gap-3">
-      <PageSectionHeader
-        card
-        icon={MessageSquare}
-        title="Сообщения"
-        description="Личные сообщения администраторов и абонентов."
-      />
-
-      <div className="flex min-h-0 flex-1 gap-3">
-        <aside
-          className={cn(
-            'w-full min-w-0 flex-col gap-2 md:flex md:max-w-xs',
-            hasSelected ? 'hidden md:flex' : 'flex',
-          )}
-        >
-          <div className="flex items-center gap-2">
-            <Input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Поиск по логину"
-              aria-label="Поиск по логину"
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant={unreadOnly ? 'default' : 'outline'}
-              aria-pressed={unreadOnly}
-              onClick={() => setUnreadOnly((prev) => !prev)}
-            >
-              Непрочитанные
-            </Button>
+    <div className="mail">
+      <div className="mail-frame">
+        <aside className={cn('min-w-0 flex-col', hasSelected ? 'hidden md:flex' : 'flex')}>
+          <div className="mail-tools">
+            <section className="case-filter">
+              <h1>Обращения</h1>
+              <select aria-label="Фильтр по статусу" value={stage} onChange={(e) => setStage(e.target.value)}>
+                <option value="">Все статусы</option>
+                {STAGES.map((name, i) => <option key={name} value={i}>{name}</option>)}
+              </select>
+            </section>
+            <div className="mail-search">
+              <Search size={16} aria-hidden />
+              <input
+                ref={searchInput}
+                value={search}
+                maxLength={64}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Поиск по логину"
+                aria-label="Поиск по логину"
+              />
+              {search && (
+                <button type="button" aria-label="Очистить поиск" onClick={() => setSearch('')}>
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+            <div className="mail-filters" role="group" aria-label="Фильтр диалогов">
+              <button type="button" aria-pressed={!unreadOnly} onClick={() => setUnreadOnly(false)}>Все</button>
+              <button type="button" aria-pressed={unreadOnly} onClick={() => setUnreadOnly(true)}>
+                Непрочитанные
+              </button>
+            </div>
           </div>
-          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto rounded-lg border p-1">
+          <div className="mail-list" aria-label="Диалоги" role="region">
             {firstLoad && (
               <div className="space-y-1 p-1" role="status" aria-label="Загрузка диалогов">
                 {SKELETON_ROWS.map((row) => (
@@ -234,7 +321,10 @@ export default function MessagesPage() {
                 />
               ) : (
                 <p className="p-2 text-xs text-muted-foreground">
-                  Диалогов пока нет. Чтобы написать первым, откройте карточку абонента → «Сообщения».
+                  Диалогов пока нет.
+                  {profileEnabled && (
+                    <> Чтобы написать первым, откройте <Link to="/users" className="text-primary underline">карточку абонента</Link>.</>
+                  )}
                 </p>
               )
             )}
@@ -243,27 +333,25 @@ export default function MessagesPage() {
                 <button
                   key={thread.user_id}
                   type="button"
-                  onClick={() => openThread(thread.user_id)}
-                  className={cn(
-                    'flex w-full flex-col gap-0.5 rounded-lg px-2 py-2 text-left hover:bg-muted/60',
-                    thread.user_id === selectedId && 'bg-muted',
-                  )}
+                  onClick={(event) => openThread(thread.user_id, event.currentTarget)}
+                  className="mail-row"
+                  aria-current={thread.user_id === selectedId}
                 >
-                  <span className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium">{thread.username}</span>
-                    {thread.unread_count > 0 && (
-                      <Badge variant="destructive" className="text-[10px]">
-                        {thread.unread_count > 9 ? '9+' : thread.unread_count}
-                      </Badge>
-                    )}
-                    <span className="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground">
-                      {formatRelative(thread.last_at)}
-                    </span>
-                  </span>
-                  <span className="block w-full truncate text-xs text-muted-foreground">
+                  <Initials name={thread.username} />
+                  <strong>{thread.username}</strong>
+                  <small className="case-stage" data-stage={thread.status ?? 0}>
+                    {STAGES[thread.status ?? 0]}
+                  </small>
+                  <time dateTime={thread.last_at}>{formatRelative(thread.last_at)}</time>
+                  <span>
                     {thread.last_direction === 'out' ? 'Админ: ' : ''}
                     {thread.last_text}
                   </span>
+                  {thread.unread_count > 0 && (
+                    <b title={`Непрочитанных сообщений — ${thread.unread_count}`}>
+                      {thread.unread_count > 9 ? '9+' : thread.unread_count}
+                    </b>
+                  )}
                 </button>
               ))}
             {!firstLoad && hasMore && (
@@ -297,49 +385,69 @@ export default function MessagesPage() {
         >
           {hasSelected ? (
             <>
-              <div className="flex items-center gap-2">
+              <div className="mail-head">
+                <h1 className="sr-only md:hidden">Обращения</h1>
                 <Button
                   type="button"
                   size="sm"
                   variant="ghost"
                   className="md:hidden"
+                  ref={backButton}
                   onClick={() => openThread(null)}
                   aria-label="Назад к списку диалогов"
                 >
                   <ChevronLeft size={16} />
                 </Button>
-                <MessageSquare size={16} aria-hidden />
-                {selected ? (
-                  <Link
-                    to={`/users/${selected.user_id}`}
-                    title="Открыть карточку абонента"
-                    className="truncate text-sm font-medium text-primary underline-offset-4 hover:underline"
-                  >
-                    {selected.username}
+                {selected && <Initials name={selected.username} />}
+                {selected && profileEnabled ? (
+                  <Link to={`/users/${selected.user_id}`} state={{ fromMessages: true }} title="Открыть карточку абонента">
+                    <span className="truncate">{selected.username}</span>
+                    <ArrowUpRight size={14} className="shrink-0" />
                   </Link>
                 ) : (
                   <span className="truncate text-sm font-medium">
-                    {firstLoad ? 'Загрузка…' : `Абонент #${selectedId}`}
+                    {selected?.username ?? (firstLoad || finding ? 'Загрузка…' : `Абонент #${selectedId}`)}
                   </span>
                 )}
+                {selected && (
+                  <div className="case-head">
+                    <CasePresence profile={profile} />
+                    <select
+                      aria-label="Статус обращения"
+                      data-stage={selected.status ?? 0}
+                      value={selected.status ?? 0}
+                      disabled={savingStatus != null}
+                      onChange={(e) => void updateStatus(selectedId, Number(e.target.value))}
+                    >
+                      {STAGES.map((name, i) => <option key={name} value={i}>{name}</option>)}
+                    </select>
+                  </div>
+                )}
               </div>
-              {firstLoad && !selected ? (
-                <p className="text-xs text-muted-foreground">Загрузка…</p>
+              {statusError?.id === selectedId && <p role="alert" className="px-4 py-2 text-sm text-destructive">{statusError.text}</p>}
+              {(firstLoad || finding) && !selected ? (
+                <p className="p-4 text-xs text-muted-foreground" role="status">Загрузка…</p>
               ) : selected ? (
                 <ChatThread
                   key={selected.user_id}
                   userId={selectedId}
+                  support={{
+                    username: selected.username, profile, profileEnabled,
+                    portalEnabled: isEnabled('client_portal'),
+                    monitoringEnabled: isEnabled('logs_dashboard') || isEnabled('traffic_sync') || isEnabled('server_monitor'),
+                    trafficEnabled: isEnabled('traffic_sync'),
+                  }}
                   onSent={handleSent}
                   onRead={handleRead}
                 />
-              ) : error ? (
+              ) : threadError ? (
                 <div className="flex flex-1 items-center justify-center rounded-lg border">
                   <EmptyState
                     icon={MessageSquare}
                     title="Не удалось открыть диалог"
-                    description={error}
+                    description={threadError}
                     action={
-                      <Button type="button" size="sm" variant="outline" onClick={() => void load()}>
+                      <Button type="button" size="sm" variant="outline" onClick={() => error ? void load() : setAttempt((n) => n + 1)}>
                         Повторить
                       </Button>
                     }
@@ -362,11 +470,16 @@ export default function MessagesPage() {
             </>
           ) : (
             <div className="flex flex-1 items-center justify-center rounded-lg border">
-              <EmptyState
-                icon={MessageSquare}
-                title="Выберите диалог"
-                description="Откройте диалог из списка слева, чтобы прочитать сообщения."
-              />
+              <div className="mail-start">
+                <MessagesSquare size={38} strokeWidth={1.5} aria-hidden />
+                <h2>Выберите диалог</h2>
+                <p>Здесь появится переписка с абонентом.</p>
+                {firstUnread && (
+                  <button type="button" onClick={() => openThread(firstUnread.user_id)}>
+                    Открыть первое непрочитанное <ArrowRight size={15} />
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </section>

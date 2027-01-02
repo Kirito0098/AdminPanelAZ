@@ -152,7 +152,7 @@ fu_step_backup() {
     fu_row backup пропущен "нет панели"
     return 0
   fi
-  panel_backup --no-prune --keep-running
+  APAZ_PRE_UPDATE_BACKUP=1 panel_backup --no-prune --keep-running
   fu_row backup ok "${PANEL_LAST_BACKUP##*/}"
 }
 
@@ -812,6 +812,7 @@ full_update_main() {
     up_render "$preview_rev"
     return 0
   fi
+  panel_update_lock || return 1
   if [[ "$server_only" == true ]]; then
     if [[ -z "$only" ]]; then
       FU_STEPS=(apt systemd nginx firewall ddns)

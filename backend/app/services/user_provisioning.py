@@ -9,6 +9,7 @@ never the active node.
 
 from __future__ import annotations
 
+import hashlib
 import httpx
 import json
 import threading
@@ -443,6 +444,62 @@ def is_in_plan_config(db: Session, user: User, config: VpnConfig) -> bool:
         .first()
         is not None
     )
+
+
+def user_delete_preview(
+    db: Session, ids: list[int], revision: str | None = None, *,
+    bulk_scope: tuple[int, int | None] | None = None,
+    per_user: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Snapshot of primary configs only. Mirrors cleanup rules without contacting nodes."""
+    users = {u.id: u for u in db.query(User).filter(User.id.in_(ids)).populate_existing()}
+    if not ids or len(users) != len(ids):
+        raise HTTPException(409, "Список абонентов изменился. Обновите страницу.")
+    snapshot = [
+        (u.id, u.username, u.role.value, u.client_base_name, u.plan_config_indexes,
+         u.desired_protocols, u.provision_state, str(u.created_at))
+        for u in sorted(users.values(), key=lambda item: item.id)
+    ]
+    configs = (
+        db.query(VpnConfig)
+        .filter(VpnConfig.owner_id.in_(ids))
+        .order_by(VpnConfig.id)
+        .populate_existing()
+    )
+    items = []
+    profiles = {uid: [] for uid in ids}
+    for cfg in configs:
+        owner = users[cfg.owner_id]
+        if cfg.ha_primary_config_id is not None:
+            if bulk_scope is not None:
+                profiles[cfg.owner_id].append((cfg.id, cfg.node_id, cfg.ha_primary_config_id, cfg.sync_group_id,
+                                               cfg.client_name, cfg.vpn_type.value, str(cfg.created_at)))
+            continue
+        remove = (bulk_scope is None and not user_has_plan(owner)) or is_in_plan_config(db, owner, cfg)
+        items.append((cfg.id, cfg.owner_id, cfg.node_id, cfg.client_name, cfg.vpn_type.value, remove))
+        profiles[cfg.owner_id].append((*items[-1], cfg.sync_group_id, str(cfg.created_at)))
+    if bulk_scope is None:
+        digest = hashlib.sha256(json.dumps([snapshot, items]).encode()).hexdigest()
+    else:
+        # A legacy preview allowed deletion of every unmanaged profile. Never reuse it.
+        revisions = {
+            row[0]: hashlib.sha256(json.dumps(["bulk-transfer-v2", bulk_scope, row, profiles[row[0]]]).encode()).hexdigest()
+            for row in snapshot
+        }
+        if per_user is not None:
+            per_user.update(revisions)
+        digest = hashlib.sha256(json.dumps(revisions).encode()).hexdigest()
+    if revision is not None and revision != digest:
+        raise HTTPException(409, "Состав профилей изменился. Проверьте удаление заново.")
+    removed = sum(item[-1] for item in items)
+    return {
+        "mode": "bulk-transfer-v2" if bulk_scope is not None else "individual",
+        "revision": digest,
+        "remove": removed,
+        "transfer": len(items) - removed,
+        "nodes": len({item[2] for item in items}),
+        "planned": sum(user_has_plan(u) for u in users.values()),
+    }
 
 
 def plan_add_index(db: Session, user: User) -> int:
@@ -958,11 +1015,11 @@ def run_user_provision_task(task_id: str, user_id: int) -> dict[str, Any]:
 
 def _resolve_delete_actor(session: Session, actor_username: str | None, fallback: User) -> User:
     actor = _load_actor(session, actor_username, fallback)
-    if actor.role == UserRole.admin:
+    if actor.role == UserRole.admin and actor.is_active and actor.id != fallback.id:
         return actor
     admin = (
         session.query(User)
-        .filter(User.role == UserRole.admin, User.is_active.is_(True))
+        .filter(User.role == UserRole.admin, User.is_active.is_(True), User.id != fallback.id)
         .first()
     )
     return admin or fallback
@@ -1035,6 +1092,25 @@ def resume_user_deletions(db: Session) -> None:
         enqueue_user_delete_cleanup(user_id=user_id, actor_username=actor_username)
 
 
+def prepare_blocked_transfer(db: Session, user_id: int, actor: User, *, expected_ids: set[int] | None = None) -> None:
+    """Confirm every remaining profile, then keep the final DB-only handover under a write lock."""
+    from app.services.user_blocks import block_for_transfer, verify_transfer_blocks
+
+    scope = (actor.id, None)
+    revision = user_delete_preview(db, [user_id], bulk_scope=scope)["revision"]
+    if expected_ids is not None:
+        remaining = {cid for cid, in db.query(VpnConfig.id).filter_by(owner_id=user_id, ha_primary_config_id=None)}
+        if remaining != expected_ids:
+            raise HTTPException(409, "Состав профилей изменился во время удаления")
+    block_for_transfer(db, user_id, actor=actor.username)
+    db.rollback()
+    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    user_delete_preview(db, [user_id], revision, bulk_scope=scope)
+    if actor.id == user_id or actor.role != UserRole.admin or not actor.is_active:
+        raise HTTPException(409, "Администратор для передачи профилей недоступен")
+    verify_transfer_blocks(db, user_id)
+
+
 def run_user_delete_cleanup(task_id: str, user_id: int, actor_username: str | None = None) -> dict[str, Any]:
     """Очистка пользователя: deprovision in-plan конфигов, reassign off-plan
     конфигов администратору (заблокированными), удаление присваиваний и строки User.
@@ -1045,7 +1121,7 @@ def run_user_delete_cleanup(task_id: str, user_id: int, actor_username: str | No
     from app.services.active_web_session import active_web_session_service
     from app.services.client_portal import revoke_creator_portal_links
     from app.services.refresh_token import invalidate_user_sessions
-    from app.services.user_blocks import apply_user_block, keep_client_blocked
+    from app.services.user_blocks import apply_user_block
 
     db = SessionLocal()
     try:
@@ -1074,7 +1150,7 @@ def run_user_delete_cleanup(task_id: str, user_id: int, actor_username: str | No
         configs = _primary_configs_with_nodes(db, user.id)
         has_plan = user_has_plan(user)
         in_plan: list[VpnConfig] = []
-        off_plan: list[VpnConfig] = []
+        off_plan: set[int] = set()
         errors: list[str] = []
         offline: list[str] = []
         for config, node in configs:
@@ -1085,15 +1161,22 @@ def run_user_delete_cleanup(task_id: str, user_id: int, actor_username: str | No
                 if node.name not in offline:
                     offline.append(node.name)
                 continue
-            (in_plan if delete else off_plan).append(config)
+            if not delete:
+                off_plan.add(config.id)
+                continue
+            in_plan.append(config)
             try:
-                if delete:
-                    deprovision_config(db, config=config, actor_username=actor.username, notify=False)
-                else:
-                    keep_client_blocked(db, config, actor=actor.username)
-            except Exception as exc:  # не гасим всё удаление из-за одного конфига
+                deprovision_config(db, config=config, actor_username=actor.username, notify=False)
+            except Exception as exc:  # noqa: BLE001 - continue cleanup on other nodes
                 db.rollback()
                 errors.append(f"{label}: {exc}")
+
+        if not errors:
+            try:
+                prepare_blocked_transfer(db, user_id, actor, expected_ids=off_plan)
+            except Exception as exc:  # noqa: BLE001 - keep ownership and retry failed node operations later
+                db.rollback()
+                errors.append(str(exc))
 
         if errors:
             db.commit()

@@ -55,7 +55,7 @@ def _tg_text_reminder(pct: int, consumed: int, limit: int) -> str:
 
 
 def _notify_owner(db: Session, user: User, text: str) -> None:
-    if not user.telegram_id:
+    if not user.telegram_id or not user.has_tg_notify_event("traffic_limit_reminder"):
         return
     bot_token = _get_setting(db, "telegram_bot_token")
     if bot_token:

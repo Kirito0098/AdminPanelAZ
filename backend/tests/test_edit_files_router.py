@@ -255,6 +255,44 @@ def test_transfer_skips_unsupported_source_file_and_continues(monkeypatch):
     assert "deny3-rpz.txt" in result["message"]
 
 
+def test_manual_transfer_confirms_disk_contents_and_leaves_source_intact(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.models import Node, NodeStatus
+
+    engine = create_engine("sqlite://")
+    Node.__table__.create(engine)
+    services = {}
+    for node_id in (1, 2, 3):
+        service = AntiZapretService(base_path=tmp_path / str(node_id))
+        service.config_dir.mkdir(parents=True, exist_ok=True)
+        services[node_id] = service
+    filename = "include-hosts.txt"
+    services[1].write_config_file(filename, "source.example\n")
+    original_write = services[3].write_config_file
+    monkeypatch.setattr(services[3], "write_config_file", lambda name, _: original_write(name, "stale.example\n"))
+    with Session(engine) as db:
+        db.add_all([Node(id=i, name=str(i), host="localhost", status=NodeStatus.online) for i in services])
+        db.commit()
+
+        def adapter(node):
+            assert not db.in_transaction()
+            return services[node.id]
+
+        monkeypatch.setattr(edit_files_transfer, "get_adapter_for_node", adapter)
+        result = edit_files_transfer.run_edit_files_transfer(
+            db, source_node_id=1, target_node_ids=[2, 3], file_keys=["include_hosts"],
+            content_overrides={"include_hosts": "draft.example\n"}, verify_writes=True,
+        )
+        assert [(r["node_id"], r["status"]) for r in result["per_node"]] == [(2, "success"), (3, "failed")]
+        assert result["total_transferred"] == 1
+        assert services[2].read_config_file(filename) == "draft.example\n"
+        assert services[1].read_config_file(filename) == "source.example\n"
+        assert services[3].read_config_file(filename) == "stale.example\n"
+    engine.dispose()
+
+
 def test_manual_transfer_route_allows_unsupported_files(monkeypatch):
     captured: dict = {}
     monkeypatch.setattr(edit_files_router, "require_ha_primary_for_config_ops", lambda *_a, **_k: None)
@@ -429,3 +467,18 @@ def test_ip_lists_are_brought_to_the_form_antizapret_reads():
             normalize_edit_file("include_ips", f"1.1.1.0/24\n{bad}")
         assert exc.value.status_code == 400
     assert excluded_inside_routes("1.2.0.0/16\n5.5.5.0/24", "1.2.3.4/32\n5.5.5.0/24") == ["1.2.3.4/32"]
+
+
+@pytest.mark.parametrize(("task", "warned"), [(None, True), (SimpleNamespace(id="apply-1"), False)])
+def test_put_antizapret_settings_tells_when_apply_was_not_started(monkeypatch, task, warned):
+    _patch_routing_put(monkeypatch, replication_result=SimpleNamespace(errors=[]))
+    monkeypatch.setattr(routing_router, "_enqueue_routing_apply_tasks", lambda *_a, **_k: task)
+
+    result = routing_router.put_antizapret_settings(
+        payload={"route_all": "y"},
+        apply=True,
+        admin=SimpleNamespace(id=1, username="admin"),
+        db=object(),
+    )
+
+    assert bool(result.warnings) is warned

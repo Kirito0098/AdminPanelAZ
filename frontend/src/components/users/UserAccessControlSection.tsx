@@ -10,13 +10,7 @@ import {
   PlayCircle,
   RefreshCw,
 } from 'lucide-react'
-import {
-  ApiError,
-  createUserPortalLink,
-  getUserPortalLink,
-  rotateUserPortalLink,
-  updateUser,
-} from '@/api/client'
+import { ApiError, createUserPortalLink, getUserPortalLink, rotateUserPortalLink, updateUser } from '@/api/client'
 import { accessDateToIso, isoToDateInput } from '@/lib/accessUntil'
 import { portalActionConfirm } from '@/lib/portalConfirm'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
@@ -39,7 +33,6 @@ interface UserAccessControlSectionProps {
   card: UserProvisioningCard
   onRefresh: () => void
 }
-
 
 /** Продление доступа и приостановка (модуль «Абоненты»). */
 function AccessLifecycleCard({
@@ -113,22 +106,10 @@ function AccessLifecycleCard({
       >
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => onExtend(30)}
-              disabled={busy}
-            >
+            <Button type="button" size="sm" variant="outline" onClick={() => onExtend(30)} disabled={busy}>
               +30 дней
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => onExtend(60)}
-              disabled={busy}
-            >
+            <Button type="button" size="sm" variant="outline" onClick={() => onExtend(60)} disabled={busy}>
               +60 дней
             </Button>
             <div className="flex items-center gap-1.5">
@@ -172,13 +153,7 @@ function AccessLifecycleCard({
                 Установить дату
               </Button>
               {user.access_until && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => onSetAccessUntil(null)}
-                  disabled={busy}
-                >
+                <Button type="button" size="sm" variant="ghost" onClick={() => onSetAccessUntil(null)} disabled={busy}>
                   Бессрочно
                 </Button>
               )}
@@ -206,13 +181,7 @@ function AccessLifecycleCard({
                 </label>
               </>
             ) : canSuspend ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setSuspendOpen(true)}
-                disabled={busy}
-              >
+              <Button type="button" size="sm" variant="outline" onClick={() => setSuspendOpen(true)} disabled={busy}>
                 <PauseCircle size={15} />
                 Приостановить
               </Button>
@@ -239,13 +208,7 @@ function AccessLifecycleCard({
 }
 
 /** Постоянная ссылка клиентского портала: все профили абонента в одном месте. */
-function ClientPortalCard({
-  user,
-  onError,
-}: {
-  user: UserProvisionSummary
-  onError: (message: string) => void
-}) {
+function ClientPortalCard({ user, onError }: { user: UserProvisionSummary; onError: (message: string) => void }) {
   const { success } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const [url, setUrl] = useState<string | null>(null)
@@ -277,42 +240,24 @@ function ClientPortalCard({
     )
 
   const rotateLink = () =>
-    applyLink(
-      'rotate',
-      () => rotateUserPortalLink(user.id),
-      'Ссылка портала перевыпущена и скопирована',
-    )
+    applyLink('rotate', () => rotateUserPortalLink(user.id), 'Ссылка портала перевыпущена и скопирована')
 
   return (
     <>
       <UserSection
         icon={Link2}
         title="Клиентский портал"
-        description="Постоянная ссылка со всеми профилями абонента: открывается на устройстве без входа в панель, оттуда можно скачать нужный файл."
+        description="Ссылка для скачивания профилей без входа в панель."
       >
-        <div className="space-y-3">
+        <div className="rp-link">
           {url ? (
             <div className="space-y-1">
-              <p className="break-all rounded-lg border bg-muted/20 px-3 py-2 font-mono text-xs">
-                {url}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                Действует, пока вы её не отзовёте или не перевыпустите
-              </p>
+              <p className="break-all rounded-lg border bg-muted/20 px-3 py-2 font-mono text-xs">{url}</p>
+              <p className="text-xs text-muted-foreground">Действует, пока вы её не отзовёте или не перевыпустите</p>
             </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              Ссылка создаётся один раз и не меняется — отправьте её абоненту в Telegram или
-              скопируйте.
-            </p>
-          )}
+          ) : null}
           <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => void copyLink(url == null)}
-              disabled={busyKey !== null}
-            >
+            <Button type="button" size="sm" onClick={() => void copyLink(url == null)} disabled={busyKey !== null}>
               {busyKey === 'create' || busyKey === 'copy' ? (
                 <Loader2 size={14} className="animate-spin" />
               ) : (
@@ -345,17 +290,11 @@ function ClientPortalCard({
                 })
               }
             >
-              {busyKey === 'rotate' ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <RefreshCw size={14} />
-              )}
+              {busyKey === 'rotate' ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
               Перевыпустить
             </Button>
           </div>
-          <p className="text-[11px] text-muted-foreground">
-            Отозвать ссылку или выпустить новую для всех абонентов можно на вкладке «Портал и коды».
-          </p>
+          <p className="text-[11px] text-muted-foreground">Управление ссылками всех абонентов — в «Портал и коды».</p>
         </div>
       </UserSection>
       <ConfirmDialogHost dialogProps={dialogProps} />
@@ -363,10 +302,7 @@ function ClientPortalCard({
   )
 }
 
-export default function UserAccessControlSection({
-  card,
-  onRefresh,
-}: UserAccessControlSectionProps) {
+export default function UserAccessControlSection({ card, onRefresh }: UserAccessControlSectionProps) {
   const { user } = card
   const { isEnabled } = useFeatureModules()
   const { success, warning, error: notifyError } = useNotifications()
@@ -425,15 +361,14 @@ export default function UserAccessControlSection({
   const handleSetAccessUntil = (value: string | null) => {
     const iso = value ? accessDateToIso(value) : null
     if (value && !iso) return
-    const apply = () => run(
-      async () => {
-        const updated = await updateUser(user.id, { access_until: iso })
-        return updated?.access_cascade_warning ?? null
-      },
-      iso
-        ? `Доступ установлен до ${formatDate(iso)}`
-        : 'Срок доступа снят — доступ бессрочный',
-    )
+    const apply = () =>
+      run(
+        async () => {
+          const updated = await updateUser(user.id, { access_until: iso })
+          return updated?.access_cascade_warning ?? null
+        },
+        iso ? `Доступ установлен до ${formatDate(iso)}` : 'Срок доступа снят — доступ бессрочный',
+      )
     if (iso) {
       void apply()
       return
@@ -446,11 +381,7 @@ export default function UserAccessControlSection({
     })
   }
 
-  const handleSuspend = (data: {
-    reason: string | null
-    show_reason: boolean
-    notify_telegram: boolean
-  }) => {
+  const handleSuspend = (data: { reason: string | null; show_reason: boolean; notify_telegram: boolean }) => {
     void run(async () => {
       return (await suspendUser(user.id, data)).access_cascade_warning
     }, 'Доступ приостановлен')
@@ -464,7 +395,7 @@ export default function UserAccessControlSection({
 
   return (
     <>
-      <div className="space-y-4">
+      <div className="rp-layout rp-access">
         {provisioningOn && (
           <AccessLifecycleCard
             user={user}
@@ -480,13 +411,9 @@ export default function UserAccessControlSection({
           <UserSection
             icon={KeyRound}
             title="Ключ продления"
-            description="Создать ключ продления для абонента и отправить в Telegram, если он привязан."
+            description="Ключ можно отправить в привязанный Telegram."
           >
-            <Button
-              type="button"
-              onClick={() => setUnlockOpen(true)}
-              className="w-full sm:w-auto"
-            >
+            <Button type="button" onClick={() => setUnlockOpen(true)} className="w-full sm:w-auto">
               <KeyRound size={15} /> Создать ключ
             </Button>
           </UserSection>

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { ConfirmDialogProps } from '@/components/shared/ConfirmDialog'
 
 type ConfirmOptions = Omit<ConfirmDialogProps, 'open' | 'onOpenChange' | 'onConfirm'> & {
@@ -7,9 +7,15 @@ type ConfirmOptions = Omit<ConfirmDialogProps, 'open' | 'onOpenChange' | 'onConf
 
 const defaultState: ConfirmOptions | null = null
 
-export function useConfirmDialog() {
+export function useConfirmDialog(scope?: string | number | null) {
   const [options, setOptions] = useState<ConfirmOptions | null>(defaultState)
+  const running = useRef(false)
   const [loading, setLoading] = useState(false)
+
+  // A confirmation belongs to the target and permissions shown when it opened.
+  useLayoutEffect(() => {
+    setOptions(null)
+  }, [scope])
 
   const confirm = useCallback((opts: ConfirmOptions) => {
     setOptions(opts)
@@ -22,12 +28,14 @@ export function useConfirmDialog() {
   }, [loading])
 
   const handleConfirm = useCallback(async () => {
-    if (!options) return
+    if (!options || running.current) return
+    running.current = true
     setLoading(true)
     try {
       await options.onConfirm()
-      setOptions(null)
+      setOptions((current) => current === options ? null : current)
     } finally {
+      running.current = false
       setLoading(false)
     }
   }, [options])

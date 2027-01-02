@@ -1,555 +1,237 @@
-"""Weekly NOC report as a single PNG dashboard (Pillow)."""
+"""Weekly NOC report as a single Telegram photo (Pillow)."""
 
 from __future__ import annotations
 
 import io
-from colorsys import hls_to_rgb
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
-from app.services.image_fonts import load_image_font, load_mono_font
+from app.services.image_fonts import load_image_font
 from app.services.protocols import protocol_badge
-from app.services.shared_helpers import format_avg_peak
 from app.services.traffic_limit import human_bytes
 
 
-def _count(value: float | int | None) -> str:
-    return "—" if value is None else f"{value:g}"
-
-
-def _hsl(h: float, s: float, l: float) -> str:
-    r, g, b = hls_to_rgb(h / 360.0, l / 100.0, s / 100.0)
-    return f"#{int(r * 255):02x}{int(g * 255):02x}{int(b * 255):02x}"
-
-
 class _Theme:
-    WIDTH = 1080
-    PAD = 28
+    WIDTH = 900
+    PAD = 24
     GAP = 12
-    RADIUS = 12
-
-    # Match frontend dark theme (index.css)
-    BG = _hsl(222, 47, 7)
-    CARD = _hsl(222, 47, 10)
-    CARD_BORDER = _hsl(217, 33, 18)
-    TEXT = _hsl(210, 20, 96)
-    MUTED = _hsl(215, 16, 65)
-    ACCENT = _hsl(187, 72, 45)
-    ACCENT_DIM = _hsl(187, 55, 32)
-    SUCCESS = _hsl(142, 71, 45)
-    WARNING = _hsl(38, 92, 50)
-    DANGER = _hsl(0, 62, 50)
-    BAR_BG = _hsl(217, 33, 17)
-    ROW_ALT = _hsl(222, 47, 8)
+    BG = "#171719"
+    CARD = "#242427"
+    LINE = "#404045"
+    TEXT = "#fafafa"
+    MUTED = "#bcbcc5"
+    ACCENT = "#ff995f"
+    SUCCESS = "#6ed9af"
+    DANGER = "#ff8787"
 
 
-def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    return load_image_font(size, bold=bold)
+def _when(value: datetime | None, *, year: bool = False) -> str:
+    if not value:
+        return "—"
+    if value.tzinfo:
+        value = value.astimezone(timezone.utc)
+    return value.strftime("%d.%m.%Y %H:%M" if year else "%d.%m %H:%M")
 
 
-def _format_resource_avg_peak(avg: float | None, peak: float | None, *, suffix: str = "%") -> str | None:
-    return format_avg_peak(avg, peak, suffix=suffix, empty="-")
-
-
-def _fmt_dt(value: datetime | None) -> str:
+def _number(value: float | int | None) -> str:
     if value is None:
-        return "-"
-    if value.tzinfo is not None:
-        value = value.replace(tzinfo=None)
-    return value.strftime("%Y-%m-%d %H:%M")
+        return "—"
+    return str(int(value)) if value == int(value) else f"{value:.1f}"
 
 
-def _text_w(draw: ImageDraw.ImageDraw, text: str, font) -> int:
-    if not text:
-        return 0
-    box = draw.textbbox((0, 0), text, font=font)
-    return box[2] - box[0]
-
-
-def _text_h(draw: ImageDraw.ImageDraw, text: str, font) -> int:
-    if not text:
-        return 0
-    box = draw.textbbox((0, 0), text, font=font)
-    return box[3] - box[1]
-
-
-def _truncate(draw: ImageDraw.ImageDraw, text: str, font, max_w: int) -> str:
-    if _text_w(draw, text, font) <= max_w:
-        return text
-    ell = "..."
-    trimmed = text
-    while trimmed and _text_w(draw, trimmed + ell, font) > max_w:
-        trimmed = trimmed[:-1]
-    return (trimmed + ell) if trimmed else ell
-
-
-def _rounded_rect(
-    draw: ImageDraw.ImageDraw,
-    xy: tuple[int, int, int, int],
-    *,
-    radius: int,
-    fill: str,
-    outline: str | None = None,
-    width: int = 1,
-) -> None:
-    draw.rounded_rectangle(xy, radius=radius, fill=fill, outline=outline, width=width)
-
-
-def _parse_pct(value: Any) -> float | None:
-    if value is None:
-        return None
-    text = str(value).strip().replace("%", "")
-    try:
-        return float(text)
-    except ValueError:
-        return None
-
-
-def _metric_bar_pct(avg: Any, peak: Any) -> float | None:
-    try:
-        peak_f = float(peak) if peak is not None else None
-        avg_f = float(avg) if avg is not None else None
-    except (TypeError, ValueError):
-        return None
-    if peak_f is None or peak_f <= 0:
-        return avg_f
-    return peak_f
+def _pair(avg: float | None, peak: float | None) -> str:
+    return f"{_number(avg)} / {_number(peak)}"
 
 
 class NocWeeklyImageRenderer:
-    CARD_PAD = 14
-    KPI_ROW_H = 94
-    KPI_WIDE_H = 78
+    """Measure and paint the same layout so optional rows never clip the footer."""
 
     def __init__(self, report_data: dict[str, Any]):
         self.data = report_data
-        self.theme = _Theme()
-        self.font_title = _load_font(24, bold=True)
-        self.font_section = _load_font(15, bold=True)
-        self.font_label = _load_font(11)
-        self.font_value = _load_font(20, bold=True)
-        self.font_value_sm = _load_font(16, bold=True)
-        self.font_mono = load_mono_font(18)
-        self.font_mono_sm = load_mono_font(15)
-        self.font_small = _load_font(10)
-        self.font_table = _load_font(11)
-        self.font_table_head = _load_font(11, bold=True)
-        self._layout_draw: ImageDraw.ImageDraw | None = None
+        self.summary = report_data.get("summary") or {}
+        self.protocols = [key for key in ("openvpn", "wireguard") if self.summary.get(f"{key}_enabled", True)]
+        if self.summary.get("awg2_enabled"):
+            self.protocols.append("amneziawg2")
+        self.fonts = {}
+        self.draw: ImageDraw.ImageDraw | None = None
 
     def render(self) -> bytes:
-        height = self._estimate_height()
-        img = Image.new("RGB", (self.theme.WIDTH, height), self.theme.BG)
-        draw = ImageDraw.Draw(img)
-        self._layout_draw = draw
-        y = self.theme.PAD
-        y = self._draw_header(draw, y)
-        y = self._draw_kpi_grid(draw, y)
-        y = self._draw_nodes(draw, y)
-        y = self._draw_top_clients(draw, y)
-        y = self._draw_footer(draw, y)
-        self._layout_draw = None
+        self.draw = None
+        height = self._layout()
+        image = Image.new("RGB", (_Theme.WIDTH, height), _Theme.BG)
+        self.draw = ImageDraw.Draw(image)
+        self._layout()
+        self.draw = None
         buf = io.BytesIO()
-        img.save(buf, format="PNG", optimize=True)
+        image.save(buf, format="PNG")
         return buf.getvalue()
 
-    def _content_w(self) -> int:
-        return self.theme.WIDTH - 2 * self.theme.PAD
+    def _text(self, x, y, width, text, size=27, color=_Theme.TEXT, *, bold=False, right=False):
+        if self.draw is None:
+            return
+        text = " ".join(str(text).split()) or "—"
+        # Prefer smaller digits to silently dropping the peak or the traffic unit.
+        for candidate in (size, 22, 18) if right or text[0].isdigit() else (size,):
+            key = candidate, bold
+            if key not in self.fonts:
+                self.fonts[key] = load_image_font(candidate, bold=bold)
+            font = self.fonts[key]
+            if font.getlength(text) <= width:
+                break
+        if font.getlength(text) > width:
+            lo, hi = 0, len(text)
+            while lo + 1 < hi:
+                mid = (lo + hi) // 2
+                if font.getlength(text[:mid] + "…") <= width:
+                    lo = mid
+                else:
+                    hi = mid
+            text = text[:lo] + "…"
+        self.draw.text((x + width if right else x, y), text, color, font, anchor="rm" if right else "lm")
 
-    def _estimate_height(self) -> int:
-        summary = self.data.get("summary") or {}
-        nodes = summary.get("nodes") or []
-        top = self.data.get("top_clients") or []
-        awg2_enabled = bool(summary.get("awg2_enabled"))
-        kpi_cards = 9 if awg2_enabled else 8
-        kpi_rows = (kpi_cards + 1) // 2
+    def _card(self, y, height, x=_Theme.PAD, width=_Theme.WIDTH - 2 * _Theme.PAD):
+        if self.draw:
+            self.draw.rounded_rectangle((x, y, x + width, y + height), 18, _Theme.CARD, _Theme.LINE)
 
-        h = self.theme.PAD
-        h += 76  # header
-        h += kpi_rows * (self.KPI_ROW_H + self.theme.GAP) + self.KPI_WIDE_H + self.theme.GAP
-        if nodes:
-            h += 28 + 32 + len(nodes) * 30 + self.theme.GAP
-        h += 28 + max(1, len(top)) * 34 + self.theme.GAP
-        h += 28 + 72 + self.theme.PAD
-        return max(h, 760)
+    def _heading(self, y, title, note):
+        self._text(24, y + 34, 400, title, 32, bold=True)
+        self._text(430, y + 34, 446, note, 24, _Theme.MUTED, right=True)
+        return y + 66
 
-    def _fit_value_font(self, draw: ImageDraw.ImageDraw, value: str, max_w: int, *, mono: bool = True):
-        for font in (
-            self.font_mono if mono else self.font_value,
-            self.font_mono_sm if mono else self.font_value_sm,
-            self.font_small,
-        ):
-            if _text_w(draw, value, font) <= max_w:
-                return font, value
-        font = self.font_small
-        return font, _truncate(draw, value, font, max_w)
-
-    def _draw_header(self, draw: ImageDraw.ImageDraw, y: int) -> int:
-        t = self.theme
+    def _overview(self, y):
+        t = _Theme
+        s = self.summary
         period = self.data.get("period") or {}
-        start = _fmt_dt(period.get("start"))
-        end = _fmt_dt(period.get("end"))
-        header_h = 76
+        self._text(24, y + 25, 610, "Недельный отчёт", 46, bold=True)
+        self._text(640, y + 25, 236, "AdminPanelAZ", 28, t.ACCENT, bold=True, right=True)
+        start, end = (_when(period.get(key), year=True) for key in ("start", "end"))
+        self._text(24, y + 78, 852, f"{start}  —  {end}  UTC", 28, t.MUTED)
+        y += 118
+        limits = self.data.get("traffic_limit") or {}
+        online = _pair(s.get("nodes_online"), s.get("nodes_total"))
+        traffic = human_bytes(s.get("period_traffic_bytes")) or "—"
+        blocks = _number(limits.get("blocks_in_period"))
+        for i, (label, value) in enumerate((("Узлы в сети", online), ("Трафик за 7 дней", traffic), ("Блокировки за 7 дн.", blocks))):
+            x = 24 + i * 288
+            self._card(y, 112, x, 276)
+            self._text(x + 16, y + 29, 244, label, 24, t.MUTED)
+            self._text(x + 16, y + 75, 244, value, 38, t.ACCENT if i == 1 else t.TEXT, bold=True)
+        y += 132
+        delta = s.get("traffic_delta_pct")
+        compare = self.data.get("compare_label") or "к прошлой неделе"
+        self._text(24, y + 16, 445, f"{delta} {compare}" if delta else "Нет базы для сравнения", 26, t.ACCENT)
+        self._text(470, y + 16, 406, f"Всего: {human_bytes(s.get('total_traffic_bytes')) or '—'}", 26, right=True)
+        self._text(24, y + 55, 852, f"По лимиту трафика сейчас заблокировано: {_number(limits.get('blocked_now'))}", 26, t.MUTED)
+        if (self.data.get("traffic_sync") or {}).get("stale"):
+            self._text(24, y + 94, 852, "Данные о трафике устарели", 26, t.DANGER)
+            y += 39
+        return y + 76
 
-        _rounded_rect(
-            draw,
-            (t.PAD, y, t.WIDTH - t.PAD, y + header_h),
-            radius=t.RADIUS,
-            fill=t.CARD,
-            outline=t.CARD_BORDER,
-        )
-        draw.text((t.PAD + 18, y + 16), "NOC Weekly Report", fill=t.ACCENT, font=self.font_title)
-        period_text = f"{start}  -  {end}"
-        draw.text((t.PAD + 18, y + 46), period_text, fill=t.MUTED, font=self.font_label)
-        brand = "AdminPanelAZ"
-        brand_w = _text_w(draw, brand, self.font_small)
-        draw.text((t.WIDTH - t.PAD - brand_w - 16, y + 30), brand, fill=t.MUTED, font=self.font_small)
-        return y + header_h + t.GAP
-
-    def _draw_kpi_card(
-        self,
-        draw: ImageDraw.ImageDraw,
-        x: int,
-        y: int,
-        w: int,
-        h: int,
-        label: str,
-        value: str,
-        *,
-        sub: str | None = None,
-        bar_pct: float | None = None,
-        bar_color: str | None = None,
-        value_color: str | None = None,
-        mono_value: bool = True,
-    ) -> None:
-        t = self.theme
-        pad = self.CARD_PAD
-        _rounded_rect(draw, (x, y, x + w, y + h), radius=10, fill=t.CARD, outline=t.CARD_BORDER)
-
-        label_text = label.upper()
-        draw.text((x + pad, y + pad), label_text, fill=t.MUTED, font=self.font_label)
-        label_bottom = y + pad + 14
-
-        max_val_w = w - 2 * pad
-        value_font, value_text = self._fit_value_font(draw, value, max_val_w, mono=mono_value)
-        value_y = label_bottom + 6
-        draw.text((x + pad, value_y), value_text, fill=value_color or t.TEXT, font=value_font)
-        value_bottom = value_y + _text_h(draw, value_text, value_font)
-
-        bottom_limit = y + h - pad
-        if bar_pct is not None:
-            bar_h = 5
-            bar_bottom = y + h - pad
-            bar_top = bar_bottom - bar_h
-            bottom_limit = bar_top - 8
-
-        if sub:
-            sub_text = _truncate(draw, sub, self.font_small, max_val_w)
-            sub_h = _text_h(draw, sub_text, self.font_small)
-            sub_y = bottom_limit - sub_h
-            if sub_y >= value_bottom + 4:
-                draw.text((x + pad, sub_y), sub_text, fill=t.MUTED, font=self.font_small)
-
-        if bar_pct is not None:
-            bar_h = 5
-            bar_bottom = y + h - pad
-            bar_top = bar_bottom - bar_h
-            bar_x0 = x + pad
-            bar_x1 = x + w - pad
-            _rounded_rect(draw, (bar_x0, bar_top, bar_x1, bar_bottom), radius=3, fill=t.BAR_BG)
-            fill_w = int((bar_x1 - bar_x0) * min(max(bar_pct, 0), 100) / 100)
-            if fill_w > 0:
-                _rounded_rect(
-                    draw,
-                    (bar_x0, bar_top, bar_x0 + fill_w, bar_bottom),
-                    radius=3,
-                    fill=bar_color or t.ACCENT,
-                )
-
-    def _draw_kpi_grid(self, draw: ImageDraw.ImageDraw, y: int) -> int:
-        t = self.theme
-        summary = self.data.get("summary") or {}
-        resource = summary.get("resource_fleet") or {}
-        traffic_limit = self.data.get("traffic_limit") or {}
-        cw = self._content_w()
-        col_w = (cw - t.GAP) // 2
-        row_h = self.KPI_ROW_H
-
-        delta_pct = _parse_pct(summary.get("traffic_delta_pct"))
-        delta_color = t.SUCCESS if delta_pct is not None and delta_pct <= 0 else t.WARNING
-        if delta_pct is not None and delta_pct > 0:
-            delta_color = t.DANGER
-        delta_text = str(summary.get("traffic_delta_pct") or "-")
-        compare = (self.data.get("compare_label") or "").strip()
-        if compare:
-            delta_text = f"{delta_text} {compare}"
-
-        cards: list[dict] = [
-            {
-                "label": "Узлы онлайн",
-                "value": f"{summary.get('nodes_online', 0)}/{summary.get('nodes_total', 0)}",
-                "sub": "активные / всего",
-            },
-            {
-                "label": "Трафик за 7 дней",
-                "value": human_bytes(summary.get("period_traffic_bytes")) or "0 Б",
-                "sub": f"накопительно: {human_bytes(summary.get('total_traffic_bytes')) or '0 Б'}",
-            },
-            {
-                "label": f"{protocol_badge('openvpn')} сессии",
-                "value": f"{_count(summary.get('total_openvpn'))} / {_count(summary.get('total_openvpn_peak'))}",
-                "sub": "среднее / пик",
-            },
-            {
-                "label": f"{protocol_badge('wireguard')} сессии",
-                "value": f"{_count(summary.get('total_wireguard'))} / {_count(summary.get('total_wireguard_peak'))}",
-                "sub": "среднее / пик",
-            },
-        ]
-        if bool(summary.get("awg2_enabled")):
-            cards.append(
-                {
-                    "label": f"{protocol_badge('amneziawg2')} сессии",
-                    "value": (
-                        f"{_count(summary.get('total_amneziawg2'))} / "
-                        f"{_count(summary.get('total_amneziawg2_peak'))}"
-                    ),
-                    "sub": "среднее / пик",
-                }
-            )
-        cards.extend(
-            [
-                {
-                    "label": "Изм. трафика",
-                    "value": delta_text,
-                    "sub": "к предыдущему периоду",
-                    "value_color": delta_color,
-                    "mono_value": False,
-                },
-                {
-                    "label": "CPU",
-                    "value": _format_resource_avg_peak(resource.get("cpu_avg"), resource.get("cpu_peak")) or "-",
-                    "bar_pct": _metric_bar_pct(resource.get("cpu_avg"), resource.get("cpu_peak")),
-                    "bar_color": t.DANGER if (resource.get("cpu_peak") or 0) >= 85 else t.ACCENT,
-                },
-                {
-                    "label": "RAM",
-                    "value": _format_resource_avg_peak(resource.get("memory_avg"), resource.get("memory_peak")) or "-",
-                    "bar_pct": _metric_bar_pct(resource.get("memory_avg"), resource.get("memory_peak")),
-                    "bar_color": t.WARNING if (resource.get("memory_peak") or 0) >= 85 else t.ACCENT,
-                },
-                {
-                    "label": "Лимит трафика",
-                    "value": str(traffic_limit.get("blocks_in_period", 0)),
-                    "sub": f"заблокировано сейчас: {traffic_limit.get('blocked_now', 0)}",
-                },
-            ]
-        )
-
-        x0 = t.PAD
-        row = 0
-        col = 0
-        for card in cards:
-            cx = x0 + col * (col_w + t.GAP)
-            cy = y + row * (row_h + t.GAP)
-            self._draw_kpi_card(draw, cx, cy, col_w, row_h, **card)
-            col += 1
-            if col >= 2:
-                col = 0
-                row += 1
-
-        disk_y = y + row * (row_h + t.GAP)
-        if col != 0:
-            # Odd card count: disk starts on the next full row.
-            disk_y = y + (row + 1) * (row_h + t.GAP)
-        disk_val = _format_resource_avg_peak(resource.get("disk_avg"), resource.get("disk_peak")) or "-"
-        self._draw_kpi_card(
-            draw,
-            x0,
-            disk_y,
-            cw,
-            self.KPI_WIDE_H,
-            "Диск",
-            disk_val,
-            bar_pct=_metric_bar_pct(resource.get("disk_avg"), resource.get("disk_peak")),
-            bar_color=t.ACCENT_DIM,
-        )
-        return disk_y + self.KPI_WIDE_H + t.GAP
-
-    def _draw_section_title(self, draw: ImageDraw.ImageDraw, y: int, title: str) -> int:
-        draw.text((self.theme.PAD, y), title, fill=self.theme.TEXT, font=self.font_section)
-        return y + 28
-
-    def _draw_nodes(self, draw: ImageDraw.ImageDraw, y: int) -> int:
-        t = self.theme
-        summary = self.data.get("summary") or {}
-        nodes = summary.get("nodes") or []
-        if not nodes:
-            return y
-
-        y = self._draw_section_title(draw, y, "Узлы")
-        x0 = t.PAD
-        cw = self._content_w()
-        awg2_enabled = bool(summary.get("awg2_enabled"))
-        if awg2_enabled:
-            cols = ["Узел", "Статус", protocol_badge("openvpn"), protocol_badge("wireguard"), protocol_badge("amneziawg2"), "CPU", "RAM", "Диск", "7д", "Всего"]
-            widths = [0.15, 0.06, 0.075, 0.095, 0.075, 0.105, 0.105, 0.105, 0.08, 0.15]
-        else:
-            cols = ["Узел", "Статус", protocol_badge("openvpn"), protocol_badge("wireguard"), "CPU", "RAM", "Диск", "7д", "Всего"]
-            widths = [0.17, 0.06, 0.08, 0.10, 0.12, 0.12, 0.12, 0.09, 0.14]
-        col_px = [int(cw * w) for w in widths]
-        col_px[-1] = cw - sum(col_px[:-1])
-
-        header_h = 32
-        _rounded_rect(draw, (x0, y, x0 + cw, y + header_h), radius=8, fill=t.BAR_BG, outline=t.CARD_BORDER)
-        cx = x0 + 10
-        for idx, label in enumerate(cols):
-            draw.text((cx, y + 9), label.upper(), fill=t.MUTED, font=self.font_table_head)
-            cx += col_px[idx]
-
-        y += header_h + 2
-        for row_idx, node in enumerate(nodes):
-            row_h = 30
-            bg = t.ROW_ALT if row_idx % 2 else t.CARD
-            _rounded_rect(draw, (x0, y, x0 + cw, y + row_h), radius=8, fill=bg, outline=t.CARD_BORDER)
-            status = str(node.get("status") or "")
-            status_color = t.SUCCESS if status.lower() == "online" else t.DANGER
-            values = [
-                str(node.get("name") or ""),
-                status,
-                f"{_count(node.get('openvpn'))}/{_count(node.get('openvpn_peak'))}",
-                f"{_count(node.get('wireguard'))}/{_count(node.get('wireguard_peak'))}",
-            ]
-            if awg2_enabled:
-                values.append(
-                    f"{_count(node.get('amneziawg2'))}/{_count(node.get('amneziawg2_peak'))}"
-                )
-            values.extend(
-                [
-                    _format_resource_avg_peak(node.get("cpu_percent"), node.get("cpu_peak")) or "-",
-                    _format_resource_avg_peak(node.get("memory_percent"), node.get("memory_peak")) or "-",
-                    _format_resource_avg_peak(node.get("disk_percent"), node.get("disk_peak")) or "-",
-                    human_bytes(node.get("period_traffic_bytes")) or "0 Б",
-                    human_bytes(node.get("traffic_bytes")) or "0 Б",
-                ]
-            )
-            cx = x0 + 10
-            for idx, val in enumerate(values):
-                color = status_color if idx == 1 else t.TEXT
-                font = self.font_mono_sm if idx >= 2 else self.font_table
-                text = _truncate(draw, val, font, col_px[idx] - 8)
-                draw.text((cx, y + 8), text, fill=color, font=font)
-                cx += col_px[idx]
-            y += row_h + 3
-
-        return y + t.GAP
-
-    def _draw_top_clients(self, draw: ImageDraw.ImageDraw, y: int) -> int:
-        t = self.theme
-        top_clients = self.data.get("top_clients") or []
-        y = self._draw_section_title(draw, y, "Топ клиентов по трафику")
-
-        x0 = t.PAD
-        cw = self._content_w()
-        if not top_clients:
-            draw.text((x0, y), "Нет данных за период", fill=t.MUTED, font=self.font_label)
-            return y + 28 + t.GAP
-
-        max_bytes = max(int(c.get("traffic_bytes") or 0) for c in top_clients) or 1
-        rank_w = 24
-        value_w = 96
-        name_w = int(cw * 0.28)
-        bar_x0 = x0 + rank_w + name_w + 10
-        bar_x1 = x0 + cw - value_w - 12
-
-        for idx, client in enumerate(top_clients):
-            row_h = 32
-            name = str(client.get("common_name") or "-")
-            traffic = human_bytes(client.get("traffic_bytes")) or "0 Б"
-            bytes_val = int(client.get("traffic_bytes") or 0)
-            pct = bytes_val / max_bytes
-
-            bg = t.ROW_ALT if idx % 2 else t.CARD
-            _rounded_rect(draw, (x0, y, x0 + cw, y + row_h), radius=8, fill=bg, outline=t.CARD_BORDER)
-
-            draw.text((x0 + 10, y + 9), f"{idx + 1}.", fill=t.MUTED, font=self.font_small)
-            draw.text(
-                (x0 + rank_w + 4, y + 8),
-                _truncate(draw, name, self.font_table, name_w - 8),
-                fill=t.TEXT,
-                font=self.font_table,
-            )
-
-            bar_top = y + 13
-            bar_bottom = y + 20
-            _rounded_rect(draw, (bar_x0, bar_top, bar_x1, bar_bottom), radius=3, fill=t.BAR_BG)
-            bar_span = max(0, bar_x1 - bar_x0)
-            fill_w = max(3, int(bar_span * pct))
-            bar_color = t.ACCENT if idx < 3 else t.ACCENT_DIM
-            _rounded_rect(draw, (bar_x0, bar_top, bar_x0 + fill_w, bar_bottom), radius=3, fill=bar_color)
-
-            traffic_font, traffic_text = self._fit_value_font(
-                draw, traffic, value_w - 8, mono=True,
-            )
-            draw.text(
-                (x0 + cw - value_w, y + 8),
-                traffic_text,
-                fill=t.MUTED,
-                font=traffic_font,
-            )
-            y += row_h + 4
-
-        return y + t.GAP
-
-    def _draw_footer(self, draw: ImageDraw.ImageDraw, y: int) -> int:
-        t = self.theme
+    def _events(self, y):
+        t = _Theme
         incidents = self.data.get("incidents") or []
-        cidr = self.data.get("cidr_failures") or []
-        x0 = t.PAD
-        cw = self._content_w()
-        half = (cw - t.GAP) // 2
-        panel_h = 72
+        failures = self.data.get("cidr_failures") or []
+        height = 68 + max(1, min(3, max(len(incidents), len(failures)))) * 70
+        for i, (title, items) in enumerate((("Инциденты", incidents), ("Ошибки CIDR", failures))):
+            x = 24 + i * 432
+            self._card(y, height, x, 420)
+            self._text(x + 18, y + 33, 310, title, 29, bold=True)
+            self._text(x + 330, y + 33, 72, len(items), 28, t.DANGER if items else t.SUCCESS, bold=True, right=True)
+            if not items:
+                self._text(x + 18, y + 94, 384, "Нет событий", 26, t.SUCCESS)
+            for idx, row in enumerate(items[:3]):
+                line = y + 80 + idx * 70
+                if i == 0:
+                    name = row.get("name") or "—"
+                    detail = row.get("condition") or "—"
+                else:
+                    name = {"partial": "Частично", "error": "Ошибка"}.get(row.get("status"), "Сбой")
+                    detail = f"Провайдеров с ошибкой: {_number(row.get('providers_failed'))}"
+                stamp = _when(row.get("started_at" if i else "last_triggered_at"))
+                self._text(x + 18, line, 235, name, 25, t.DANGER)
+                self._text(x + 256, line, 146, stamp, 22, t.MUTED, right=True)
+                self._text(x + 18, line + 31, 384, detail, 24)
+        return y + height
 
-        def _panel(px: int, title: str, lines: list[tuple[str, str]]) -> None:
-            _rounded_rect(
-                draw,
-                (px, y, px + half, y + panel_h),
-                radius=10,
-                fill=t.CARD,
-                outline=t.CARD_BORDER,
-            )
-            draw.text((px + 14, y + 12), title, fill=t.TEXT, font=self.font_label)
-            ly = y + 32
-            if not lines:
-                draw.text((px + 14, ly), "Нет событий за период", fill=t.SUCCESS, font=self.font_small)
-            else:
-                for label, val in lines[:3]:
-                    draw.text(
-                        (px + 14, ly),
-                        _truncate(draw, f"- {label}: {val}", self.font_small, half - 28),
-                        fill=t.MUTED,
-                        font=self.font_small,
-                    )
-                    ly += 18
+    def _metrics(self, y, node=None):
+        t = _Theme
+        fleet = node is None
+        resources = (self.summary.get("resource_fleet") or {}) if fleet else node
+        sessions = self.summary if fleet else node
+        for i, (name, key) in enumerate((("CPU", "cpu"), ("RAM", "memory"), ("Диск", "disk"))):
+            x = 44 + i * 278
+            avg = resources.get(key + ("_avg" if fleet else "_percent"))
+            peak = resources.get(key + "_peak")
+            self._text(x, y, 80, name, 25, t.MUTED)
+            self._text(x + 80, y, 178, _pair(avg, peak), 25, t.ACCENT if (peak or 0) >= 85 else t.TEXT, right=True)
+        if not self.protocols:
+            return
+        for i, protocol in enumerate(self.protocols):
+            key = "total_" + protocol if fleet else protocol
+            x = 44 + i * 278
+            self._text(x, y + 41, 258, protocol_badge(protocol), 24, t.MUTED)
+            self._text(x, y + 76, 258, _pair(sessions.get(key), sessions.get(key + "_peak")), 28, bold=True)
 
-        incident_lines = [
-            (str(i.get("name") or "-"), str(i.get("condition") or "-"))
-            for i in incidents
-        ]
-        cidr_lines = [
-            (
-                _fmt_dt(i.get("started_at")),
-                f"{i.get('status', '-')} / err {i.get('providers_failed', 0)}",
-            )
-            for i in cidr
-        ]
-
-        _panel(x0, "Инциденты (alert rules)", incident_lines)
-        _panel(x0 + half + t.GAP, "Ошибки CIDR", cidr_lines)
-        return y + panel_h + t.PAD
+    def _layout(self):
+        t = _Theme
+        y = self._events(self._overview(t.PAD) + t.GAP)
+        y = self._heading(y, "Нагрузка и сессии", "Среднее / пик  ·  ресурсы в %")
+        metrics_h = 130 if self.protocols else 54
+        self._card(y, metrics_h)
+        self._metrics(y + 27)
+        y += metrics_h
+        nodes = self.summary.get("nodes") or []
+        clients = self.data.get("top_clients") or []
+        y = self._heading(y, "Узлы", "Трафик за 7 дней / всего")
+        node_h = metrics_h + 60 + t.GAP
+        # A Telegram photo must fit width + height <= 10,000. Reserve room for
+        # the client ranking and explicit overflow counts even on large fleets.
+        budget = 10000 - t.WIDTH - y - 240
+        node_limit = (budget - min(len(clients) * 54, budget // 2)) // node_h
+        if not nodes:
+            self._text(24, y + 22, 852, "Нет узлов", 27, t.MUTED)
+            y += 44
+        for node in nodes[:node_limit]:
+            self._card(y, node_h - t.GAP)
+            status, color = {
+                "online": ("В сети", t.SUCCESS),
+                "offline": ("Не в сети", t.DANGER),
+            }.get(node.get("status"), ("Неизвестно", t.MUTED))
+            self._text(44, y + 32, 365, node.get("name") or "—", 29, bold=True)
+            self._text(420, y + 32, 146, status, 24, color, bold=True)
+            traffic = " / ".join(human_bytes(node.get(key)) or "—" for key in ("period_traffic_bytes", "traffic_bytes"))
+            self._text(570, y + 32, 286, traffic, 24, right=True)
+            if self.draw:
+                self.draw.line((44, y + 60, 856, y + 60), t.LINE)
+            self._metrics(y + 87, node)
+            y += node_h
+        if len(nodes) > node_limit:
+            self._text(24, y + 20, 852, f"Ещё узлов: {len(nodes) - node_limit}", 26, t.MUTED)
+            y += 40
+        y = self._heading(y, "Топ клиентов", "Трафик за 7 дней")
+        if not clients:
+            self._text(24, y + 22, 852, "Нет данных за период", 27, t.MUTED)
+            return y + 44 + t.PAD
+        client_limit = (10000 - t.WIDTH - y - t.PAD - 44) // 54
+        maximum = max(c.get("traffic_bytes") or 0 for c in clients)
+        for idx, client in enumerate(clients[:client_limit], 1):
+            amount = client.get("traffic_bytes")
+            self._text(24, y + 26, 54, idx, 25, t.MUTED)
+            self._text(84, y + 26, 386, client.get("common_name") or "—")
+            self._text(690, y + 26, 186, human_bytes(amount) or "—", 27, bold=True, right=True)
+            if self.draw:
+                self.draw.rounded_rectangle((488, y + 21, 678, y + 31), 5, t.LINE)
+                if amount and amount > 0:
+                    width = max(1, round(190 * amount / maximum))
+                    self.draw.rounded_rectangle((488, y + 21, 488 + width, y + 31), 5, t.ACCENT)
+            y += 54
+        if len(clients) > client_limit:
+            self._text(24, y + 22, 852, f"Ещё клиентов: {len(clients) - client_limit}", 26, t.MUTED)
+            y += 44
+        return y + t.PAD
 
 
 def generate_weekly_image(report_data: dict[str, Any]) -> bytes:
-    """Render weekly NOC report data to PNG bytes."""
     return NocWeeklyImageRenderer(report_data).render()

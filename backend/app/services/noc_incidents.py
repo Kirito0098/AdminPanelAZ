@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
 
 from sqlalchemy.orm import Session
 
 from app.models import AlertRule, AlertRuleMetric, CidrDbRefreshLog, Node, NodeStatus
-from app.schemas import MonitoringNodeSummary, NocIncidentItem, NocIncidentsResponse
+from app.schemas import MonitoringNodeSummary, NocIncidentItem
+from app.services.monitoring_journal import Feed, client_signals, reconcile
 from app.services.alert_rules import format_rule_condition
 from app.services.monitoring_overview import _build_node_summary, _collect_nodes_monitoring_data
-from app.services.node_manager import _resolve_active_node, is_vpn_node, node_metadata_dict
+from app.services.node_manager import is_vpn_node, node_metadata_dict
 from app.services.node_remote_cache import (
     FEDERATED_OVERVIEW_CACHE_KEY,
     get_cached_monitoring_overview,
@@ -28,7 +30,7 @@ _ALERT_WINDOW_DAYS = 7
 _CIDR_WINDOW_HOURS = 48
 # Отдельный ключ: роутер мониторинга под FEDERATED_OVERVIEW_CACHE_KEY кэширует
 # MonitoringOverview (у scope=all поле services пустое), а инцидентам нужны сервисы
-# активного узла. TTL и сборщик — те же, что у обзора.
+# каждого VPN-узла. TTL и сборщик — те же, что у обзора.
 _NOC_INCIDENTS_OVERVIEW_CACHE_KEY = f"{FEDERATED_OVERVIEW_CACHE_KEY}:noc-incidents"
 
 
@@ -58,16 +60,19 @@ def _alert_severity(metric: AlertRuleMetric | str) -> str:
     return "warning"
 
 
-def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse:
+def build_noc_incidents(db: Session, *, limit: int = 20) -> Feed:
     limit = max(1, min(100, int(limit)))
     now = _utcnow()
     items: list[NocIncidentItem] = []
+    recovered: set[str] = set()
 
     rules_checked = get_settings().alert_rules_enabled and get_feature_service().is_enabled("alert_rules")
     alert_since = now - timedelta(days=_ALERT_WINDOW_DAYS)
     for rule in db.query(AlertRule).order_by(AlertRule.last_triggered_at.desc()).all():
         triggered = _as_naive_utc(rule.last_triggered_at)
         active = rules_checked and rule.enabled and rule.active_since is not None
+        if rules_checked and rule.enabled and not active:
+            recovered.add(f"alert:{rule.id}")
         if not active and (triggered is None or triggered < alert_since):
             continue
         items.append(
@@ -95,16 +100,21 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
             lambda: _collect_nodes_monitoring_data(db),
             share_build=True,
         )
-        summary_by_id = {payload["node"].id: _build_node_summary(payload) for payload in payloads}
-    except Exception:
+        by_id = {payload["node"].id: payload for payload in payloads}
+        summary_by_id = {key: _build_node_summary(payload) for key, payload in by_id.items()}
+    except Exception:  # noqa: BLE001 - unrelated signals remain available without telemetry
         logger.exception("noc incidents: node monitoring collect failed")
-        payloads = []
+        by_id = {}
         summary_by_id = {}
 
     for node in nodes:
         status = node.status.value
         summary = summary_by_id.get(node.id)
         error = summary.error if summary else None
+        if status == NodeStatus.online.value and summary and not error:
+            recovered.update((f"node_offline:{node.id}", f"node_error:{node.id}"))
+            if summary.health_level == "ok":
+                recovered.add(f"node_unhealthy:{node.id}")
         if status != NodeStatus.online.value:
             unknown = status == NodeStatus.unknown.value
             items.append(
@@ -146,26 +156,27 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
                     )
                 )
 
-    try:
-        active = _resolve_active_node(db)  # covers all nodes: the node a tab shows does not matter
-        active_payload = next((p for p in payloads if p["node"].id == active.id), None)
-        if active_payload is not None:
-            for service in active_payload["services"]:
-                if service.active:
-                    continue
-                name = service.name or "unknown"
+        if status != NodeStatus.online.value or not summary or error or not is_vpn_node(node):
+            continue
+        for service in by_id[node.id]["services"]:
+            name = service.name
+            if not name:
+                continue
+            key = f"service_down:{node.id}:{name}"
+            if service.active and service.status == "active":
+                recovered.add(key)
+            elif not service.active and service.status in {"inactive", "failed"}:
+                query = urlencode({"tab": "services", "node": node.id, "service": name})
                 items.append(
                     NocIncidentItem(
-                        id=f"service_down:{active.id}:{name}",
+                        id=key,
                         kind="service_down",
                         severity="warning",
                         title=f"Служба неактивна: {name}",
-                        detail=f"Узел: {active.name}",
-                        href="/monitoring?tab=services",
+                        detail=f"Узел: {node.name}",
+                        href=f"/monitoring?{query}",
                     )
                 )
-    except Exception:
-        logger.exception("noc incidents: active node services check failed")
 
     cidr_since = now - timedelta(hours=_CIDR_WINDOW_HOURS)
     cidr_rows = (
@@ -198,6 +209,11 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> NocIncidentsResponse
             )
         )
 
+    if get_feature_service().is_enabled("traffic_sync"):
+        anomalies, observed = client_signals(db, now, nodes)
+        items.extend(anomalies)
+        recovered.update(observed)
+
     # What is broken now comes first, then the newest.
     items.sort(key=lambda item: (not item.resolved, item.at or now), reverse=True)
-    return NocIncidentsResponse(items=items[:limit], generated_at=now)
+    return reconcile(db, items, recovered, now, limit)

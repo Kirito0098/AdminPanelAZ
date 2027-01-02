@@ -506,6 +506,7 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
   return (
     <>
       <AppDialog
+        className="ru-dialog"
         open={open}
         onOpenChange={onOpenChange}
         title={form ? (editingId != null ? 'Изменение шаблона' : 'Новый шаблон') : 'Шаблоны предоставления'}
@@ -542,6 +543,7 @@ export default function PresetsDialog({ open, onOpenChange }: PresetsDialogProps
       </AppDialog>
 
       <AppDialog
+        className="ru-dialog"
         open={deleteTarget != null}
         onOpenChange={(next) => {
           if (!next) setDeleteTarget(null)

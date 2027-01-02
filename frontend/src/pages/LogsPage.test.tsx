@@ -22,6 +22,7 @@ const progress = vi.hoisted(() => ({ startGlobal: vi.fn(), doneGlobal: vi.fn() }
 const feats = vi.hoisted(() => ({ actionLogs: false }))
 const nodeCtx = vi.hoisted(() => ({
   loading: false,
+  nodes: [],
   activeNode: { id: 1, name: 'node-a', status: 'online', is_local: true },
 }))
 
@@ -145,6 +146,20 @@ describe('LogsPage copy via HTTP direct', () => {
 })
 
 describe('LogsPage смена активного узла', () => {
+  it('отбирает только перезапуски точной службы на узле из ссылки', async () => {
+    api.getActionLogs.mockResolvedValue([
+      ['matched', 'service=wg-quick@vpn node_id=2'],
+      ['other-node', 'service=wg-quick@vpn node_id=20'],
+      ['other-unit', 'service=wg-quick@vpn2 node_id=2'],
+      ['legacy-entry', 'service=wg-quick@vpn'],
+    ].map(([username, details], id) => ({
+      id, username, details, action: 'settings_restart_service', created_at: '2026-12-17T10:00:00',
+    })))
+    renderPage('/monitoring?tab=logs&log=actions&node=2&service=wg-quick%40vpn')
+    expect(await screen.findAllByText('matched')).not.toHaveLength(0)
+    expect(screen.queryAllByText(/other-node|other-unit|legacy-entry/)).toHaveLength(0)
+  })
+
   beforeEach(() => {
     feats.actionLogs = true
     nodeCtx.activeNode = NODE_A

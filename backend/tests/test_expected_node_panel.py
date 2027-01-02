@@ -7,24 +7,37 @@ Mini App-поверхность пинит ``test_tg_mini_expected_node.py``; з
 
 from __future__ import annotations
 
+import asyncio
 import json
+import queue
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.auth import get_current_user, require_admin
+from app.auth import (
+    create_tg_mini_token,
+    create_user_access_token,
+    get_current_user,
+    require_admin,
+    tg_mini_token_allowed,
+)
 from app.database import Base, get_db
-from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, User, UserRole
-from app.routers import client_access, edit_files
+from app.models import Node, NodeStatus, NodeSyncGroup, SyncStatus, User, UserActionLog, UserRole
+from app.routers import client_access, edit_files, session
 from app.routers import nodes as nodes_router_module
+from app.services.action_log import log_action
 from app.services.app_setting_store import _set_setting
+from app.services.background_tasks import _submit_in_current_context
 from app.services.file_editor import EDITABLE_FILES
-from app.services.node_manager import ACTIVE_NODE_KEY, get_active_node
+from app.services import node_manager
+from app.services.node_manager import ACTIVE_NODE_KEY, get_active_node, get_active_node_id
 from app.services.expected_node import ExpectedNodeMiddleware
+from app.services.stream_ticket import redeem_stream_ticket
 
 
 @pytest.fixture()
@@ -195,3 +208,228 @@ def test_read_for_another_node_is_refused_but_the_active_node_is_told(client, no
     active = client.get("/api/nodes/active", headers=other)
     assert active.status_code == 200, active.text
     assert active.json()["node"]["id"] == primary.id
+
+
+@pytest.fixture()
+def second_node(db, nodes):
+    return _make_node(db, "Второй", "127.0.0.4")
+
+
+@pytest.fixture()
+def auth_client(db):
+    """Real tokens, no auth overrides: the server itself decides whose node choice counts."""
+    app = FastAPI()
+    app.add_middleware(ExpectedNodeMiddleware)
+    app.dependency_overrides[get_db] = lambda: db
+
+    @app.get("/node")
+    @tg_mini_token_allowed
+    def shown_node(_: User = Depends(get_current_user), session: Session = Depends(get_db)):
+        return {"id": get_active_node(session).id}
+
+    return TestClient(app)
+
+
+def _ask_node(client, token, node_id, **headers):
+    return client.get(
+        "/node", headers={"Authorization": f"Bearer {token}", "X-Work-Node-Id": str(node_id), **headers}
+    )
+
+
+def test_admin_works_with_the_node_named_in_the_request(auth_client, db, admin, nodes, second_node):
+    token = create_user_access_token(admin)
+    primary, _ = nodes
+
+    assert _ask_node(auth_client, token, second_node.id).json() == {"id": second_node.id}
+    assert _ask_node(auth_client, token, primary.id).json() == {"id": primary.id}
+    # Another tab's stale expectation does not matter once the node is named explicitly.
+    both = _ask_node(auth_client, token, second_node.id, **{"X-Expected-Node-Id": str(primary.id)})
+    assert both.json() == {"id": second_node.id}
+    assert get_active_node_id(db) == primary.id
+
+
+@pytest.mark.parametrize(
+    ("touches_node", "header", "expected"),
+    [
+        (True, True, "file=a; Узел: Второй"),
+        (True, False, "file=a"),
+        # Panel-wide actions do not depend on the node open in the tab.
+        (False, True, "file=a"),
+    ],
+)
+def test_action_log_names_the_node_the_admin_worked_with(
+    auth_client, db, admin, nodes, second_node, touches_node, header, expected
+):
+    @auth_client.app.post("/act")
+    def act(user: User = Depends(require_admin), session: Session = Depends(get_db)):
+        if touches_node:
+            get_active_node(session)
+        log_action(session, action="edit_file_save", username=user.username, details="file=a")
+
+    headers = {"Authorization": f"Bearer {create_user_access_token(admin)}"}
+    if header:
+        headers["X-Work-Node-Id"] = str(second_node.id)
+    assert auth_client.post("/act", headers=headers).status_code == 200
+    assert db.query(UserActionLog).one().details == expected
+
+
+def test_work_node_of_a_regular_user_is_ignored(auth_client, db, admin, nodes, second_node):
+    admin.role = UserRole.user
+    db.commit()
+
+    assert _ask_node(auth_client, create_user_access_token(admin), second_node.id).json() == {"id": nodes[0].id}
+
+
+def test_work_node_with_a_mini_app_token_is_ignored(auth_client, db, admin, nodes, second_node):
+    admin.telegram_id = "555"
+    db.commit()
+
+    assert _ask_node(auth_client, create_tg_mini_token("admin", "555"), second_node.id).json() == {"id": nodes[0].id}
+
+
+@pytest.mark.parametrize("target", ["replica", "proxy", "local_disabled", "missing"])
+def test_unusable_work_node_is_refused(auth_client, db, admin, nodes, second_node, monkeypatch, target):
+    node_id = second_node.id
+    if target == "replica":
+        node_id = nodes[1].id
+    elif target == "proxy":
+        second_node.node_kind = "proxy"
+    elif target == "local_disabled":
+        second_node.is_local = True
+        monkeypatch.setattr(node_manager.settings, "local_antizapret_enabled", False)
+    else:
+        node_id = 9999
+    db.commit()
+
+    resp = _ask_node(auth_client, create_user_access_token(admin), node_id)
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "work_node_unavailable"
+    assert get_active_node_id(db) == nodes[0].id
+
+
+@pytest.fixture()
+def stream_node(auth_client, db):
+    """Opens a stream the way the panel does and returns the node it reads."""
+    auth_client.app.include_router(session.router, prefix="/api")
+
+    @auth_client.app.get("/stream")
+    def stream(ticket: str):
+        assert redeem_stream_ticket(db, ticket, "monitoring") is not None
+
+        async def events():
+            yield str(await asyncio.to_thread(lambda: get_active_node(db).id))
+
+        return StreamingResponse(events())
+
+    return lambda ticket, **headers: int(auth_client.get("/stream", params={"ticket": ticket}, headers=headers).text)
+
+
+@pytest.mark.parametrize("chosen", [True, False])
+def test_stream_follows_the_node_its_ticket_was_issued_for(
+    auth_client, stream_node, admin, nodes, second_node, chosen
+):
+    headers = {"Authorization": f"Bearer {create_user_access_token(admin)}"}
+    if chosen:
+        headers["X-Work-Node-Id"] = str(second_node.id)
+    issued = auth_client.post("/api/stream-ticket", json={"stream": "monitoring"}, headers=headers)
+    assert issued.status_code == 200, issued.text
+
+    # Only the ticket names the node: the open stream request itself carries no identity.
+    seen = stream_node(issued.json()["ticket"], **{"X-Work-Node-Id": str(second_node.id)})
+
+    assert seen == (second_node.id if chosen else nodes[0].id)
+
+
+def test_stream_ticket_of_a_demoted_admin_does_not_choose_the_node(
+    auth_client, stream_node, db, admin, nodes, second_node
+):
+    headers = {"Authorization": f"Bearer {create_user_access_token(admin)}", "X-Work-Node-Id": str(second_node.id)}
+    ticket = auth_client.post("/api/stream-ticket", json={"stream": "monitoring"}, headers=headers).json()["ticket"]
+    admin.role = UserRole.user
+    db.commit()
+
+    assert stream_node(ticket) == nodes[0].id
+
+
+def test_background_task_stays_on_the_node_it_was_started_from(auth_client, db, admin, nodes, second_node):
+    seen: queue.Queue = queue.Queue()
+    release = queue.Queue()
+
+    def task():
+        release.get(timeout=5)
+        seen.put(get_active_node(db).id)
+
+    @auth_client.app.post("/task")
+    def start(_: User = Depends(require_admin)):
+        _submit_in_current_context(task)
+
+    headers = {"Authorization": f"Bearer {create_user_access_token(admin)}", "X-Work-Node-Id": str(nodes[0].id)}
+    assert auth_client.post("/task", headers=headers).status_code == 200
+    _set_setting(db, ACTIVE_NODE_KEY, str(second_node.id), commit=True)
+    release.put(None)
+
+    assert seen.get(timeout=5) == nodes[0].id
+
+
+@pytest.fixture()
+def nodes_api(auth_client, admin, monkeypatch):
+    """Calls /api/nodes as ``admin``, optionally working with a chosen node."""
+    monkeypatch.setattr(nodes_router_module, "_require_nodes_module", lambda _db: None)
+    monkeypatch.setattr(nodes_router_module, "check_node_health", lambda *_a, **_k: {"ok": True})
+    monkeypatch.setattr(nodes_router_module, "update_node_from_health", lambda *_a, **_k: None)
+    monkeypatch.setattr(nodes_router_module, "sync_local_node", lambda _db: None)
+    monkeypatch.setattr(nodes_router_module, "remove_agent_cert_for_node", lambda _id: None)
+    monkeypatch.setattr(nodes_router_module, "log_action", lambda *_a, **_k: None)
+    auth_client.app.include_router(nodes_router_module.router, prefix="/api")
+
+    def call(method, path, work_node_id=None):
+        headers = {"Authorization": f"Bearer {create_user_access_token(admin)}"}
+        if work_node_id is not None:
+            headers["X-Work-Node-Id"] = str(work_node_id)
+        return auth_client.request(method, f"/api/nodes{path}", headers=headers)
+
+    return call
+
+
+def test_active_answer_names_the_shown_and_the_main_node(nodes_api, db, nodes, second_node):
+    primary, _ = nodes
+
+    chosen = nodes_api("GET", "/active", second_node.id).json()
+    assert (chosen["node"]["id"], chosen["default_node_id"]) == (second_node.id, primary.id)
+
+    activated = nodes_api("POST", f"/{second_node.id}/activate", primary.id).json()
+    assert (activated["node"]["id"], activated["default_node_id"]) == (second_node.id, second_node.id)
+
+    # Making another node the main one does not move the admin's own tab.
+    after = nodes_api("GET", "/active", primary.id).json()
+    assert (after["node"]["id"], after["default_node_id"]) == (primary.id, second_node.id)
+
+
+def test_main_node_is_named_even_when_it_was_never_stored(nodes_api, db, nodes, second_node):
+    _set_setting(db, ACTIVE_NODE_KEY, "", commit=True)
+
+    answer = nodes_api("GET", "/active", second_node.id).json()
+
+    assert answer["default_node_id"] == nodes[0].id
+
+
+def test_main_node_is_not_told_to_a_regular_user(nodes_api, db, admin, nodes):
+    admin.role = UserRole.user
+    db.commit()
+
+    answer = nodes_api("GET", "/active")
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["default_node_id"] is None
+
+
+def test_deleting_the_chosen_node_keeps_the_main_one(nodes_api, db, nodes, second_node):
+    deleted_id = second_node.id
+
+    assert nodes_api("DELETE", f"/{deleted_id}", deleted_id).status_code == 200
+
+    assert get_active_node_id(db) == nodes[0].id
+    stale = nodes_api("GET", "/active", deleted_id)
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "work_node_unavailable"

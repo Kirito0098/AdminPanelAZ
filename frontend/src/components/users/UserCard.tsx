@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useMatch, useSearchParams } from 'react-router-dom'
 import {
   Activity,
   CalendarClock,
@@ -38,7 +38,7 @@ interface UserCardProps {
     data: Partial<UserUpdatePayload>,
     message?: string,
   ) => boolean | void | Promise<boolean | void>
-  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean }) => void
+  onDelete: (user: UserProvisionSummary, options?: { deleteConfigs?: boolean; revision?: string }) => void
   onRefresh: () => void
   /** Есть несохранённые изменения плана: закрытие карточки должно предупредить. */
   onDirtyChange?: (dirty: boolean) => void
@@ -57,8 +57,8 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
   const { user } = card
   const rootRef = useRef<HTMLDivElement>(null)
   const { isEnabled } = useFeatureModules()
-  // Чат доступен только привязанным абонентам и только при включённом модуле.
-  const chatEnabled = isEnabled('user_messaging') && Boolean(user.telegram_id)
+  // После отвязки Telegram история и внутренние заметки остаются в панели.
+  const chatEnabled = isEnabled('user_messaging') && (user.role === 'user' || Boolean(user.telegram_id))
   const rightsVisible = user.role === 'user'
   const [chatUnread, setChatUnread] = useState(0)
   const [planDirty, setPlanDirty] = useState(false)
@@ -66,6 +66,8 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
     onDirtyChange?.(planDirty)
     return () => onDirtyChange?.(false)
   }, [planDirty, onDirtyChange])
+  const { state } = useLocation()
+  const profileRoute = useMatch('/users/:userId')
   const [searchParams, setSearchParams] = useSearchParams()
 
   const allowedTabs = useMemo(() => {
@@ -78,7 +80,7 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
 
   // Deep-link ?tab=traffic — чтобы ссылкой можно было открыть нужную вкладку.
   const [activeTab, setActiveTab] = useState<string>(() => {
-    const requested = searchParams.get('tab')
+    const requested = profileRoute && searchParams.get('tab')
     return requested && allowedTabs.has(requested) ? requested : 'access'
   })
 
@@ -105,14 +107,12 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
 
   const handleTabChange = (value: string) => {
     setActiveTab(value)
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev)
-        next.set('tab', value)
-        return next
-      },
-      { replace: true },
-    )
+    // Во встроенном профиле параметр tab принадлежит родительской странице.
+    if (profileRoute) {
+      const next = new URLSearchParams(searchParams)
+      next.set('tab', value)
+      setSearchParams(next, { replace: true, state })
+    }
     // Возвращаем прокрутку диалога наверх, чтобы вкладка открывалась с заголовка.
     rootRef.current?.parentElement?.scrollTo({ top: 0 })
   }
@@ -193,7 +193,9 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
               <span aria-hidden>·</span>
               <span>узлов: {user.node_ids.length}</span>
               <span aria-hidden>·</span>
-              <span>конфигов: {configCount}</span>
+              <span>имён: {configCount}</span>
+              <span aria-hidden>·</span>
+              <span>выдано: {card.configs.reduce((sum, group) => sum + group.nodes.length, 0)}</span>
               {baseName ? (
                 <>
                   <span aria-hidden>·</span>
@@ -250,10 +252,10 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
           </UserMetric>
           <UserMetric
             icon={KeyRound}
-            label="Конфиги"
+            label="Имена конфигов"
             value={
               quota == null
-                ? `${configCount} / общий`
+                ? String(configCount)
                 : `${configCount} / ${quota === 0 ? '∞' : quota}`
             }
             hint={quota == null ? 'общий лимит панели' : quota === 0 ? 'без лимита' : 'лимит имён'}
@@ -304,7 +306,7 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
                   type="button"
                   size="icon"
                   variant={activeTab === 'chat' ? 'secondary' : 'ghost'}
-                  className="relative h-9 w-9"
+                  className="relative h-9 w-9 shrink-0"
                   aria-pressed={activeTab === 'chat'}
                   aria-label="Переписка с абонентом"
                   title="Переписка с абонентом"
@@ -312,7 +314,7 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
                 >
                   <MessageSquare size={16} />
                   {chatUnread > 0 && (
-                    <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold text-destructive-foreground">
+                    <span className="absolute -right-0.5 -top-0.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-destructive text-[10px] font-semibold text-destructive-foreground">
                       {chatUnread > 9 ? '9+' : chatUnread}
                     </span>
                   )}
@@ -368,6 +370,11 @@ export default function UserCard({ card, onSave, onDelete, onRefresh, onDirtyCha
           </TabsContent>
           {chatEnabled && (
             <TabsContent value="chat" className="mt-0">
+              {!user.telegram_id && (
+                <p className="mb-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+                  Telegram не привязан. Сообщения сохранятся в переписке без отправки в Telegram.
+                </p>
+              )}
               <ChatThread userId={user.id} onRead={() => setChatUnread(0)} />
             </TabsContent>
           )}

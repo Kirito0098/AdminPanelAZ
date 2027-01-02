@@ -115,6 +115,25 @@ def test_saving_empty_list_means_nobody_and_explicit_all_sets_all_flag(db, clien
     assert body["recipient_user_ids_all"] is True
 
 
+def test_admin_notify_test_log_preserves_partial_outcome_and_cursor(db, client, monkeypatch):
+    from app.services import telegram_preview, telegram_settings_service
+
+    db.add(User(username="second", password_hash="x", role=UserRole.admin, telegram_id="30456789"))
+    _set_setting(db, "telegram_bot_token", "private-token", commit=True)
+    monkeypatch.setattr(telegram_preview, "_require_enabled", lambda: None)
+    monkeypatch.setattr(
+        telegram_settings_service, "send_tg_message_result",
+        lambda token, chat, text, **kwargs: (False, 403) if chat == "30456789" else (True, None),
+    )
+    assert client.post("/api/settings/admin-notify/test").status_code == 200
+    url = "/api/settings/admin-notify/history"
+    first = client.get(url, params={"limit": 1, "result": "test"}).json()
+    second = client.get(url, params={"before_id": first[0]["id"], "limit": 1, "result": "test"}).json()
+    assert {row["who"]: row["state"] for row in first + second} == {"ops": "accepted", "second": "error"}
+    assert all(row["user_id"] and not row["retry"] for row in first + second)
+    assert "private-token" not in str(first + second) and "30456789" not in str(first + second)
+
+
 def test_update_telegram_relay_writes_action_log(db, admin, monkeypatch):
     node = Node(
         name="relay-1",

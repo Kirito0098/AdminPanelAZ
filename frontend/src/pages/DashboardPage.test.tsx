@@ -374,7 +374,8 @@ describe('DashboardPage синхронизация', () => {
     renderPage()
     await waitFor(() => expect(api.getConfigs).toHaveBeenCalled())
 
-    fireEvent.click(screen.getAllByRole('button', { name: /Синхр/ })[0])
+    fireEvent.keyDown(screen.getByRole('button', { name: /Действия со списком/ }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Синхр/ }))
     const confirmButton = await screen.findByRole('button', { name: /Удалить \(2\)/ })
     expect(api.syncConfigs).toHaveBeenCalledTimes(1)
 

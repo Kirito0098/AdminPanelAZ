@@ -45,12 +45,13 @@ def client(db):
 def test_public_config_needs_no_token_and_hides_the_bot_token(client, db):
     _set_setting(db, "telegram_bot_token", "123456:very-secret-token")
     _set_setting(db, "telegram_bot_username", "@az_bot")
+    _set_setting(db, "telegram_accept_access_requests", "true")
     db.commit()
 
     response = client.get("/api/tg-mini/config")
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"bot_username": "az_bot", "bot_configured": True}
+    assert response.json() == {"bot_username": "az_bot", "bot_configured": True, "accept_access_requests": True}
     assert "very-secret-token" not in response.text
 
 
@@ -58,7 +59,7 @@ def test_public_config_without_settings(client):
     response = client.get("/api/tg-mini/config")
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"bot_username": None, "bot_configured": False}
+    assert response.json() == {"bot_username": None, "bot_configured": False, "accept_access_requests": False}
 
 
 @pytest.mark.parametrize(

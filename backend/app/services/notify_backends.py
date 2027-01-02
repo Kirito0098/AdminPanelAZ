@@ -25,6 +25,7 @@ def dispatch_admin_notify(
     text: str,
     recipients: list[User],
     bot_token: str,
+    delivery_context: dict | None = None,
 ) -> None:
     hook_registry.call(
         NOTIFY_SEND_HOOK,
@@ -33,4 +34,5 @@ def dispatch_admin_notify(
         text=text,
         recipients=recipients,
         bot_token=bot_token,
+        delivery_context=delivery_context,
     )

@@ -26,7 +26,14 @@ const notif = vi.hoisted(() => ({
   error: vi.fn(),
 }))
 
+const nodeCtx = vi.hoisted(() => ({
+  activeNode: { id: 1, name: 'main' },
+  defaultNodeId: 1,
+  nodes: [{ id: 1, name: 'main' }],
+}))
+
 vi.mock('@/api/client', () => api)
+vi.mock('@/context/NodeContext', () => ({ useNode: () => nodeCtx }))
 vi.mock('@/context/NotificationContext', () => ({
   useNotifications: () => notif,
 }))
@@ -65,6 +72,16 @@ beforeEach(() => {
 })
 
 afterEach(cleanup)
+
+it('после отказа узла повторно запрашивает файлы и снимает ошибку', async () => {
+  api.getRoutingResults.mockRejectedValueOnce(new api.ApiError('node_offline'))
+  render(<RouteResultsPanel />)
+  expect((await screen.findByRole('alert')).textContent).toContain('node_offline')
+  expect(screen.queryByRole('list')).toBeNull()
+  fireEvent.click(screen.getByRole('button'))
+  await screen.findByText('Keenetic')
+  expect(screen.queryByRole('alert')).toBeNull()
+})
 
 describe('RouteResultsPanel предпросмотр файлов', () => {
   it('задержанный ответ первого роутера не перекрывает второй', async () => {
@@ -120,5 +137,21 @@ describe('RouteResultsPanel предпросмотр файлов', () => {
     })
     const box = screen.getByRole('textbox')
     expect((box as HTMLTextAreaElement).value).toBe('MIKROTIK-CONTENT')
+  })
+})
+
+describe('RouteResultsPanel: публичные ссылки', () => {
+  afterEach(() => {
+    nodeCtx.defaultNodeId = 1
+  })
+
+  it.each([
+    [1, 0],
+    [2, 1],
+  ])('предупреждает, когда ссылки ведут на другой узел (основной %i)', async (defaultNodeId, notes) => {
+    nodeCtx.defaultNodeId = defaultNodeId
+    render(<RouteResultsPanel showPublicLinks />)
+    await screen.findByText('Keenetic')
+    expect(screen.queryAllByRole('note')).toHaveLength(notes)
   })
 })

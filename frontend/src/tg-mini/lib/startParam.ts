@@ -1,4 +1,6 @@
 const START_PARAM_ROUTES: Record<string, string> = {
+  messages: '/messages',
+  devices: '/devices',
   configs: '/configs',
   clients: '/clients',
   requests: '/requests',

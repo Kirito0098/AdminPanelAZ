@@ -131,7 +131,7 @@ def me_configs(
         }
         for name, entries in sorted(by_name.items())
     ]
-    from app.services.user_closed_access import closed_access_payload
+    from app.services.user_closed_access import closed_access_payload, subscriber_actions
 
     base_name = (current_user.client_base_name or "").strip()
     plan_indexes = parse_plan_indexes(current_user.plan_config_indexes)
@@ -143,6 +143,7 @@ def me_configs(
     return {
         "configs": configs_out,
         "closed_access": closed_access_payload(db, current_user),
+        "subscriber_actions": subscriber_actions(db, current_user),
         "status": _user_status(db, current_user),
         "plan_names": plan_names,
     }

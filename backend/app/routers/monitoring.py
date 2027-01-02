@@ -15,7 +15,6 @@ from app.schemas import (
     ConnectionHistoryPoint,
     ConnectionHistoryResponse,
     MonitoringOverview,
-    NocIncidentsResponse,
     PanelResourceCurrentResponse,
     PanelResourceHistoryPoint,
     PanelResourceHistoryResponse,
@@ -28,6 +27,7 @@ from app.services.monitoring_overview import (
     build_federated_monitoring_overview,
     build_monitoring_overview_for_node,
 )
+from app.services import monitoring_journal as journal
 from app.services.noc_incidents import build_noc_incidents
 from app.services.node_manager import get_active_node
 from app.services.node_remote_cache import (
@@ -139,7 +139,7 @@ def monitoring_overview(
         )
 
 
-@router.get("/incidents", response_model=NocIncidentsResponse)
+@router.get("/incidents", response_model=journal.Feed)
 def monitoring_incidents(
     limit: int = Query(default=20, ge=1, le=100),
     _: User = Depends(require_admin),
@@ -155,6 +155,32 @@ def monitoring_incidents(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Ошибка сборки инцидентов",
         )
+
+
+@router.get("/incidents/history", response_model=journal.TicketPage)
+def incident_history(
+    q: str = Query("", max_length=128),
+    state: str = Query("all", pattern="^(all|open|new|assigned|resolved)$"),
+    offset: int = Query(0, ge=0),
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return journal.journal(db, q, state, offset)
+
+
+@router.get("/incidents/{number}", response_model=journal.TicketDetails)
+def incident_details(number: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return journal.ticket_details(db, number)
+
+
+@router.patch("/incidents/{number}", response_model=journal.TicketDetails)
+def update_incident(
+    number: int,
+    change: journal.TicketChange,
+    user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return journal.change_ticket(db, number, change, user)
 
 
 @router.get("/stream")

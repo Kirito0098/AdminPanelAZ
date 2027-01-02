@@ -1284,7 +1284,10 @@ apply_wiz_scenario_preset() {
     die "Не найден $ENV_FILE для сценария"
   fi
   log "Применение scenario preset: $preset (scripts/apply-scenario-preset.py)"
-  PYTHONPATH="$BACKEND_DIR" "$(ap_require_python)" "$script" "$preset" --env "$ENV_FILE"
+  if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+    die "Для применения сценария требуется окружение backend в $VENV_DIR"
+  fi
+  PYTHONPATH="$BACKEND_DIR" "$VENV_DIR/bin/python" "$script" "$preset" --env "$ENV_FILE"
 }
 
 apply_wiz_env_settings() {
@@ -2388,15 +2391,25 @@ run_install_flow() {
   install_preflight_ports
   [[ "$REINSTALL_PREPARED" == true ]] || install_system_deps
   ensure_executable_scripts
+  # setup_env применяет сценарий через Python-модули панели и их зависимости.
+  [[ "$REINSTALL_PREPARED" == true ]] || setup_backend
+  local capture_openvpn=false
+  if [[ "$REINSTALL_PREPARED" != true && ! -e "$ENV_FILE" && ! -e "$NODE_ENV_FILE" \
+        && ! -e "$BACKEND_DIR/data/adminpanel.db" ]] && { install_controller_selected || install_node_selected; }; then
+    capture_openvpn=true
+  fi
   setup_env
   setup_node_env
   setup_proxy_env
-  [[ "$REINSTALL_PREPARED" == true ]] || setup_backend
   seed_admin_user_from_env
   seed_wizard_db_settings
   sync_scenario_db_settings
   [[ "$REINSTALL_PREPARED" == true ]] || setup_frontend
   setup_runtime_dirs
+  if [[ "$capture_openvpn" == true ]]; then
+    (cd "$BACKEND_DIR" && "$VENV_DIR/bin/python" -m app.services.openvpn_install) \
+      || warn "Не удалось сохранить исходные настройки OpenVPN. Панель отметит первое чтение отдельно."
+  fi
 
   if install_controller_selected; then
     log "Примечание: backend запускается с правами root для интеграции с AntiZapret (client.sh, wg, systemctl)."

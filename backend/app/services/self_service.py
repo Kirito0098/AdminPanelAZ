@@ -227,12 +227,14 @@ def enforce_user_can_create_config(db: Session, user: User) -> None:
     user_config_create_rate_limit_service.consume(db, user.id)
 
 
-def reminder_recently_sent(db: Session, user_id: int, reminder_type: str, dedup_key: str) -> bool:
+def reminder_recently_sent(
+    db: Session, user_id: int, reminder_type: str, dedup_key: str, *, repeat_days: int = 1
+) -> bool:
     from datetime import datetime, timedelta
 
     from app.models import UserReminderLog
 
-    cutoff = datetime.utcnow() - timedelta(seconds=REMINDER_DEDUP_SECONDS)
+    cutoff = datetime.utcnow() - timedelta(seconds=REMINDER_DEDUP_SECONDS * repeat_days)
     row = (
         db.query(UserReminderLog)
         .filter(

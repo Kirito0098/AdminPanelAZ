@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { MemoryRouter } from 'react-router-dom'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MaintenanceTab, { validateRetention } from './MaintenanceTab'
@@ -6,33 +7,33 @@ import type { Node, RetentionSettings, ServerRebootPendingItem } from '@/types'
 
 const api = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {},
+  purgeChatAttachments: vi.fn(),
   cancelServerReboot: vi.fn(),
   getGeoIpStatus: vi.fn(async () => null),
   getNodes: vi.fn(async () => [] as Node[]),
   getPendingServerReboots: vi.fn(async () => ({ items: [] })),
   getRetentionSettings: vi.fn(),
+  getMaintenanceHistory: vi.fn(async () => []),
+  getStorageReport: vi.fn(async () => null),
   recreateProfiles: vi.fn(),
   restartService: vi.fn(),
   runDoall: vi.fn(),
   scheduleServerReboot: vi.fn(),
   updateRetentionSettings: vi.fn(),
 }))
-const maintenance = vi.hoisted(() => ({ purgeChatAttachments: vi.fn() }))
 const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
 const interval = vi.hoisted(() => ({ mock: vi.fn() }))
 
 vi.mock('@/api/client', () => api)
-vi.mock('@/api/maintenance', () => maintenance)
+vi.mock('@/context/FeatureModulesContext', () => ({ useFeatureModules: () => ({ isEnabled: () => true }) }))
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
-vi.mock('@/context/NodeContext', () => ({ useNode: () => ({ activeNode: null }) }))
+const nodeCtx = vi.hoisted(() => ({ activeNode: null as { id: number; name: string } | null }))
+vi.mock('@/context/NodeContext', () => ({ useNode: () => nodeCtx }))
 vi.mock('@/context/ProgressContext', () => ({
   useProgress: () => ({
     withInline: (fn: () => Promise<unknown>) => fn(),
     trackBackgroundTask: vi.fn(),
   }),
-}))
-vi.mock('@/hooks/useConfirmDialog', () => ({
-  useConfirmDialog: () => ({ confirm: vi.fn(), dialogProps: { open: false } }),
 }))
 vi.mock('@/hooks/useIntervalWhenVisible', () => ({ useIntervalWhenVisible: interval.mock }))
 
@@ -65,6 +66,7 @@ const rebootB: ServerRebootPendingItem = {
 }
 
 beforeEach(() => {
+  nodeCtx.activeNode = null
   api.getNodes.mockReset()
   api.getNodes.mockResolvedValue([])
   api.getPendingServerReboots.mockReset()
@@ -82,16 +84,72 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+it('drops the profile rebuild confirmation on fallback and binds a fresh request to the new node', async () => {
+  nodeCtx.activeNode = { id: 5, name: 'first' }
+  api.recreateProfiles.mockResolvedValue({ task_id: 'started' })
+  const page = () => <MemoryRouter><MaintenanceTab settings={null} /></MemoryRouter>
+  const view = render(page())
+  const open = () => fireEvent.click(screen.getByRole('button', { name: 'Пересоздать профили' }))
+  open()
+  await screen.findByRole('dialog')
+  nodeCtx.activeNode = { id: 7, name: 'fallback' }
+  view.rerender(page())
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(api.recreateProfiles).not.toHaveBeenCalled()
+  open()
+  fireEvent.submit((await screen.findByRole('dialog')).querySelector('form')!)
+  await waitFor(() => expect(api.recreateProfiles).toHaveBeenCalledWith(7))
+})
+
 describe('MaintenanceTab pending reboots', () => {
+  it('sends an absolute timestamp for the confirmed VPN node', async () => {
+    api.getNodes.mockResolvedValue([{ id: 8, name: 'node-8', status: 'online', node_kind: 'vpn' } as Node])
+    api.scheduleServerReboot.mockResolvedValue({ ...rebootA, node_id: 8 })
+    const { container } = render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=reboot']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByText('node-8'))
+    fireEvent.click(screen.getByRole('button', { name: 'По расписанию' }))
+    const field = container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!
+    const schedule = screen.getByRole<HTMLButtonElement>('button', { name: 'Запланировать' })
+    fireEvent.change(field, { target: { value: '2000-01-01T10:00' } })
+    expect(schedule.disabled).toBe(true)
+    const date = new Date(Date.now() + 3600000)
+    date.setSeconds(0, 0)
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+    fireEvent.change(field, { target: { value: local } })
+    fireEvent.click(schedule)
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'REBOOT' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Запланировать' }))
+    await waitFor(() => expect(api.scheduleServerReboot).toHaveBeenCalledWith(8, 'REBOOT', date.toISOString()))
+  })
+
+  it.each(['vpn', 'services', 'storage'])('cancels the pending reboot from %s', async (part) => {
+    api.getPendingServerReboots.mockResolvedValue({ items: [rebootB] } as never)
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=' + part]}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Отменить перезагрузку' }))
+    await waitFor(() => expect(api.cancelServerReboot).toHaveBeenCalledWith('reboot-b'))
+  })
+
   it('keeps polling pending reboots after the first request fails', async () => {
     api.getPendingServerReboots
       .mockRejectedValueOnce(new Error('503'))
       .mockResolvedValueOnce({ items: [rebootA] } as never)
-    render(<MaintenanceTab settings={null} />)
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=reboot']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
 
     await waitFor(() => expect(api.getPendingServerReboots).toHaveBeenCalledTimes(1))
     const calls = interval.mock.mock.calls
-    const pollCall = calls[calls.length - 1] as [
+    const pollCall = [...calls].reverse().find(([callback, , opts]) => opts?.onBecomeVisible === callback) as [
       () => void,
       number,
       { enabled?: boolean },
@@ -113,7 +171,11 @@ describe('MaintenanceTab pending reboots', () => {
       { id: 2, name: 'Узел B', status: 'online', node_kind: 'vpn' },
     ] as never)
     api.cancelServerReboot.mockResolvedValue({ ...rebootB } as never)
-    render(<MaintenanceTab settings={null} />)
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=reboot']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
 
     expect(await screen.findAllByText('Перезагрузка ОС запланирована')).toHaveLength(2)
     const cancelButtons = screen.getAllByRole('button', { name: 'Отменить перезагрузку' })
@@ -122,18 +184,20 @@ describe('MaintenanceTab pending reboots', () => {
     fireEvent.click(cancelButtons[1])
 
     await waitFor(() => expect(api.cancelServerReboot).toHaveBeenCalledWith('reboot-b'))
-    await waitFor(() =>
-      expect(screen.getAllByRole('button', { name: 'Отменить перезагрузку' })).toHaveLength(1),
-    )
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Отменить перезагрузку' })).toHaveLength(1))
   })
 })
 
 describe('MaintenanceTab retention', () => {
   it('rolls the autopurge switch back when the patch is rejected', async () => {
     api.updateRetentionSettings.mockRejectedValue(new api.ApiError('422 Unprocessable Entity'))
-    render(<MaintenanceTab settings={null} />)
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=storage']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
 
-    fireEvent.click(await screen.findByText('Хранение и страны по IP'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Хранение и очистка' }))
     const toggle = await screen.findByLabelText('Автоочистка по расписанию')
     fireEvent.click(toggle)
 
@@ -144,8 +208,12 @@ describe('MaintenanceTab retention', () => {
   it('the autopurge switch saves only itself and keeps the unsaved periods in the form', async () => {
     api.getRetentionSettings.mockResolvedValue({ ...snapshot, enabled: true })
     api.updateRetentionSettings.mockResolvedValue({ ...snapshot, enabled: false })
-    render(<MaintenanceTab settings={null} />)
-    fireEvent.click(await screen.findByText('Хранение и страны по IP'))
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=storage']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Хранение и очистка' }))
     const toggle = await screen.findByLabelText('Автоочистка по расписанию')
 
     fireEvent.change(await screen.findByLabelText('Трафик, дн.'), { target: { value: '7' } })
@@ -170,9 +238,13 @@ describe('MaintenanceTab retention', () => {
       enabled: true,
       traffic_session_retention_days: 60,
     })
-    render(<MaintenanceTab settings={null} />)
-    fireEvent.click(await screen.findByText('Хранение и страны по IP'))
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=storage']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Хранение и очистка' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Экономия (трафик 14д)' }))
 
     const sessions = (await screen.findByLabelText('Сессии VPN, дн.')) as HTMLInputElement
@@ -181,7 +253,11 @@ describe('MaintenanceTab retention', () => {
 
   it('shows a load error with retry instead of an empty node list', async () => {
     api.getNodes.mockRejectedValueOnce(new api.ApiError('503'))
-    render(<MaintenanceTab settings={null} />)
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=reboot']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
 
     expect(await screen.findByText('Не удалось загрузить узлы')).toBeTruthy()
     expect(screen.queryByText('VPN-узлы не найдены')).toBeNull()

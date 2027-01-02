@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.services.admin_action_context import AdminActor, audit_admin_action
 from app.services.firewall_tools_check import cached_firewall_tools_status
 from app.services.ip_restriction import ip_restriction_service
-from app.services.security import SecurityService, parse_allowed_network
+from app.services.security import SecurityService, allowed_ip_notes, parse_allowed_network
 
 
 class OwnAddressNotAllowed(Exception):
@@ -30,18 +30,19 @@ def _refuse_own_lockout(db: Session, service: SecurityService, changes: dict, cl
         raise OwnAddressNotAllowed(client_ip)
 
 
-def _with_firewall_tools(settings: dict) -> dict:
+def _with_firewall_tools(db: Session, settings: dict) -> dict:
     """Add the iptables/ipset state for the settings page; the per-request IP gate must not wait for it."""
     status = cached_firewall_tools_status()
     return {
         **settings,
+        "allowed_ip_notes": allowed_ip_notes(db, settings["allowed_ips"]),
         "firewall_tools_ready": status.fully_ready,
         "firewall_tools_detail": status.operational_detail,
     }
 
 
 def get_security_settings(db: Session) -> dict:
-    return _with_firewall_tools(SecurityService().get_settings(db))
+    return _with_firewall_tools(db, SecurityService().get_settings(db))
 
 
 def get_scanner_bans() -> list[dict]:
@@ -67,7 +68,7 @@ def update_security_settings(
         changed or "no-op",
         check_enabled=True,
     )
-    return _with_firewall_tools(result)
+    return _with_firewall_tools(db, result)
 
 
 def add_temp_whitelist_entry(db: Session, ip: str, hours: int, actor: AdminActor) -> dict:
@@ -82,7 +83,7 @@ def add_temp_whitelist_entry(db: Session, ip: str, hours: int, actor: AdminActor
         f"ip={ip}, hours={hours}",
         check_enabled=True,
     )
-    return _with_firewall_tools(result)
+    return _with_firewall_tools(db, result)
 
 
 def remove_temp_whitelist_entry(db: Session, ip: str, actor: AdminActor) -> dict:
@@ -96,7 +97,7 @@ def remove_temp_whitelist_entry(db: Session, ip: str, actor: AdminActor) -> dict
         f"ip={ip.strip()}",
         check_enabled=True,
     )
-    return _with_firewall_tools(result)
+    return _with_firewall_tools(db, result)
 
 
 def unban_scanner_ip_action(db: Session, ip: str, actor: AdminActor) -> str:

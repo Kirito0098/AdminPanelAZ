@@ -20,6 +20,7 @@ from app.models import (
     NodeSyncGroup,
     User,
     UserActionLog,
+    UserNodeAssignment,
     UserRole,
     VpnConfig,
     VpnType,
@@ -27,7 +28,6 @@ from app.models import (
 )
 from app.routers import users as users_router
 from app.services import user_provisioning as provisioning
-from app.services.access_policy import AccessPolicyService
 from app.services.user_blocks import reconcile_user_blocks_for_node
 
 
@@ -51,7 +51,6 @@ def factory(monkeypatch):
             return None
 
     monkeypatch.setattr("app.services.active_web_session.active_web_session_service", _Sessions())
-    monkeypatch.setattr(provisioning, "is_in_plan_config", lambda *_a, **_k: True)
     try:
         yield make
     finally:
@@ -124,7 +123,7 @@ def test_cleanup_marks_the_task_failed_and_keeps_the_user_pending(factory, monke
 def test_cleanup_deletes_the_user_when_every_config_is_gone(factory, monkeypatch):
     user_id = _seed(factory)
     updates = _capture_updates(monkeypatch)
-    monkeypatch.setattr(provisioning, "deprovision_config", lambda *_a, **_k: None)
+    _stub_node_calls(monkeypatch)
 
     result = provisioning.run_user_delete_cleanup("task-2", user_id, "admin")
 
@@ -138,7 +137,7 @@ def test_cleanup_deletes_user_referenced_by_action_log_as_target(factory, monkey
     """Аудит с target_user_id не должен блокировать удаление (FK без ON DELETE)."""
     user_id = _seed(factory)
     updates = _capture_updates(monkeypatch)
-    monkeypatch.setattr(provisioning, "deprovision_config", lambda *_a, **_k: None)
+    _stub_node_calls(monkeypatch)
     with factory() as db:
         admin = db.query(User).filter(User.role == UserRole.admin).one()
         db.add(
@@ -266,9 +265,10 @@ def _stub_node_calls(monkeypatch) -> list[str]:
     monkeypatch.setattr(
         "app.services.config_provisioning.get_adapter_for_node", lambda _node: _wireguard_adapter(deleted)
     )
-    monkeypatch.setattr("app.services.user_blocks.get_adapter_for_node", lambda _node: MagicMock())
+    adapter = MagicMock()
+    adapter.block_wireguard_client_runtime.return_value = {"success": True}
+    monkeypatch.setattr("app.services.user_blocks.get_adapter_for_node", lambda _node: adapter)
     monkeypatch.setattr("app.services.config_provisioning.reapply_wireguard_blocks", lambda *_a, **_k: None)
-    monkeypatch.setattr(AccessPolicyService, "reconcile_wg", lambda *_a, **_k: None)
     return deleted
 
 
@@ -350,6 +350,99 @@ def test_configs_left_to_the_admin_stay_blocked(factory, monkeypatch, path):
     with factory() as db:
         assert db.get(User, user_id) is None
         assert _policy_blocks(db) == {"test-wg": "manual_permanent"}
+
+
+@pytest.mark.parametrize("path", ["planned", "suspended", "traffic_limit"])
+def test_transfer_waits_for_replica_confirmation_then_resumes(factory, monkeypatch, path):
+    uid = _seed(factory)
+    _stub_delete_side_effects(monkeypatch)
+    deleted = _stub_node_calls(monkeypatch)
+    updates = _capture_updates(monkeypatch)
+    with factory() as db:
+        user = db.get(User, uid)
+        admin_id = db.query(User.id).filter_by(role=UserRole.admin).scalar()
+        primary = db.query(Node).one()
+        replica = Node(name="copy", host="copy.invalid", status=NodeStatus.online)
+        db.add(replica)
+        db.flush()
+        group = NodeSyncGroup(name="ha", shared_domain="ha.invalid", primary_node_id=primary.id,
+                              replica_node_ids=f"[{replica.id}]", sync_mode="auto")
+        db.add(group)
+        db.flush()
+        cfg = db.query(VpnConfig).one()
+        cfg.sync_group_id = group.id
+        main_id, copy_id = primary.id, replica.id
+        db.add(VpnConfig(owner_id=uid, node_id=copy_id, client_name=cfg.client_name,
+                         vpn_type=cfg.vpn_type, ha_primary_config_id=cfg.id, sync_group_id=group.id))
+        if path == "planned":
+            user.client_base_name = "planned"
+            user.plan_config_indexes = "[1]"
+            user.desired_protocols = '["wireguard"]'
+            other = Node(name="other", host="other.invalid", status=NodeStatus.online)
+            db.add(other)
+            db.flush()
+            db.add(UserNodeAssignment(user_id=uid, node_id=other.id))
+            db.add(VpnConfig(owner_id=uid, node_id=other.id, client_name="planned", vpn_type=VpnType.wireguard))
+        else:
+            user.provision_state = "ready"
+            if path == "suspended":
+                user.suspended_at = datetime(2026, 1, 1)
+            else:
+                user.traffic_limit_blocked = True
+        db.commit()
+
+    confirmed = set()
+    replica_ready = False
+
+    def adapter(node):
+        node_id = node.id
+
+        def block(name):
+            if node_id == copy_id and not replica_ready:
+                return {"success": False}
+            confirmed.add((node_id, name))
+            return {"success": True}
+
+        return SimpleNamespace(block_wireguard_client_runtime=block)
+
+    monkeypatch.setattr("app.services.user_blocks.get_adapter_for_node", adapter)
+    monkeypatch.setattr("app.services.node_sync.policy_sync.get_adapter_for_node", adapter)
+
+    def transfer():
+        if path == "planned":
+            return provisioning.run_user_delete_cleanup("task", uid, "admin")["success"]
+        with factory() as db:
+            users_router._delete_user_core(db, db.get(User, uid), db.get(User, admin_id), MagicMock(),
+                                           delete_configs=False)
+        return True
+
+    if path == "planned":
+        assert not transfer()
+        assert updates[-1]["status"] == "failed"
+    else:
+        with pytest.raises(HTTPException) as exc:
+            transfer()
+        assert exc.value.status_code == 409
+    with factory() as db:
+        user = db.get(User, uid)
+        assert user is not None
+        if path == "planned":
+            assert user.provision_state == "pending_deletion" and not user.is_active
+            assert user.telegram_id is None and user.suspended_at is not None
+            assert deleted == ["planned"]
+        assert sorted((c.node_id, c.owner_id) for c in db.query(VpnConfig)) == [(main_id, uid), (copy_id, uid)]
+        assert confirmed == {(main_id, "test-wg")}
+        assert {p.node_id: p.runtime_pending for p in db.query(WgAccessPolicy)} == {main_id: False, copy_id: True}
+
+    replica_ready = True
+    assert transfer()
+    with factory() as db:
+        assert db.get(User, uid) is None
+        assert sorted((c.node_id, c.owner_id) for c in db.query(VpnConfig)) == [(main_id, admin_id), (copy_id, admin_id)]
+        assert confirmed == {(main_id, "test-wg"), (copy_id, "test-wg")}
+        assert {p.node_id for p in db.query(WgAccessPolicy) if p.is_permanent_blocked
+                and p.block_reason == "manual_permanent" and not p.runtime_pending} == {main_id, copy_id}
+        assert deleted == (["planned"] if path == "planned" else [])
 
 
 def test_delete_user_without_plan_transfers_configs_when_asked(factory, monkeypatch):

@@ -94,6 +94,7 @@ export default function BulkUsersNotifyDialog({
 
   return (
     <AppDialog
+      className="ru-dialog"
       open={open}
       onOpenChange={onOpenChange}
       title="Уведомить в Telegram"

@@ -4,6 +4,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -55,7 +56,12 @@ def _message(db, subscriber_id: int, text: str) -> UserMessage:
     return row
 
 
-def _patch_common(monkeypatch, *, enabled: bool = True):
+def _patch_common(monkeypatch, *, enabled: bool = True, messaging: bool = True):
+    monkeypatch.setattr(
+        user_message_notify,
+        "get_feature_service",
+        lambda: SimpleNamespace(is_enabled=lambda _name: messaging),
+    )
     monkeypatch.setattr(
         user_message_notify, "write_admin_panel_notification", MagicMock()
     )
@@ -97,13 +103,14 @@ def test_global_switch_off_sends_bell_but_no_telegram(tmp_path, monkeypatch):
         engine.dispose()
 
 
-def test_telegram_feature_disabled_sends_no_telegram(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("enabled", "messaging"), [(False, True), (True, False)])
+def test_telegram_feature_disabled_sends_no_telegram(tmp_path, monkeypatch, enabled, messaging):
     engine, _factory, db, _admin, _second, subscriber = _setup(tmp_path)
     try:
         _set_setting(db, "telegram_bot_token", "token", commit=True)
         _set_setting(db, "telegram_notify_enabled", "true", commit=True)
         message = _message(db, subscriber.id, "hello")
-        sent = _patch_common(monkeypatch, enabled=False)
+        sent = _patch_common(monkeypatch, enabled=enabled, messaging=messaging)
 
         asyncio.run(
             user_message_notify.notify_admins_new_message(

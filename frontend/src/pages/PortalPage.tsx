@@ -1,3 +1,4 @@
+import '@/styles/portal.css'
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useParams } from 'react-router-dom'
 import {
@@ -21,7 +22,7 @@ import {
   type PortalClientEntry,
   type PortalFileMeta,
   type PortalMetaResponse,
-} from '@/api/portal'
+} from '@/api/client'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -74,7 +75,8 @@ function connectHint(protocol: string, os: OsId): string {
   }
   if (protocol === 'wireguard') {
     if (os === 'linux') return 'Подключение: sudo wg-quick up <имя>.conf'
-    if (os === 'windows' || os === 'mac') return 'В WireGuard выберите добавленный туннель и нажмите «Подключить» (Activate).'
+    if (os === 'windows' || os === 'mac')
+      return 'В WireGuard выберите добавленный туннель и нажмите «Подключить» (Activate).'
     return 'В WireGuard включите переключатель рядом с добавленным туннелем.'
   }
   return 'В приложении Amnezia выберите добавленный профиль и подключитесь. Обычный WireGuard не подойдёт.'
@@ -82,8 +84,11 @@ function connectHint(protocol: string, os: OsId): string {
 
 /** Как передать скачанный файл приложению: на каждой системе по-своему. */
 function profileHint(protocol: string, os: OsId, canImport: boolean): string {
-  const app = protocol === 'openvpn' ? 'OpenVPN Connect' : protocol === 'wireguard' ? 'WireGuard' : 'AmneziaWG'
-  const lead = canImport ? 'Нажмите «Импорт в OpenVPN». Если не сработает, скачайте файл. ' : 'Скачайте файл. '
+  const app =
+    protocol === 'openvpn' ? 'OpenVPN Connect' : protocol === 'wireguard' ? 'WireGuard' : 'AmneziaWG'
+  const lead = canImport
+    ? 'Нажмите «Импорт в OpenVPN». Если не сработает, скачайте файл. '
+    : 'Скачайте файл. '
   if (os === 'ios') {
     return `${lead}Затем откройте «Файлы» → «Загрузки», нажмите на файл, «Поделиться» и выберите ${app}.`
   }
@@ -131,7 +136,7 @@ function FileVariants({ children }: { children: ReactNode[] }) {
       {rest.length > 0 && (
         <details className="rounded-xl border border-white/10 px-3.5 py-1">
           <summary className="flex min-h-[44px] cursor-pointer items-center text-sm font-medium text-slate-200">
-            Другие варианты ({rest.length})
+            Другие маршруты и форматы ({rest.length})
           </summary>
           <div className="space-y-2.5 pb-2.5">{rest}</div>
         </details>
@@ -234,17 +239,14 @@ function KitPanel({
           {step}
         </span>
         <span className="flex-1 text-sm font-semibold text-slate-100">{title}</span>
-        <ChevronDown
-          size={18}
-          className={cn('text-slate-400 transition-transform', open && 'rotate-180')}
-        />
+        <ChevronDown size={18} className={cn('text-slate-400 transition-transform', open && 'rotate-180')} />
       </button>
       {open && <div className="space-y-3 border-t border-white/10 px-4 py-4">{children}</div>}
     </div>
   )
 }
 
-const PRIMARY_BUTTON = 'gap-1.5 bg-cyan-400 text-slate-950 hover:bg-cyan-300'
+const PRIMARY_BUTTON = 'rp-primary gap-1.5'
 const SECONDARY_BUTTON = 'gap-1.5 border border-white/15 bg-transparent text-slate-100 hover:bg-white/10'
 
 function FileActions({
@@ -257,10 +259,9 @@ function FileActions({
   primary?: boolean
   onCopied: (ok: boolean) => void
 }) {
-  const isOpenVpn =
-    file.vpn_type === 'openvpn' || file.filename.toLowerCase().endsWith('.ovpn')
+  const isOpenVpn = file.vpn_type === 'openvpn' || file.filename.toLowerCase().endsWith('.ovpn')
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="rp-download flex flex-wrap gap-2">
       {isOpenVpn && file.openvpn_import_url && (
         <Button asChild className={primary ? PRIMARY_BUTTON : SECONDARY_BUTTON}>
           <a href={file.openvpn_import_url}>
@@ -333,7 +334,7 @@ function OpenVpnFamilyCard({
           <p className="break-all text-xs text-slate-400">{selected.filename}</p>
         </div>
         {available.length > 1 && (
-          <div className="flex flex-wrap gap-1.5">
+          <div className="rp-transport" role="group" aria-label="Транспорт">
             {available.map((t) => (
               <button
                 key={t}
@@ -394,7 +395,9 @@ function ProfileFileList({
           return (
             <div key={file.file_id} className="space-y-3 rounded-xl border border-white/10 bg-black/20 p-3.5">
               <div className="min-w-0">
-                <p className="text-sm font-medium text-slate-100">{route ? ROUTE_TITLE[route] : file.label}</p>
+                <p className="text-sm font-medium text-slate-100">
+                  {route ? ROUTE_TITLE[route] : file.label}
+                </p>
                 {route && <p className="text-xs text-slate-300">{ROUTE_HINT[route]}</p>}
                 {isAmneziaVpnFile(file.filename) && (
                   <p className="text-xs text-slate-300">
@@ -420,9 +423,10 @@ function ProfileFileList({
   )
 }
 
-function preferredClientProtocol(client: PortalClientEntry | null | undefined): string {
+function preferredClientProtocol(client: PortalClientEntry | null | undefined, current = ''): string {
   if (!client) return ''
-  return preferredProtocol(client.protocols.length ? client.protocols : client.files.map((file) => file.vpn_type))
+  const available = client.protocols.length ? client.protocols : client.files.map((file) => file.vpn_type)
+  return available.includes(current) ? current : preferredProtocol(available)
 }
 
 /** Баннер закрытого доступа (спека 7.4): конфиги остаются доступны. */
@@ -443,9 +447,7 @@ function ClosedAccessBanner({
       role="status"
       className={cn(
         'space-y-3 rounded-3xl border p-4 backdrop-blur-sm sm:p-5',
-        danger
-          ? 'border-rose-400/40 bg-rose-500/10'
-          : 'border-amber-400/40 bg-amber-500/10',
+        danger ? 'border-rose-400/40 bg-rose-500/10' : 'border-amber-400/40 bg-amber-500/10',
       )}
     >
       <div>
@@ -454,7 +456,9 @@ function ClosedAccessBanner({
         </h2>
         {copy.description && <p className="mt-1 text-xs text-slate-300">{copy.description}</p>}
         {!view.contact_url && (
-          <p className="mt-1 text-xs text-slate-300">Чтобы вернуть или продлить доступ, обратитесь к администратору.</p>
+          <p className="mt-1 text-xs text-slate-300">
+            Чтобы вернуть или продлить доступ, обратитесь к администратору.
+          </p>
         )}
       </div>
       <div className="flex flex-wrap gap-2">
@@ -512,9 +516,8 @@ export default function PortalPage() {
   const [reloadKey, setReloadKey] = useState(0)
   const [loading, setLoading] = useState(true)
   const [os, setOs] = useState<OsId>(() => detectOs())
-  const [selectedClientKey, setSelectedClientKey] = useState<string>('')
-  const [selectedNodeId, setSelectedNodeId] = useState<number | null>(null)
-  const [protocol, setProtocol] = useState<string>('')
+  const [choice, setChoice] = useState({ nodeId: null as number | null, clientKey: '', protocol: '' })
+  const { nodeId: selectedNodeId, clientKey: selectedClientKey, protocol } = choice
   const [openStep, setOpenStep] = useState<KitStep>('install')
   const [toast, setToast] = useState<string | null>(null)
   const [redeemCode, setRedeemCode] = useState('')
@@ -525,6 +528,14 @@ export default function PortalPage() {
   const [bannerDismissed, setBannerDismissed] = useState(false)
   const redeemSectionRef = useRef<HTMLElement | null>(null)
   const redeemInputRef = useRef<HTMLInputElement | null>(null)
+  function nextStep(step: KitStep) {
+    setOpenStep(step)
+    requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLButtonElement>('.rp-steps [aria-expanded=true]')
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView?.({ block: 'start' })
+    })
+  }
   const requests = useLatestRequest(token)
   const tokenRef = useRef(token)
   tokenRef.current = token
@@ -537,6 +548,7 @@ export default function PortalPage() {
     setRedeemError(null)
     setRedeemResult(null)
     setToast(null)
+    setOpenStep('install')
     setRedeemCode('')
     setRedeeming(false)
     if (!token) {
@@ -551,9 +563,11 @@ export default function PortalPage() {
         if (cancelled) return
         const first = pickPortalSelection(normalizePortalNodes(meta), null, '')
         setData(meta)
-        setSelectedNodeId(first.node?.node_id ?? null)
-        setSelectedClientKey(first.client ? portalClientKey(first.client) : '')
-        setProtocol(preferredClientProtocol(first.client))
+        setChoice({
+          nodeId: first.node?.node_id ?? null,
+          clientKey: first.client ? portalClientKey(first.client) : '',
+          protocol: preferredClientProtocol(first.client),
+        })
       })
       .catch((err: unknown) => {
         if (cancelled) return
@@ -577,11 +591,16 @@ export default function PortalPage() {
   }, [toast])
 
   function applyPortalMeta(meta: PortalMetaResponse) {
-    const next = pickPortalSelection(normalizePortalNodes(meta), selectedNodeId, selectedClientKey)
+    const refreshedNodes = normalizePortalNodes(meta)
     setData(meta)
-    setSelectedNodeId(next.node?.node_id ?? null)
-    setSelectedClientKey(next.client ? portalClientKey(next.client) : '')
-    setProtocol(preferredClientProtocol(next.client))
+    setChoice((current) => {
+      const next = pickPortalSelection(refreshedNodes, current.nodeId, current.clientKey)
+      return {
+        nodeId: next.node?.node_id ?? null,
+        clientKey: next.client ? portalClientKey(next.client) : '',
+        protocol: preferredClientProtocol(next.client, current.protocol),
+      }
+    })
   }
 
   async function handlePortalRefresh() {
@@ -628,7 +647,11 @@ export default function PortalPage() {
       .sort()
     const appliedLatest = appliedDates.length > 0 ? appliedDates[appliedDates.length - 1] : null
     const protocolNames = applied.map((protocol) => protocolModuleLabel(protocol)).join(', ')
-    if (appliedLatest && result.access_until && appliedLatest.slice(0, 10) !== result.access_until.slice(0, 10)) {
+    if (
+      appliedLatest &&
+      result.access_until &&
+      appliedLatest.slice(0, 10) !== result.access_until.slice(0, 10)
+    ) {
       setRedeemResult(
         `Ключ принят (${protocolNames || 'протоколы'}): до ${formatPortalDate(appliedLatest)}. Общий срок портала: до ${formatPortalDate(result.access_until)}`,
       )
@@ -687,6 +710,9 @@ export default function PortalPage() {
     }
   }
 
+  useEffect(() => {
+    if (redeemResult || redeemError) redeemSectionRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [redeemResult, redeemError])
   const focusRedeem = () => {
     redeemSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     redeemInputRef.current?.focus()
@@ -694,7 +720,7 @@ export default function PortalPage() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#070b14] text-slate-100">
+      <div className="flex min-h-screen items-center justify-center rp rp-message text-slate-100">
         <Spinner label="Загрузка…" />
       </div>
     )
@@ -702,7 +728,7 @@ export default function PortalPage() {
 
   if (error || !data) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#070b14] p-6 text-slate-100">
+      <div className="flex min-h-screen items-center justify-center rp rp-message p-6 text-slate-100">
         <div className="max-w-md rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-center">
           <h1 className="text-lg font-semibold">
             {error?.deadLink ? 'Ссылка недоступна' : 'Не удалось загрузить страницу'}
@@ -731,26 +757,8 @@ export default function PortalPage() {
   }
 
   return (
-    <div className="relative min-h-screen overflow-hidden bg-[#070b14] text-slate-100">
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 opacity-[0.35]"
-        style={{
-          backgroundImage:
-            'linear-gradient(rgba(148,163,184,0.08) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.08) 1px, transparent 1px)',
-          backgroundSize: '48px 48px',
-        }}
-      />
-      <div
-        aria-hidden
-        className="pointer-events-none absolute -left-24 top-10 h-72 w-72 rounded-full bg-cyan-500/20 blur-3xl"
-      />
-      <div
-        aria-hidden
-        className="pointer-events-none absolute -right-16 bottom-10 h-80 w-80 rounded-full bg-sky-700/20 blur-3xl"
-      />
-
-      <div className="relative mx-auto max-w-2xl space-y-5 px-4 py-8 sm:py-12">
+    <div className="rp">
+      <div className="rp-shell">
         <header className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-cyan-400/30 bg-cyan-400/10 text-cyan-300">
@@ -760,7 +768,7 @@ export default function PortalPage() {
               <h1 className="truncate text-xl font-semibold tracking-tight sm:text-2xl">
                 {data.brand_title}
               </h1>
-              <p className="text-xs text-slate-400">Клиентский портал подключения</p>
+              <p className="text-xs text-slate-400">Личный кабинет</p>
             </div>
           </div>
           <Button
@@ -768,6 +776,7 @@ export default function PortalPage() {
             variant="outline"
             size="icon"
             className="shrink-0 border-white/15 bg-white/[0.03] text-slate-100 hover:bg-white/10"
+            aria-label="Скопировать ссылку портала"
             title="Скопировать ссылку портала"
             onClick={async () => {
               let ok = false
@@ -795,10 +804,10 @@ export default function PortalPage() {
           />
         )}
 
-        <section className="grid grid-cols-2 gap-3">
+        <section className="rp-stats">
           <StatCard
             label={data.kind === 'user' ? 'Профиль' : 'Клиент'}
-            value={portalProfileLabel(nodes, selection)}
+            value={activeClient?.client_name || portalProfileLabel(nodes, selection)}
             icon={<UserRound size={14} />}
             tone="border-sky-400/30 bg-sky-400/10 text-sky-300"
           />
@@ -809,284 +818,325 @@ export default function PortalPage() {
             tone={statusToneClass(status?.status)}
           />
           <StatCard
-            label="Истекает"
+            label="Срок доступа"
             value={portalExpiresLabel(status)}
             icon={<CalendarDays size={14} />}
             tone="border-orange-400/30 bg-orange-400/10 text-orange-300"
           />
           <StatCard
             label="Трафик"
-            value={status?.traffic_label || '—'}
+            value={status?.traffic_label?.replace(/GB/g, 'ГБ').replace(/MB/g, 'МБ') || '—'}
             icon={<ArrowLeftRight size={14} />}
             tone="border-teal-400/30 bg-teal-400/10 text-teal-300"
           />
         </section>
 
-        {nodes.length > 1 && (
-          <section className="space-y-3 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5">
-            <div>
-              <h2 id="portal-node-picker-title" className="text-base font-semibold">
-                Сервер
-              </h2>
-              <p className="text-xs text-slate-400">Выберите сервер, через который хотите подключаться.</p>
-            </div>
-            <div role="group" aria-labelledby="portal-node-picker-title" className="flex flex-wrap gap-1.5">
-              {nodes.map((node) => {
-                const selected = node.node_id === activeNode?.node_id
-                return (
-                  <button
-                    key={node.node_id}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => {
-                      if (selected) return
-                      const first = node.clients[0] ?? null
-                      setSelectedNodeId(node.node_id)
-                      setSelectedClientKey(first ? portalClientKey(first) : '')
-                      setProtocol(preferredClientProtocol(first))
-                      setOpenStep('profile')
-                    }}
-                    className={cn(
-                      'min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors',
-                      selected
-                        ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-200'
-                        : 'border-white/10 text-slate-300 hover:bg-white/5',
-                    )}
-                  >
-                    {node.label}
-                  </button>
-                )
-              })}
-            </div>
-          </section>
-        )}
-
-        {nodeClients.length > 1 && (
-          <section className="space-y-3 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5">
-            <div>
-              <h2 id="portal-profile-picker-title" className="text-base font-semibold">
-                Ваши профили
-              </h2>
-              <p className="text-xs text-slate-400">
-                Доступно профилей: {nodeClients.length}. Выберите нужный.
-              </p>
-            </div>
-            <div role="group" aria-labelledby="portal-profile-picker-title" className="flex flex-wrap gap-1.5">
-              {nodeClients.map((client) => {
-                const key = portalClientKey(client)
-                const selected = activeClient !== null && key === portalClientKey(activeClient)
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => {
-                      setSelectedClientKey(key)
-                      setProtocol(preferredClientProtocol(client))
-                      setOpenStep('profile')
-                    }}
-                    className={cn(
-                      'min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors',
-                      selected
-                        ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-200'
-                        : 'border-white/10 text-slate-300 hover:bg-white/5',
-                    )}
-                  >
-                    {client.client_name}
-                  </button>
-                )
-              })}
-            </div>
-          </section>
-        )}
-
-        {data.unlock_codes_enabled && closedAccess?.state !== 'suspended' && (
-          <section
-            ref={redeemSectionRef}
-            className="space-y-3 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5"
-          >
-            <div>
-              <h2 className="text-base font-semibold">Активировать ключ</h2>
-              <p className="text-xs text-slate-400">Введите ключ продления, который дал администратор.</p>
-            </div>
-            <form className="flex flex-col gap-3 sm:flex-row" onSubmit={handleRedeem}>
-              <Input
-                ref={redeemInputRef}
-                value={redeemCode}
-                onChange={(event) => {
-                  setRedeemCode(event.target.value)
-                  if (redeemError) setRedeemError(null)
-                }}
-                placeholder="Введите ключ"
-                aria-label="Ключ продления"
-                aria-invalid={Boolean(redeemError)}
-                autoComplete="off"
-                spellCheck={false}
-                className="border-white/10 bg-black/20 text-slate-100 placeholder:text-slate-500"
-              />
-              <Button type="submit" disabled={redeeming || redeemCode.trim().length === 0} className={cn('shrink-0', PRIMARY_BUTTON)}>
-                {redeeming ? 'Проверка…' : 'Активировать ключ'}
-              </Button>
-            </form>
-            {redeemError && (
-              <p role="alert" className="text-sm text-amber-300">
-                {redeemError}
-              </p>
-            )}
-            {redeemResult && (
-              <p role="status" className="text-sm text-emerald-300">
-                {redeemResult}
-              </p>
-            )}
-            {metaRefreshError && (
-              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                <span>Не удалось обновить данные портала: {metaRefreshError}</span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="border-white/15 bg-white/[0.03] text-slate-100 hover:bg-white/10"
-                  onClick={() => void handlePortalRefresh()}
-                >
-                  Обновить
-                </Button>
-              </div>
-            )}
-          </section>
-        )}
-
-        {data.servers_unavailable && (
-          <p role="status" className="rounded-2xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
-            Часть серверов сейчас не отвечает, поэтому показаны не все профили. Обновите страницу через несколько минут.
-          </p>
-        )}
-
-        {!activeClient && !data.servers_unavailable && (
-          <section className="space-y-3 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5">
-            <p className="text-sm text-slate-300">
-              Сейчас нет доступных профилей. Попробуйте позже или обратитесь к администратору.
-            </p>
-          </section>
-        )}
-
-        {activeClient && (
-          <section className="space-y-4 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <aside className="rp-side">
+          {nodes.length > 1 && (
+            <section className="space-y-3 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5">
               <div>
-                <h2 className="text-base font-semibold">Подключение</h2>
-                <p className="text-xs text-slate-400">Три шага: приложение, файл, подключение</p>
+                <h2 id="portal-node-picker-title" className="text-base font-semibold">
+                  Сервер
+                </h2>
+                <p className="text-xs text-slate-400">Выберите сервер, через который хотите подключаться.</p>
               </div>
-              {activeClient.protocols.length > 1 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {[...activeClient.protocols].sort((a, b) => {
-                    const order = ['openvpn', 'amneziawg2', 'amneziawg', 'wireguard']
-                    const ia = order.indexOf(a)
-                    const ib = order.indexOf(b)
-                    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib)
-                  }).map((p) => (
+              <div role="group" aria-labelledby="portal-node-picker-title" className="flex flex-wrap gap-1.5">
+                {nodes.map((node) => {
+                  const selected = node.node_id === activeNode?.node_id
+                  return (
                     <button
-                      key={p}
+                      key={node.node_id}
                       type="button"
-                      aria-pressed={protocol === p}
+                      aria-pressed={selected}
                       onClick={() => {
-                        setProtocol(p)
+                        if (selected) return
+                        const first = node.clients[0] ?? null
+                        setChoice((current) => ({
+                          nodeId: node.node_id,
+                          clientKey: first ? portalClientKey(first) : '',
+                          protocol: preferredClientProtocol(first, current.protocol),
+                        }))
                         setOpenStep('install')
                       }}
                       className={cn(
                         'min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors',
-                        protocol === p
+                        selected
                           ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-200'
                           : 'border-white/10 text-slate-300 hover:bg-white/5',
                       )}
                     >
-                      {protocolModuleLabel(p)}
+                      {node.label}
                     </button>
-                  ))}
+                  )
+                })}
+              </div>
+            </section>
+          )}
+
+          {nodeClients.length > 1 && (
+            <section className="space-y-3 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5">
+              <div>
+                <h2 id="portal-profile-picker-title" className="text-base font-semibold">
+                  Ваши профили
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Доступно профилей: {nodeClients.length}. Выберите нужный.
+                </p>
+              </div>
+              <div
+                role="group"
+                aria-labelledby="portal-profile-picker-title"
+                className="flex flex-wrap gap-1.5"
+              >
+                {nodeClients.map((client) => {
+                  const key = portalClientKey(client)
+                  const selected = activeClient !== null && key === portalClientKey(activeClient)
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => {
+                        setChoice((current) => ({
+                          ...current, clientKey: key, protocol: preferredClientProtocol(client, current.protocol),
+                        }))
+                        setOpenStep('install')
+                      }}
+                      className={cn(
+                        'min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors',
+                        selected
+                          ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-200'
+                          : 'border-white/10 text-slate-300 hover:bg-white/5',
+                      )}
+                    >
+                      {client.client_name}
+                    </button>
+                  )
+                })}
+              </div>
+            </section>
+          )}
+
+          {data.unlock_codes_enabled && closedAccess?.state !== 'suspended' && (
+            <section
+              ref={redeemSectionRef}
+              data-redeem=""
+              className="space-y-3 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5"
+            >
+              <div>
+                <h2 className="text-base font-semibold">Активировать ключ</h2>
+                <p className="text-xs text-slate-400">Введите ключ продления, который дал администратор.</p>
+              </div>
+              <form className="flex flex-col gap-3 sm:flex-row" onSubmit={handleRedeem}>
+                <Input
+                  ref={redeemInputRef}
+                  value={redeemCode}
+                  onChange={(event) => {
+                    setRedeemCode(event.target.value)
+                    if (redeemError) setRedeemError(null)
+                  }}
+                  placeholder="Введите ключ"
+                  aria-label="Ключ продления"
+                  aria-invalid={Boolean(redeemError)}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="border-white/10 bg-black/20 text-slate-100 placeholder:text-slate-500"
+                />
+                <Button
+                  type="submit"
+                  disabled={redeeming || redeemCode.trim().length === 0}
+                  className={cn('shrink-0', PRIMARY_BUTTON)}
+                >
+                  {redeeming ? 'Проверка…' : 'Активировать ключ'}
+                </Button>
+              </form>
+              {redeemError && (
+                <p role="alert" className="text-sm text-amber-300">
+                  {redeemError}
+                </p>
+              )}
+              {redeemResult && (
+                <p role="status" className="text-sm text-emerald-300">
+                  {redeemResult}
+                </p>
+              )}
+              {metaRefreshError && (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  <span>Не удалось обновить данные портала: {metaRefreshError}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="border-white/15 bg-white/[0.03] text-slate-100 hover:bg-white/10"
+                    onClick={() => void handlePortalRefresh()}
+                  >
+                    Обновить
+                  </Button>
                 </div>
               )}
-            </div>
+            </section>
+          )}
+        </aside>
+        <div className="rp-main">
+          {data.servers_unavailable && (
+            <p
+              role="status"
+              className="rounded-2xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200"
+            >
+              Часть серверов сейчас не отвечает, поэтому показаны не все профили. Обновите страницу через
+              несколько минут.
+            </p>
+          )}
 
-            <div className="flex flex-wrap gap-1.5">
-              {OS_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={os === opt.id}
-                  onClick={() => setOs(opt.id)}
-                  className={cn(
-                    'min-h-[44px] rounded-lg border px-3 text-xs font-medium transition-colors',
-                    os === opt.id
-                      ? 'border-white/25 bg-white/10 text-white'
-                      : 'border-transparent text-slate-400 hover:bg-white/5 hover:text-slate-200',
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+          {!activeClient && !data.servers_unavailable && (
+            <section className="space-y-3 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5">
+              <p className="text-sm text-slate-300">
+                Сейчас нет доступных профилей. Попробуйте позже или обратитесь к администратору.
+              </p>
+            </section>
+          )}
 
-            <div className="space-y-2.5">
-              <KitPanel
-                open={openStep === 'install'}
-                onToggle={() => setOpenStep('install')}
-                step={1}
-                title="Установить приложение"
-              >
-                <p className="text-sm text-slate-300">
-                  Установите официальный клиент для {OS_OPTIONS.find((o) => o.id === os)?.label} и{' '}
-                  {protocolModuleLabel(protocol || preferredClientProtocol(activeClient) || 'openvpn')}.
-                </p>
-                {appLink ? (
-                  <Button asChild className={cn('h-auto min-h-[44px] max-w-full whitespace-normal', PRIMARY_BUTTON)}>
-                    <a href={appLink.url} target="_blank" rel="noreferrer">
-                      <ExternalLink size={16} />
-                      Скачать {appLink.label}
-                    </a>
-                  </Button>
-                ) : (
-                  <p className="text-sm text-slate-400">Ссылка на приложение для этой ОС появится после выбора протокола.</p>
+          {activeClient && (
+            <section className="space-y-4 rounded-3xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-sm sm:p-5">
+              <div className="rp-protocol">
+                <div>
+                  <h2 className="text-base font-semibold">Подключение</h2>
+                  <p className="text-xs text-slate-400">Выберите протокол и устройство.</p>
+                </div>
+                {activeClient.protocols.length > 1 && (
+                  <div className="rp-protocols" role="group" aria-label="Протокол">
+                    {[...activeClient.protocols]
+                      .sort((a, b) => {
+                        const order = ['openvpn', 'amneziawg2', 'amneziawg', 'wireguard']
+                        const ia = order.indexOf(a)
+                        const ib = order.indexOf(b)
+                        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib)
+                      })
+                      .map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          aria-pressed={protocol === p}
+                          onClick={() => {
+                            setChoice((current) => ({ ...current, protocol: p }))
+                            setOpenStep('install')
+                          }}
+                          className={cn(
+                            'min-h-[44px] rounded-xl border px-3 text-xs font-medium transition-colors',
+                            protocol === p
+                              ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-200'
+                              : 'border-white/10 text-slate-300 hover:bg-white/5',
+                          )}
+                        >
+                          {protocolModuleLabel(p)}
+                        </button>
+                      ))}
+                  </div>
                 )}
-              </KitPanel>
+              </div>
 
-              <KitPanel
-                open={openStep === 'profile'}
-                onToggle={() => setOpenStep('profile')}
-                step={2}
-                title="Получить файл"
-              >
-                <p className="text-sm text-slate-300">{profileHint(protocol || 'openvpn', os, filesForProtocol.some((file) => file.openvpn_import_url))}</p>
-                <ProfileFileList
-                  files={filesForProtocol}
-                  protocol={protocol || 'openvpn'}
-                  onCopied={(ok) => setToast(ok ? 'Ссылка на файл скопирована' : 'Не удалось скопировать')}
-                />
-              </KitPanel>
+              <div className="rp-os" role="group" aria-label="Устройство">
+                {OS_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={os === opt.id}
+                    onClick={() => {
+                      setOs(opt.id)
+                      setOpenStep('install')
+                    }}
+                    className={cn(
+                      'min-h-[44px] rounded-lg border px-3 text-xs font-medium transition-colors',
+                      os === opt.id
+                        ? 'border-white/25 bg-white/10 text-white'
+                        : 'border-transparent text-slate-400 hover:bg-white/5 hover:text-slate-200',
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
 
-              <KitPanel
-                open={openStep === 'connect'}
-                onToggle={() => setOpenStep('connect')}
-                step={3}
-                title="Подключиться"
-              >
-                <p className="text-sm text-slate-300">{connectHint(protocol || 'openvpn', os)}</p>
-                <p className="text-xs text-slate-300">
-                  Если соединение не поднимается — проверьте, что выбран правильный протокол и приложение
-                  установлено из официального источника.
-                </p>
-              </KitPanel>
-            </div>
-          </section>
-        )}
+              <div className="space-y-2.5 rp-steps">
+                <KitPanel
+                  open={openStep === 'install'}
+                  onToggle={() => nextStep('install')}
+                  step={1}
+                  title="Установить приложение"
+                >
+                  <p className="text-sm text-slate-300">
+                    Установите приложение для {OS_OPTIONS.find((o) => o.id === os)?.label} и{' '}
+                    {protocolModuleLabel(protocol || preferredClientProtocol(activeClient) || 'openvpn')}.
+                  </p>
+                  {appLink ? (
+                    <Button
+                      asChild
+                      className={cn('h-auto min-h-[44px] max-w-full whitespace-normal', PRIMARY_BUTTON)}
+                    >
+                      <a href={appLink.url} target="_blank" rel="noreferrer">
+                        <ExternalLink size={16} />
+                        Скачать {appLink.label}
+                      </a>
+                    </Button>
+                  ) : (
+                    <p className="text-sm text-slate-400">
+                      Ссылка на приложение для этой ОС появится после выбора протокола.
+                    </p>
+                  )}
+                  <button className="rp-next" onClick={() => nextStep('profile')}>
+                    Приложение установлено →
+                  </button>
+                </KitPanel>
 
-        {activeClient && activeClient.files.length === 0 && (
-          <p className="text-center text-sm text-slate-400">Для этого клиента пока нет файлов профиля.</p>
-        )}
+                <KitPanel
+                  open={openStep === 'profile'}
+                  onToggle={() => nextStep('profile')}
+                  step={2}
+                  title="Получить файл"
+                >
+                  <p className="text-sm text-slate-300">
+                    {profileHint(
+                      protocol || 'openvpn',
+                      os,
+                      filesForProtocol.some((file) => file.openvpn_import_url),
+                    )}
+                  </p>
+                  <ProfileFileList
+                    files={filesForProtocol}
+                    protocol={protocol || 'openvpn'}
+                    onCopied={(ok) => setToast(ok ? 'Ссылка на файл скопирована' : 'Не удалось скопировать')}
+                  />
+                  <button className="rp-next" onClick={() => nextStep('connect')}>
+                    Как подключиться →
+                  </button>
+                </KitPanel>
+
+                <KitPanel
+                  open={openStep === 'connect'}
+                  onToggle={() => nextStep('connect')}
+                  step={3}
+                  title="Подключиться"
+                >
+                  <p className="text-sm text-slate-300">{connectHint(protocol || 'openvpn', os)}</p>
+                  <p className="text-xs text-slate-300">
+                    Если соединение не поднимается — проверьте, что выбран правильный протокол и приложение
+                    установлено из официального источника.
+                  </p>
+                </KitPanel>
+              </div>
+            </section>
+          )}
+
+          {activeClient && activeClient.files.length === 0 && (
+            <p className="text-center text-sm text-slate-400">Для этого клиента пока нет файлов профиля.</p>
+          )}
+        </div>
       </div>
-
       {toast && (
         <div
           role="status"
-          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/10 bg-slate-900/95 px-4 py-2 text-xs font-medium text-slate-100 shadow-lg">
+          className="rp-toast fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/10 bg-slate-900/95 px-4 py-2 text-xs font-medium text-slate-100 shadow-lg"
+        >
           {toast}
         </div>
       )}

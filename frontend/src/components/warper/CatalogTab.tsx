@@ -9,28 +9,20 @@ import {
   showWarperCatalog,
   updateWarperCatalog,
 } from '@/api/client'
-import StatusPanel from '@/components/noc/StatusPanel'
+import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import WarperSection from './WarperSection'
 import EmptyState from '@/components/ui/EmptyState'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { runLatest } from '@/lib/latestRequest'
-import type {
-  WarperCatalogItem,
-  WarperCatalogShowResponse,
-  WarperHealthResponse,
-} from '@/types'
+import type { WarperCatalogItem, WarperCatalogShowResponse, WarperHealthResponse } from '@/types'
 import { isWarperDisabled } from './utils'
 
 interface CatalogTabProps {
@@ -41,16 +33,18 @@ interface CatalogTabProps {
 export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps) {
   const { activeNode } = useNode()
   const { success, error: notifyError } = useNotifications()
-  const disabled = isWarperDisabled(health)
+  const disabled = isWarperDisabled(health) || Boolean(health?.update_pending)
+  const { confirm, dialogProps } = useConfirmDialog()
 
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<WarperCatalogItem[]>([])
   const [installed, setInstalled] = useState<Set<string>>(new Set())
-  const [installedList, setInstalledList] = useState<
-    { name: string; domains_count?: number; updated_at?: string }[]
-  >([])
+  const [installedList, setInstalledList] = useState<{ name: string; domains_count?: number; updated_at?: string }[]>(
+    [],
+  )
   const [installedError, setInstalledError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [searchError, setSearchError] = useState<string | null>(null)
   const [searching, setSearching] = useState(false)
   const [busyName, setBusyName] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -65,11 +59,12 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
   const runSearch = useCallback(
     async (q: string) => {
       if (!health?.installed) return
+      setSearchError(null)
       setSearching(true)
       await runLatest(searchRequests, () => searchWarperCatalog(q), {
         apply: (data) => setResults(data.items ?? []),
         fail: (err) => {
-          notifyError(err instanceof Error ? err.message : 'Не удалось выполнить поиск каталога')
+          setSearchError(err instanceof Error ? err.message : 'Не удалось выполнить поиск каталога')
           setResults([])
         },
         settle: () => setSearching(false),
@@ -94,9 +89,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
         setInstalledError(null)
       },
       fail: (err) => {
-        setInstalledError(
-          err instanceof Error ? err.message : 'Не удалось получить список каталогов',
-        )
+        setInstalledError(err instanceof Error ? err.message : 'Не удалось получить список каталогов')
       },
     })
   }, [health?.installed, installedRequests])
@@ -111,9 +104,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
     await runLatest(loadRequests, () => Promise.all([runSearch(''), loadInstalled()]), {
       apply: () => {},
       fail: (err) => {
-        setInstalledError(
-          err instanceof Error ? err.message : 'Не удалось получить список каталогов',
-        )
+        setInstalledError(err instanceof Error ? err.message : 'Не удалось получить список каталогов')
       },
       settle: () => setLoading(false),
     })
@@ -127,17 +118,20 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
   async function handlePreview(name: string) {
     setPreviewLoading(true)
     setPreview({ name, count: 0, domains: [] })
-    try {
-      await runLatest(previewRequests, () => showWarperCatalog(name), {
-        apply: setPreview,
-        fail: (err) => {
-          notifyError(err instanceof Error ? err.message : 'Не удалось загрузить предпросмотр')
-          setPreview(null)
-        },
-      })
-    } finally {
-      setPreviewLoading(false)
-    }
+    await runLatest(previewRequests, () => showWarperCatalog(name), {
+      apply: setPreview,
+      fail: (err) => {
+        notifyError(err instanceof Error ? err.message : 'Не удалось загрузить предпросмотр')
+        setPreview(null)
+      },
+      settle: () => setPreviewLoading(false),
+    })
+  }
+
+  function closePreview() {
+    previewRequests.begin()
+    setPreview(null)
+    setPreviewLoading(false)
   }
 
   async function handleAdd(name: string) {
@@ -204,8 +198,8 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
   }
 
   return (
-    <div className="space-y-4">
-      <StatusPanel title="Установленные каталоги" icon={Library}>
+    <div className="wp-layout wp-catalog">
+      <WarperSection title="Установленные каталоги" icon={Library}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">
             Готовые списки доменов из community-репозитория v2fly/domain-list-community.
@@ -214,7 +208,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
             <Button
               variant="secondary"
               size="sm"
-              disabled={disabled || busyName !== null || installedList.length === 0}
+              disabled={disabled || busyName !== null || installedList.length === 0 || !!installedError}
               onClick={() => void handleUpdate('')}
             >
               <RefreshCw className={`mr-1.5 h-4 w-4 ${busyName === '__all__' ? 'animate-spin' : ''}`} />
@@ -240,7 +234,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
             {installedList.map((item) => (
               <div
                 key={item.name}
-                className="flex items-center gap-2 rounded-lg border bg-muted/20 py-1.5 pl-3 pr-1.5"
+                className="wp-installed flex items-center gap-2 rounded-lg border bg-muted/20 py-1.5 pl-3 pr-1.5"
               >
                 <span className="text-sm font-medium">{item.name}</span>
                 {typeof item.domains_count === 'number' && (
@@ -253,6 +247,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
                   size="icon"
                   className="h-7 w-7"
                   disabled={disabled || busyName !== null}
+                  aria-label={'Обновить ' + item.name}
                   title="Обновить"
                   onClick={() => void handleUpdate(item.name)}
                 >
@@ -264,7 +259,19 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
                   className="h-7 w-7 text-destructive hover:text-destructive"
                   disabled={disabled || busyName !== null}
                   title="Удалить"
-                  onClick={() => void handleRemove(item.name)}
+                  aria-label={'Удалить ' + item.name}
+                  onClick={() =>
+                    confirm({
+                      title: 'Удалить каталог «' + item.name + '»?',
+                      description:
+                        'На узле «' +
+                        (activeNode?.name || 'текущий') +
+                        '» этот список перестанет участвовать в маршрутизации AZ-WARP.',
+                      destructive: true,
+                      confirmLabel: 'Удалить каталог',
+                      onConfirm: () => handleRemove(item.name),
+                    })
+                  }
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
@@ -272,9 +279,9 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
             ))}
           </div>
         )}
-      </StatusPanel>
+      </WarperSection>
 
-      <StatusPanel title="Поиск каталогов" icon={Search}>
+      <WarperSection title="Поиск каталогов" icon={Search}>
         <form
           className="mb-4 flex flex-wrap gap-2"
           onSubmit={(e) => {
@@ -296,7 +303,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
           <Button
             type="button"
             variant="secondary"
-            disabled={!health?.installed || refreshing}
+            disabled={disabled || refreshing}
             onClick={() => void handleRefreshCache()}
             title="Обновить кэш категорий с GitHub"
           >
@@ -309,6 +316,13 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
           <div className="flex justify-center py-8">
             <Spinner />
           </div>
+        ) : searchError ? (
+          <div className="space-y-2" role="alert">
+            <p className="text-sm">{searchError}</p>
+            <Button variant="outline" onClick={() => void runSearch(query)}>
+              Повторить поиск
+            </Button>
+          </div>
         ) : results.length === 0 ? (
           <EmptyState
             icon={Library}
@@ -317,7 +331,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
             className="py-8"
           />
         ) : (
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="wp-results">
             {results.map((item) => {
               const isInstalled = installed.has(item.name) || Boolean(item.installed)
               const busy = busyName === item.name
@@ -340,6 +354,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
                       size="icon"
                       className="h-8 w-8"
                       title="Предпросмотр"
+                      aria-label={'Посмотреть ' + item.name}
                       onClick={() => void handlePreview(item.name)}
                     >
                       <Eye className="h-4 w-4" />
@@ -352,6 +367,7 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
                     ) : (
                       <Button
                         size="sm"
+                        variant="outline"
                         disabled={disabled || busyName !== null || Boolean(installedError)}
                         onClick={() => void handleAdd(item.name)}
                       >
@@ -369,13 +385,14 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
             })}
           </div>
         )}
-      </StatusPanel>
+      </WarperSection>
 
-      <Dialog open={preview !== null} onOpenChange={(open) => !open && setPreview(null)}>
-        <DialogContent className="max-w-lg">
+      <ConfirmDialogHost dialogProps={dialogProps} />
+      <Dialog open={preview !== null} onOpenChange={(open) => !open && closePreview()}>
+        <DialogContent className="wp-catalog-preview">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Library className="h-4 w-4" />
+              <Library className="h-4 w-4 shrink-0 text-primary" />
               {preview?.name}
             </DialogTitle>
             <DialogDescription>
@@ -389,10 +406,10 @@ export default function CatalogTab({ health, onDomainsChange }: CatalogTabProps)
               <Spinner />
             </div>
           ) : (
-            <div className="max-h-72 overflow-y-auto rounded-lg border bg-muted/20 p-3">
+            <div className="min-h-0 overflow-y-auto rounded-lg border bg-muted/20 p-3">
               <ul className="space-y-0.5 font-mono text-xs">
                 {(preview?.domains ?? []).map((domain) => (
-                  <li key={domain} className="truncate">
+                  <li key={domain} className="break-all">
                     {domain}
                   </li>
                 ))}

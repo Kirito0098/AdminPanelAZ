@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { HashRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
+import { HashRouter, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom'
 import LazyPage from '@/components/LazyPage'
 import { lazyWithRetry } from '@/lib/lazyWithRetry'
 import AdminGate from '@/tg-mini/AdminGate'
@@ -12,12 +12,39 @@ import { mapTelegramStartParam } from '@/tg-mini/lib/startParam'
 // before Telegram sign-in, so it must stay neutral (scripts/check-entry-chunks.mjs --mini-app).
 // Every screen, including the configs one, is a lazy chunk served only after sign-in
 // (backend/app/routers/tg_mini/static.py).
+const Overview = lazyWithRetry(() => import('@/tg-mini/pages/Overview'))
+const More = lazyWithRetry(() => import('@/tg-mini/pages/More'))
+const AdminConfigs = lazyWithRetry(() => import('@/tg-mini/pages/AdminConfigs'))
 const Configs = lazyWithRetry(() => import('@/tg-mini/pages/Configs'))
 const AccessRequests = lazyWithRetry(() => import('@/tg-mini/pages/AccessRequests'))
 const Clients = lazyWithRetry(() => import('@/tg-mini/pages/Clients'))
 const Messages = lazyWithRetry(() => import('@/tg-mini/pages/Messages'))
 const Settings = lazyWithRetry(() => import('@/tg-mini/pages/Settings'))
 const UnlockCodes = lazyWithRetry(() => import('@/tg-mini/pages/UnlockCodes'))
+
+function Home() {
+  const { isAdmin } = useTgAuth()
+  return <LazyPage>{isAdmin ? <Overview /> : <Configs />}</LazyPage>
+}
+
+function Inbox() {
+  const [params] = useSearchParams()
+  const unread = params.get('filter') === 'unread'
+  return <Messages key={unread ? 'unread' : 'all'} unread={unread} />
+}
+
+function Profiles({ devices = false }: { devices?: boolean }) {
+  const { isAdmin } = useTgAuth()
+  const [params, setParams] = useSearchParams()
+  if (devices === isAdmin) return <Navigate to={isAdmin ? '/configs' : '/devices'} replace />
+  return (
+    <LazyPage>
+      {isAdmin ? (
+        <AdminConfigs createRequested={params.get('create') === '1'} onCreateHandled={() => setParams({}, { replace: true })} />
+      ) : <Configs devices />}
+    </LazyPage>
+  )
+}
 
 function StartParamRedirect() {
   const { status } = useTgAuth()
@@ -45,48 +72,22 @@ export default function TgMiniApp() {
         <StartParamRedirect />
         <Routes>
           <Route element={<MiniShell />}>
-            <Route
-              index
-              element={
-                <LazyPage>
-                  <Configs />
-                </LazyPage>
-              }
-            />
-            <Route
-              path="configs"
-              element={
-                <LazyPage>
-                  <Configs />
-                </LazyPage>
-              }
-            />
-            <Route
-              path="clients"
-              element={
-                <AdminGate>
-                  <LazyPage>
-                    <Clients />
-                  </LazyPage>
-                </AdminGate>
-              }
-            />
-            <Route
-              path="requests"
-              element={
-                <AdminGate>
-                  <LazyPage>
-                    <AccessRequests />
-                  </LazyPage>
-                </AdminGate>
-              }
-            />
+            <Route index element={<Home />} />
+            <Route path="configs" element={<Profiles />} />
+            <Route path="devices" element={<Profiles devices />} />
+            <Route path="more" element={<AdminGate><LazyPage><More /></LazyPage></AdminGate>} />
+            <Route path="clients" element={<AdminGate><FeatureGate featureKey="user_management">
+              <LazyPage><Clients /></LazyPage>
+            </FeatureGate></AdminGate>} />
+            <Route path="requests" element={<AdminGate><FeatureGate featureKey="user_provisioning">
+              <LazyPage><AccessRequests /></LazyPage>
+            </FeatureGate></AdminGate>} />
             <Route
               path="messages"
               element={
                 <FeatureGate featureKey="user_messaging">
                   <LazyPage>
-                    <Messages />
+                    <Inbox />
                   </LazyPage>
                 </FeatureGate>
               }

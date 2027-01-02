@@ -41,6 +41,7 @@ const api = vi.hoisted(() => ({
   applyScenarioPreset: vi.fn(),
   clearScenarioLocks: vi.fn(),
   getFeatureToggles: vi.fn(),
+  getTelegramSettings: vi.fn(async () => ({ bot_token_set: true })),
   getLightHealth: vi.fn(async () => ({ started_at: '' })),
   getPanelResourceCurrent: vi.fn(async () => null),
   getPanelResourceHistory: vi.fn(async () => ({ points: [] })),
@@ -56,6 +57,8 @@ const notif = vi.hoisted(() => ({
 }))
 
 vi.mock('@/api/client', () => api)
+vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, username: 'admin' } }) }))
+vi.mock('@/context/NodeContext', () => ({ useNode: () => ({ nodes: [], nodesLoading: false }) }))
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({ refresh: vi.fn() }),
@@ -72,7 +75,7 @@ vi.mock('@/hooks/useConfirmDialog', () => ({
 beforeEach(() => {
   sessionStorage.clear()
   api.getFeatureToggles.mockResolvedValue({
-    items: [toggle('telegram', 'Telegram'), toggle('backup', 'Резервные копии')],
+    items: [toggle('telegram', 'Telegram'), toggle('clients_page', 'Clients'), toggle('openvpn', 'OpenVPN')],
   })
   api.getScenarioPresets.mockResolvedValue({
     items: [preset('home', 'Домашний'), preset('commercial', 'Коммерческий')],
@@ -103,14 +106,19 @@ describe('FeatureTogglesTab busy guard', () => {
     const moduleSwitch = await screen.findByRole('switch', { name: /Telegram/ })
     fireEvent.click(moduleSwitch)
 
-    fireEvent.click(screen.getByText('Домашний'))
+    const choose = screen.getByRole('button', { name: /Выбрать сценарий/ }) as HTMLButtonElement
+    const save = screen.getByRole('button', { name: /Проверить изменения/ }) as HTMLButtonElement
+    expect(save.disabled).toBe(false)
+    fireEvent.click(choose)
+    fireEvent.click(await screen.findByRole('button', { name: /Домашний/ }))
 
     await waitFor(() => expect(api.applyScenarioPreset).toHaveBeenCalledWith('home'))
-    const saveButtons = screen.getAllByRole('button', { name: 'Сохранить изменения' })
-    expect((saveButtons[0] as HTMLButtonElement).disabled).toBe(true)
-
-    const commercialCard = screen.getByText('Коммерческий').closest('button') as HTMLButtonElement
-    expect(commercialCard.disabled).toBe(true)
+    expect(save.disabled).toBe(true)
+    expect(choose.disabled).toBe(true)
+    fireEvent.click(save)
+    fireEvent.click(choose)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.applyScenarioPreset).toHaveBeenCalledTimes(1)
     expect(api.updateFeatureToggles).not.toHaveBeenCalled()
   })
 })

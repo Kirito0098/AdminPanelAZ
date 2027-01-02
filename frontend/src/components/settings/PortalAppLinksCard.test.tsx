@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {MemoryRouter} from 'react-router-dom'
 import PortalAppLinksCard from './PortalAppLinksCard'
 
 const portal = vi.hoisted(() => ({
@@ -10,6 +11,7 @@ const portal = vi.hoisted(() => ({
 
 const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
 
+vi.mock('@/context/FeatureModulesContext', () => ({ useFeatureModules: () => ({ isEnabled: () => false }) }))
 vi.mock('@/api/portal', () => portal)
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
 
@@ -22,7 +24,7 @@ describe('PortalAppLinksCard: неудачная загрузка', () => {
   it('не рисует пустую форму (её сохранение затёрло бы настроенные ссылки)', async () => {
     portal.getPortalAppLinks.mockRejectedValueOnce(new Error('Панель перезапускается'))
 
-    render(<PortalAppLinksCard />)
+    render(<MemoryRouter><PortalAppLinksCard /></MemoryRouter>)
 
     expect(await screen.findByText('Не удалось загрузить ссылки')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy()
@@ -36,7 +38,7 @@ describe('PortalAppLinksCard: неудачная загрузка', () => {
       .mockRejectedValueOnce(new Error('Панель перезапускается'))
       .mockResolvedValueOnce({ links: {}, defaults: {}, warnings: [] })
 
-    render(<PortalAppLinksCard />)
+    render(<MemoryRouter><PortalAppLinksCard /></MemoryRouter>)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }))
 

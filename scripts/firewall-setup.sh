@@ -227,8 +227,8 @@ firewall_iptables_delete_all() {
 
 firewall_iptables_open_port() {
   local port="$1"
-  firewall_iptables_delete_all -p tcp --dport "$port" ! -s 127.0.0.1 -j DROP
-  firewall_iptables_delete_all -p tcp --dport "$port" -j DROP
+  firewall_iptables_delete_all -p tcp --dport "$port" ! -s 127.0.0.1 -j DROP || return 1
+  firewall_iptables_delete_all -p tcp --dport "$port" -j DROP || return 1
   if ! iptables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null; then
     iptables -A INPUT -p tcp --dport "$port" -j ACCEPT
   fi
@@ -236,7 +236,7 @@ firewall_iptables_open_port() {
 
 firewall_iptables_close_port() {
   local port="$1"
-  firewall_iptables_delete_all -p tcp --dport "$port" -j ACCEPT
+  firewall_iptables_delete_all -p tcp --dport "$port" -j ACCEPT || return 1
   if ! iptables -C INPUT -p tcp --dport "$port" ! -s 127.0.0.1 -j DROP 2>/dev/null; then
     iptables -A INPUT -p tcp --dport "$port" ! -s 127.0.0.1 -j DROP
   fi
@@ -246,21 +246,21 @@ firewall_iptables_close_port() {
 # Удаление по описанию снимает IPv4 и (v6) и работает на неактивном ufw, где status numbered пуст.
 firewall_ufw_delete_port() {
   local port="$1" action="${2,,}"
-  ufw --force delete "$action" "${port}/tcp" >/dev/null 2>&1 || true
+  ufw --force delete "$action" "${port}/tcp" >/dev/null 2>&1 || [[ -z "${APAZ_PUBLISH_JOURNAL:-}" ]]
 }
 
 firewall_ufw_open_port() {
   local port="$1" comment="$2"
-  firewall_ufw_delete_port "$port" DENY
+  firewall_ufw_delete_port "$port" DENY || return 1
   ufw allow "${port}/tcp" comment "$comment" >/dev/null 2>&1 || \
-    ufw allow "${port}/tcp" >/dev/null 2>&1 || true
+    ufw allow "${port}/tcp" >/dev/null 2>&1 || [[ -z "${APAZ_PUBLISH_JOURNAL:-}" ]]
 }
 
 firewall_ufw_close_port() {
   local port="$1" comment="$2"
-  firewall_ufw_delete_port "$port" ALLOW
+  firewall_ufw_delete_port "$port" ALLOW || return 1
   ufw deny "${port}/tcp" comment "$comment" >/dev/null 2>&1 || \
-    ufw deny "${port}/tcp" >/dev/null 2>&1 || true
+    ufw deny "${port}/tcp" >/dev/null 2>&1 || [[ -z "${APAZ_PUBLISH_JOURNAL:-}" ]]
 }
 
 # Разрешения порта агента с конкретного IP панели. ufw проверяет все allow-правила, поэтому
@@ -403,11 +403,34 @@ firewall_apply_iptables_rules() {
   fi
 }
 
+# При пробной публикации не трогаем SSH и состояние ufw, не сохраняем временные iptables на диск.
+firewall_publish_trial() {
+  local tool="$1" backend="$2" https="$3" http="$4" port
+  local -a ports=()
+  [[ "$tool" != none ]] || return 0
+  for port in "$backend" "$https" "$http"; do
+    [[ "$port" == 0 ]] || ports+=("$port")
+  done
+  ENV_FILE="$ENV_FILE" bash "$ROOT_DIR/scripts/publication-journal.sh" firewall "$tool" "${ports[@]}" || return 1
+  if [[ "$backend" != 0 ]]; then
+    "firewall_${tool}_close_port" "$backend" "AdminPanelAZ backend" || return 1
+  fi
+  "firewall_${tool}_open_port" "$https" "AdminPanelAZ HTTPS" || return 1
+  if [[ "$http" != 0 ]]; then
+    "firewall_${tool}_open_port" "$http" "AdminPanelAZ HTTP (ACME)" || return 1
+  fi
+  [[ "$tool" != ufw ]] || ufw reload
+}
+
 firewall_apply_direct_port() {
   local port="$1"
   local tool
   tool="$(firewall_detect_tool)"
 
+  if [[ -n "${APAZ_PUBLISH_JOURNAL:-}" ]]; then
+    firewall_publish_trial "$tool" 0 "$port" 0
+    return $?
+  fi
   case "$tool" in
     ufw)
       firewall_ufw_open_port "$port" "AdminPanelAZ direct publish"
@@ -474,6 +497,10 @@ firewall_apply_rules() {
   local tool
   tool="$(firewall_detect_tool)"
 
+  if [[ -n "${APAZ_PUBLISH_JOURNAL:-}" && "$has_nginx" == true && "$has_node" == false && "$has_proxy" == false ]]; then
+    firewall_publish_trial "$tool" "$backend_port" "$https_port" "$http_port"
+    return $?
+  fi
   case "$tool" in
     ufw)
       firewall_log "Применение правил через ufw..."

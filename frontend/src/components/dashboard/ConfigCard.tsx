@@ -1,35 +1,34 @@
-import type { CSSProperties, ReactNode } from 'react'
+import './ConfigCard.css'
+import ClientDiagnosis from './ClientDiagnosis'
+import { DeviceIcon, deviceName } from './ClientDevice'
+import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  AlertTriangle,
   Ban,
   BarChart3,
-  Calendar,
-  CheckCircle2,
+  Cable,
+  ChevronDown,
   Copy,
   Download,
-  Gauge,
-  KeyRound,
   Link2,
   Loader2,
   MoreHorizontal,
   Network,
+  Settings2,
   Shield,
   Trash2,
   Unlock,
-  UserRound,
-  Wifi,
-  WifiOff,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ClientAccessPolicy, UserRole, VpnConfig } from '@/types'
+import type { ClientsTrafficPeriod } from '@/lib/clientsTrafficPeriod'
 import {
   accessTone,
-  buildAccessMeta,
+  certDaysLeft,
   formatAccessExpiryBadge,
+  formatBlockStatus,
   formatCertExpiry,
   formatCreatedAt,
-  formatBlockStatus,
   getConfigStatus,
   getDownloadFilename,
   hasAzProfiles,
@@ -42,26 +41,38 @@ import {
 } from '@/lib/configCardUtils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import {
   DEFAULT_CONFIG_CARD_VIEW_PREFS,
-  isMetaKeyVisible,
   resolveBadgeAccent,
   resolveButtonAccent,
-  type AccentPresentation,
   type ConfigCardViewPrefs,
 } from '@/lib/configCardViewPrefs'
+import { formatDate, parseTimestamp } from '@/lib/datetime'
 import { formatHaBadgeLabel, haBadgeTitle } from '@/lib/haBadgeLabel'
 import { PercentBar } from '@/components/ui/percent-bar'
 import { cn } from '@/lib/utils'
+import { protocolLabel, protocolModuleLabel } from '@/lib/vpnTypes'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 
 type ActionKey = 'download' | 'block' | 'unblock' | 'delete' | 'portal-copy'
+type ProfileFile = VpnConfig['profile_files'][number]
 
 interface ConfigCardProps {
+  activeNodeId?: number | null
   config: VpnConfig
+  /** Протокол, по которому считаются статус, трафик и подключение. */
   tab: ProtocolTab
+  /** Протоколы, файлы которых предлагает «Подключить»; на вкладке «Все» их может быть два (WG и AWG 1.5). */
+  fileTabs?: ProtocolTab[]
   policy?: ClientAccessPolicy
   policyUnavailable?: boolean
   openvpnGroup?: string | null
@@ -70,8 +81,13 @@ interface ConfigCardProps {
   loadingAction?: ActionKey | null
   selected?: boolean
   showSelect?: boolean
+  /** Строка на всю ширину вместо карточки (вид «Список»). */
+  row?: boolean
+  /** Подпись периода трафика, когда у клиента нет своего лимита. */
+  trafficPeriodLabel?: string
+  trafficPeriod?: ClientsTrafficPeriod
   onSelectChange?: (checked: boolean) => void
-  onOpenDetails: () => void
+  onOpenDetails: (page?: 'profile') => void
   onCopyName: () => void
   onCopyPortalLink?: () => void
   onDownload: (path: string, filename: string) => void
@@ -85,380 +101,130 @@ interface ConfigCardProps {
   viewPrefs?: ConfigCardViewPrefs
 }
 
-const statusIcons = {
-  success: CheckCircle2,
-  destructive: Ban,
-  warning: AlertTriangle,
-  secondary: Shield,
+const PROTOCOL_TILE: Record<ProtocolTab, { icon: LucideIcon; className: string }> = {
+  openvpn: {
+    icon: Cable,
+    className: 'border-orange-500/25 bg-orange-500/10 text-orange-700 dark:text-orange-300',
+  },
+  amneziawg2: {
+    icon: Shield,
+    className: 'border-blue-500/25 bg-blue-500/10 text-blue-700 dark:text-blue-300',
+  },
+  amneziawg: {
+    icon: Network,
+    className: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+  },
+  wireguard: {
+    icon: Network,
+    className: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+  },
 }
 
-interface MetaRow {
-  key: string
-  icon: LucideIcon
+type FactTone = 'default' | 'warning' | 'danger' | 'success'
+
+function Fact({
+  label,
+  value,
+  tone = 'default',
+  hint,
+  className,
+}: {
   label: string
   value: string
-  tone?: 'default' | 'warning' | 'danger' | 'success'
-  mono?: boolean
-  /** Значение — единый токен (IP, дата, статус): не переносится внутри. */
-  nowrap?: boolean
-  /** Длинное значение (дата со сроком, лимит): строка на всю ширину карточки, а не в колонке. */
-  wide?: boolean
-  /** Ссылка, если значение должно быть кликабельным (например, владелец → /users/:id). */
-  href?: string
-}
-
-function splitMetaText(text: string): { label: string; value: string } {
-  if (text.includes(' · ')) {
-    const [label, ...rest] = text.split(' · ')
-    return { label, value: rest.join(' · ') }
-  }
-  if (text.includes(':')) {
-    const [label, ...rest] = text.split(':')
-    return { label: label.trim(), value: rest.join(':').trim() }
-  }
-  return { label: text, value: '' }
-}
-
-function metaRow(
-  key: string,
-  icon: LucideIcon,
-  label: string,
-  value: string,
-  tone: MetaRow['tone'] = 'default',
-  mono = false,
-  href?: string,
-  nowrap = false,
-): MetaRow {
-  return { key, icon, label, value, tone, mono, nowrap, href }
-}
-
-function isNoiseMetaLine(
-  text: string,
-  tone: 'active' | 'expiring' | 'expired',
-  options: { hideTraffic?: boolean; hideBlock?: boolean } = {},
-): boolean {
-  if (options.hideTraffic && (text.startsWith('Трафик') || text.startsWith('Лимит'))) {
-    return true
-  }
-  if (options.hideBlock && text.startsWith('Блокировка')) {
-    return true
-  }
-  if (tone === 'active') {
-    if (text.startsWith('Блокировка: нет')) return true
-    if (text.startsWith('Осталось: неизвестно')) return true
-    if (text.startsWith('Отключение: не ограничено')) return true
-  }
-  return false
-}
-
-function formatTrafficMeta(
-  policy: ClientAccessPolicy | undefined,
-  openvpnGroup?: string | null,
-): MetaRow {
-  if (!policy) {
-    return metaRow('traffic', Gauge, 'Трафик', '—')
-  }
-
-  const displayed = resolveDisplayedTraffic(policy, openvpnGroup)
-
-  if (policy.traffic_limit_human) {
-    let value = `${displayed.human || '0 B'} / ${policy.traffic_limit_human}`
-    if (policy.traffic_limit_period_label) {
-      value += ` · ${policy.traffic_limit_period_label}`
-    }
-    if (policy.traffic_bytes_left_human) {
-      value += ` · осталось ${policy.traffic_bytes_left_human}`
-    }
-    return {
-      ...metaRow('traffic', Gauge, 'Трафик', value, policy.traffic_limit_exceeded ? 'danger' : 'default'),
-      wide: true,
-    }
-  }
-
-  const consumed = displayed.human && displayed.bytes > 0 ? displayed.human : '0 B'
-  return metaRow('traffic', Gauge, 'Трафик', consumed, 'default')
-}
-
-function formatBlockMeta(policy: ClientAccessPolicy | undefined): MetaRow {
-  const block = formatBlockStatus(policy)
-  // Короткие статусы ('нет', 'да', 'временная') живут в колонке; длинные
-  // (с датой/причиной разблокировки) — на всю ширину карточки, иначе
-  // многоточие съедает хвост даже на настольной ширине.
-  return {
-    ...metaRow('block', Shield, 'Блокировка', block.value, block.tone, false, undefined, true),
-    wide: block.value.length > 16,
-  }
-}
-
-function formatConnectionMeta(online: boolean | null): MetaRow {
-  if (online === null) {
-    return metaRow('connection', Wifi, 'Подключение', '—', 'default', false, undefined, true)
-  }
-  return metaRow(
-    'connection',
-    online ? Wifi : WifiOff,
-    'Подключение',
-    online ? 'онлайн' : 'офлайн',
-    online ? 'success' : 'default',
-    false,
-    undefined,
-    true,
-  )
-}
-
-function formatLocalIpMeta(localIp?: string | null): MetaRow {
-  const value = (localIp || '').trim()
-  return metaRow('localIp', Network, 'Локальный IP', value || '—', 'default', true, undefined, true)
-}
-
-function buildCompactMeta(
-  config: VpnConfig,
-  tab: ProtocolTab,
-  policy: ClientAccessPolicy | undefined,
-  isAdmin: boolean,
-  tone: 'active' | 'expiring' | 'expired',
-  isOnline: boolean | null,
-  provisioningOn: boolean,
-  openvpnGroup?: string | null,
-  localIp?: string | null,
-): MetaRow[] {
-  const rows: MetaRow[] = [
-    {
-      ...metaRow('created', Calendar, 'Создан', formatCreatedAt(config.created_at), 'default', false, undefined, true),
-      wide: true,
-    },
-  ]
-
-  if (config.vpn_type === 'openvpn') {
-    rows.push({
-      ...metaRow(
-        'cert',
-        KeyRound,
-        'Сертификат',
-        formatCertExpiry(config),
-        tone === 'expired' ? 'danger' : tone === 'expiring' ? 'warning' : 'default',
-        false,
-        undefined,
-        true,
-      ),
-      wide: true,
-    })
-  }
-
-  if (isAdmin && config.owner_username) {
-    rows.push(
-      metaRow(
-        'owner',
-        UserRound,
-        'Владелец',
-        config.owner_username,
-        undefined,
-        undefined,
-        provisioningOn && config.owner_id != null ? `/users/${config.owner_id}` : undefined,
-        true,
-      ),
-    )
-  }
-
-  rows.push(formatLocalIpMeta(localIp ?? config.local_ip))
-
-  const trafficGroup = tab === 'openvpn' ? openvpnGroup : null
-  rows.push(formatTrafficMeta(policy, trafficGroup))
-  rows.push(formatBlockMeta(policy))
-  rows.push(formatConnectionMeta(isOnline))
-
-  const { lines } = buildAccessMeta(config, tab, policy, trafficGroup)
-  const keyMeta = config.vpn_type === 'openvpn' ? lines.slice(1) : lines
-
-  for (const line of keyMeta) {
-    if (isNoiseMetaLine(line.text, tone, { hideTraffic: true, hideBlock: true })) continue
-    const parsed = splitMetaText(line.text)
-    if (!parsed.value && !parsed.label) continue
-    rows.push({
-      ...metaRow(
-        line.text,
-        line.text.startsWith('Трафик') || line.text.startsWith('Лимит') ? Gauge : Shield,
-        parsed.label,
-        parsed.value || parsed.label,
-        tone === 'expired' ? 'danger' : tone === 'expiring' ? 'warning' : 'default',
-        false,
-        undefined,
-        true,
-      ),
-      wide: true,
-    })
-  }
-
-  return rows
-}
-
-function MetaLine({ row }: { row: MetaRow }) {
-  const Icon = row.icon
+  tone?: FactTone
+  hint?: string
+  className?: string
+}) {
   return (
-    <div
-      className={cn(
-        'flex min-w-0 items-baseline gap-1.5 text-xs leading-snug',
-        row.wide && 'col-span-full',
-        row.tone === 'danger' && 'text-destructive',
-        row.tone === 'warning' && 'text-amber-700 dark:text-amber-300',
-        row.tone === 'success' && 'text-emerald-700 dark:text-emerald-400',
-      )}
-    >
-      <Icon size={12} className="mt-0.5 shrink-0 text-muted-foreground" />
-      <span className="shrink-0 text-muted-foreground">{row.label}</span>
-      <span
-        title={row.nowrap ? row.value : undefined}
+    <div className={cn('min-w-0', className)}>
+      <dt className="truncate text-[11px] text-muted-foreground">{label}</dt>
+      <dd
+        title={hint ?? value}
         className={cn(
-          'min-w-0 font-medium',
-          // Токены (IP, дата, статус) не рвутся посреди значения: хвост длинного
-          // значения усекается, полный текст — в подсказке.
-          row.nowrap ? 'truncate' : 'break-words',
-          row.mono && 'font-mono text-[11px]',
+          'mt-0.5 truncate text-[13px] font-medium',
+          tone === 'danger' && 'text-destructive',
+          tone === 'warning' && 'text-amber-700 dark:text-amber-300',
+          tone === 'success' && 'text-success',
         )}
       >
-        {row.href ? (
-          <Link to={row.href} className="underline underline-offset-4 hover:text-primary transition-colors" title={row.value}>
-            {row.value}
-          </Link>
-        ) : (
-          row.value
-        )}
-      </span>
+        {value}
+      </dd>
     </div>
   )
 }
 
-function applyAccent(
-  presentation: AccentPresentation | null,
-  fallbackClassName: string,
-): { className: string; style?: CSSProperties } {
-  if (!presentation) {
-    return { className: fallbackClassName }
-  }
-  return {
-    className: cn(presentation.className, presentation.hoverClass),
-    style: presentation.style,
-  }
+function accessUntilText(policy: ClientAccessPolicy | undefined): string {
+  if (!policy) return '—'
+  if (!policy.access_until) return 'Бессрочно'
+  const until = parseTimestamp(policy.access_until)
+  return until ? formatDate(until, undefined, policy.access_until) : policy.access_until
 }
 
-function IconActionButton({
-  title,
-  label,
-  disabled,
-  loading,
-  onClick,
-  destructive,
-  className,
-  style,
-  children,
+function daysTone(daysLeft: number | null | undefined): FactTone {
+  if (daysLeft == null) return 'default'
+  return daysLeft <= 0 ? 'danger' : daysLeft <= 30 ? 'warning' : 'default'
+}
+
+/** Коротко для колонки: дата, а в последний месяц — сколько осталось. */
+function certText(config: VpnConfig): string {
+  const daysLeft = certDaysLeft(config)
+  const until = parseTimestamp(config.cert_expires_at)
+  if (daysLeft == null || !until) return formatCertExpiry(config)
+  if (daysLeft <= 0) return 'Истёк'
+  return daysLeft <= 30 ? `${daysLeft} дн.` : formatDate(until, undefined, '—')
+}
+
+/** Одно состояние вместо двух бейджей: проблема доступа важнее присутствия в сети. */
+function StatusMark({
+  status,
+  isOnline,
+  showConnection,
 }: {
-  title: string
-  label?: string
-  disabled?: boolean
-  loading?: boolean
-  onClick: () => void
-  destructive?: boolean
-  className?: string
-  style?: CSSProperties
-  children: ReactNode
+  status: ReturnType<typeof getConfigStatus>
+  isOnline: boolean | null
+  showConnection: boolean
 }) {
+  const problem = status.variant !== 'success'
+  const showPresence = showConnection && isOnline !== null
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size={label ? 'sm' : 'icon'}
-      className={cn(
-        label ? 'h-8 gap-1.5 px-2 text-xs' : 'h-8 w-8 shrink-0',
-        destructive && !style && 'text-destructive hover:bg-destructive/10 hover:text-destructive',
-        className,
-      )}
-      style={style}
-      title={title}
-      aria-label={title}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {loading ? <Loader2 size={14} className="animate-spin shrink-0" /> : children}
-      {label ? <span className="hidden min-w-0 sm:inline">{label}</span> : null}
-    </Button>
+    <div className="flex shrink-0 flex-col items-end gap-1 text-[11px] font-medium leading-4">
+      {problem || !showPresence ? (
+        <span
+          className={cn(
+            'inline-flex items-center gap-1.5',
+            status.variant === 'destructive' && 'text-destructive',
+            status.variant === 'warning' && 'text-amber-700 dark:text-amber-300',
+            status.variant === 'secondary' && 'text-muted-foreground',
+            status.variant === 'success' && 'text-success',
+          )}
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />
+          {status.label}
+        </span>
+      ) : null}
+      {showPresence ? (
+        <span
+          className={cn('inline-flex items-center gap-1.5', isOnline ? 'text-success' : 'text-muted-foreground')}
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />
+          {isOnline ? 'Онлайн' : 'Офлайн'}
+        </span>
+      ) : null}
+    </div>
   )
 }
 
-function IconActionLink({
-  title,
-  label,
-  to,
-  className,
-  style,
-  children,
-}: {
-  title: string
-  label: string
-  to: string
-  className?: string
-  style?: CSSProperties
-  children: ReactNode
-}) {
-  return (
-    <Button
-      asChild
-      variant="outline"
-      size="sm"
-      className={cn('h-8 gap-1.5 px-2 text-xs', className)}
-      style={style}
-      title={title}
-    >
-      <Link to={to} aria-label={title}>
-        {children}
-        <span className="hidden min-w-0 sm:inline">{label}</span>
-      </Link>
-    </Button>
-  )
+function FooterIcon({ children, loading }: { children: ReactNode; loading?: boolean }) {
+  return loading ? <Loader2 size={16} className="animate-spin" /> : children
 }
 
-function DownloadButton({
-  label,
-  filename,
-  disabled,
-  loading,
-  onClick,
-  accentClassName,
-  accentStyle,
-  className,
-}: {
-  label: string
-  filename: string
-  disabled?: boolean
-  loading?: boolean
-  onClick: () => void
-  accentClassName?: string
-  accentStyle?: CSSProperties
-  className?: string
-}) {
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      className={cn(
-        'h-8 min-w-0 flex-1 gap-1.5 px-2 text-xs',
-        accentClassName,
-        className,
-      )}
-      style={accentStyle}
-      title={`Скачать ${label}: ${filename}`}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {loading ? <Loader2 size={14} className="animate-spin shrink-0" /> : <Download size={14} className="shrink-0" />}
-      <span className="truncate">{label}</span>
-    </Button>
-  )
-}
+const FOOTER_ICON_CLASS = 'h-9 w-9 text-muted-foreground hover:text-foreground max-md:h-11 max-md:w-11'
 
 export default function ConfigCard({
+  activeNodeId,
   config,
   tab,
+  fileTabs,
   policy,
   policyUnavailable = false,
   openvpnGroup = null,
@@ -467,6 +233,9 @@ export default function ConfigCard({
   loadingAction,
   selected = false,
   showSelect = false,
+  row = false,
+  trafficPeriodLabel,
+  trafficPeriod = '30',
   onSelectChange,
   onOpenDetails,
   onCopyName,
@@ -480,348 +249,392 @@ export default function ConfigCard({
   localIp = null,
   viewPrefs = DEFAULT_CONFIG_CARD_VIEW_PREFS,
 }: ConfigCardProps) {
+  const { isEnabled } = useFeatureModules()
+  const { fields } = viewPrefs
+  const isAdmin = userRole === 'admin'
   const status =
     policyUnavailable && !policy
       ? { label: 'Не загружено', variant: 'secondary' as const }
       : getConfigStatus(config, policy)
-  const StatusIcon = statusIcons[status.variant]
-  const trafficGroup = tab === 'openvpn' ? openvpnGroup : null
   const tone = accessTone(config, policy)
-  const vpnFile = pickVpnFile(config, tab)
-  const azFile = pickAzFile(config, tab)
-  const primaryFile = pickPrimaryFile(config, tab)
-  const hasBothProfiles = Boolean(vpnFile && azFile)
-  const isAdmin = userRole === 'admin'
-  const { isEnabled } = useFeatureModules()
-  const provisioningOn = isEnabled('user_provisioning')
-  const canDelete = Boolean(onDelete)
   const isBlocked = policy?.is_blocked ?? false
-  const { fields } = viewPrefs
-  const unifiedButtonAccent = resolveButtonAccent(viewPrefs)
-  const unifiedBadgeAccent = resolveBadgeAccent(viewPrefs)
-  const resolvedLocalIp = (localIp || config.local_ip || '').trim() || null
-  const metaRows = buildCompactMeta(
-    config,
-    tab,
-    policy,
-    isAdmin,
-    tone,
-    isOnline,
-    provisioningOn,
-    openvpnGroup,
-    resolvedLocalIp,
-  ).filter((row) => {
-    if (!isMetaKeyVisible(row.key, fields)) return false
-    if (!fields.metaTraffic && (row.key === 'traffic' || row.label.startsWith('Трафик') || row.label.startsWith('Лимит'))) {
-      return false
-    }
-    if (!fields.metaBlock && (row.key === 'block' || row.label.startsWith('Блокировка'))) {
-      return false
-    }
-    return true
-  })
   const actionBusy = loadingAction != null
-  const showDownloads = fields.downloadButtons
-  const showTraffic = fields.trafficLink && showTrafficLink
-  const showDanger = fields.dangerActions
-  const displayedTraffic = resolveDisplayedTraffic(policy, trafficGroup)
-  const trafficLimitPercent =
-    fields.metaTraffic &&
-    policy?.traffic_limit_bytes != null &&
-    policy.traffic_limit_bytes > 0
-      ? Math.min((displayedTraffic.bytes / policy.traffic_limit_bytes) * 100, 100)
-      : null
+  const tile = PROTOCOL_TILE[tab]
+  const TileIcon = tile.icon
 
-  const vpnDownloadAccent = applyAccent(
-    unifiedButtonAccent,
-    'border-primary/40 text-primary hover:bg-primary/10',
-  )
-  const azDownloadAccent = applyAccent(
-    unifiedButtonAccent,
-    'border-amber-500/40 text-amber-700 hover:bg-amber-500/10 dark:text-amber-400',
-  )
-  const actionAccent = unifiedButtonAccent
-    ? applyAccent(unifiedButtonAccent, '')
-    : null
-  const vpnBadgeAccent = applyAccent(unifiedBadgeAccent, 'border-primary/40 text-primary')
-  const azBadgeAccent = applyAccent(
-    unifiedBadgeAccent,
-    'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-400',
-  )
+  const downloads = (fileTabs ?? [tab]).flatMap((fileTab) => {
+    const az = pickAzFile(config, fileTab)
+    const vpn = pickVpnFile(config, fileTab)
+    const items: { key: string; label: string; hint: string; file: ProfileFile }[] = []
+    if (az) items.push({ key: `${fileTab}-az`, label: 'AntiZapret', hint: 'только заблокированные сайты', file: az })
+    if (vpn) items.push({ key: `${fileTab}-vpn`, label: 'VPN', hint: 'весь трафик', file: vpn })
+    const primary = items.length ? undefined : pickPrimaryFile(config, fileTab)
+    if (primary) items.push({ key: `${fileTab}-file`, label: 'Профиль', hint: '', file: primary })
+    return items.length ? [{ tab: fileTab, items }] : []
+  })
+  const downloadCount = downloads.reduce((sum, group) => sum + group.items.length, 0)
+  const download = (file: ProfileFile) => onDownload(file.path, getDownloadFilename(config, file))
 
-  const runFileAction = (
-    file: VpnConfig['profile_files'][number] | undefined,
-    fn: (path: string, filename: string) => void,
-  ) => {
-    if (!file) return
-    fn(file.path, getDownloadFilename(config, file))
-  }
+  const buttonAccent = resolveButtonAccent(viewPrefs)
+  const badgeAccent = resolveBadgeAccent(viewPrefs)
 
-  const statusBadgeVariant =
-    status.variant === 'success'
-      ? 'success'
-      : status.variant === 'warning'
-        ? 'warning'
-        : status.variant === 'destructive'
-          ? 'destructive'
-          : 'secondary'
+  const traffic = resolveDisplayedTraffic(policy, tab === 'openvpn' ? openvpnGroup : null)
+  const limitBytes = policy?.traffic_limit_bytes ?? 0
+  const limitPercent = limitBytes > 0 ? Math.min((traffic.bytes / limitBytes) * 100, 100) : null
+  const trafficLabel = policy?.traffic_limit_human
+    ? `Трафик${policy.traffic_limit_period_label ? ` · ${policy.traffic_limit_period_label}` : ''}`
+    : `Трафик${trafficPeriodLabel ? ` · ${trafficPeriodLabel}` : ''}`
+
+  const block = formatBlockStatus(policy)
+  const showBlock = fields.metaBlock || isBlocked
+  const protocolText = fileTabs && fileTabs.length > 1 ? protocolLabel(tab) : protocolModuleLabel(tab)
+  const owner = fields.metaOwner && isAdmin ? config.owner_username : null
+  const ownerHref =
+    isEnabled('user_provisioning') && config.owner_id != null ? `/users/${config.owner_id}` : undefined
+
+  const showBadges =
+    Boolean(config.expires_at) ||
+    (fields.tags && ((config.tags?.length ?? 0) > 0 || Boolean(config.ha))) ||
+    fields.profileBadges ||
+    (!isAdmin && Boolean(config.node_label))
+
+  const connectLabel = (
+    <>
+      {loadingAction === 'download' || (filesLoading && downloadCount === 0) ? (
+        <Loader2 size={16} className="animate-spin" />
+      ) : (
+        <Download size={16} />
+      )}
+      Подключить
+    </>
+  )
+  const connectClass = cn(
+    'h-9 gap-2 px-2.5 text-[13px] font-semibold max-md:h-11',
+    buttonAccent
+      ? cn('border', buttonAccent.className, buttonAccent.hoverClass)
+      : 'text-primary hover:bg-primary/10 hover:text-primary',
+  )
 
   return (
-    <Card
+    <article
+      aria-label={config.client_name}
+      data-client-layout={row ? 'list' : 'grid'}
+      data-traffic={fields.metaTraffic ? 'on' : 'off'}
       className={cn(
-        'relative flex h-full flex-col overflow-hidden rounded-xl border shadow-sm transition-colors hover:border-primary/30 hover:shadow-md',
-        selected && showSelect && 'border-primary/40 bg-primary/5',
-        tone === 'expired' && 'border-destructive/30',
-        tone === 'expiring' && 'border-amber-500/30',
+        'group/card flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card transition-[border-color,box-shadow] duration-200',
+        'hover:border-foreground/25 hover:shadow-lg hover:shadow-black/10',
+        row && 'xl:flex-row xl:items-center',
+        selected && showSelect && 'border-primary/70 bg-primary/5 hover:border-primary',
       )}
     >
-      <div
-        className={cn(
-          'h-0.5 w-full',
-          tone === 'expired' && 'bg-destructive/70',
-          tone === 'expiring' && 'bg-amber-500/70',
-          tone === 'active' && 'bg-emerald-500/50',
-        )}
-        aria-hidden
-      />
-      <CardHeader className="space-y-2 p-4 pb-2">
-        <div className="flex items-start gap-2">
-          {showSelect && (
-            <Checkbox
-              checked={selected}
-              onCheckedChange={onSelectChange}
-              aria-label={`Выбрать ${config.client_name}`}
-              className="mt-0.5"
-            />
+      <div className={cn('flex min-w-0 flex-1 flex-col gap-3.5 p-4', row && 'xl:grid xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1.4fr)_minmax(0,1fr)] xl:items-center xl:gap-6 xl:py-3')}>
+        <div className="client-card-heading min-w-0">
+          <div className="flex items-start gap-3">
+            <button
+              type="button"
+              className={cn('rd-tile', tile.className)}
+              title={(deviceName(config) || protocolText) + ' · Профиль устройства'}
+              aria-label={'Устройство ' + config.client_name + ' · ' + (deviceName(config) || 'не указано')}
+              onClick={() => onOpenDetails('profile')}
+            >
+              <DeviceIcon config={config} fallback={TileIcon} />
+            </button>
+            <div className="min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => onOpenDetails()}
+                title={`Открыть «${config.client_name}»`}
+                className="block max-w-full truncate rounded-sm text-left text-[15px] font-semibold leading-5 transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {config.client_name}
+              </button>
+              <p className="truncate text-xs leading-5 text-muted-foreground">
+                {config.os && <>{config.os} · </>}{protocolText}
+                {isAdmin && <ClientDiagnosis config={config} policy={policy} isOnline={isOnline} localIp={localIp} tab={tab} />}
+                {owner ? (
+                  <>
+                    {' · '}
+                    {ownerHref ? (
+                      <Link to={ownerHref} title={`Абонент ${owner}`} className="hover:text-foreground hover:underline">
+                        {owner}
+                      </Link>
+                    ) : (
+                      owner
+                    )}
+                  </>
+                ) : isAdmin && fields.metaOwner ? (
+                  ' · без владельца'
+                ) : null}
+              </p>
+            </div>
+            <StatusMark status={status} isOnline={isOnline} showConnection={fields.metaConnection} />
+            {showSelect && (
+              <Checkbox
+                checked={selected}
+                onCheckedChange={(checked) => onSelectChange?.(checked === true)}
+                aria-label={`Выбрать ${config.client_name}`}
+                className="relative shrink-0 after:absolute after:-inset-3"
+              />
+            )}
+          </div>
+
+          {fields.description && config.description && (
+            <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-muted-foreground">{config.description}</p>
           )}
-          <div className="min-w-0 flex-1">
-            <div className="flex items-start justify-between gap-2">
-              <CardTitle className="flex min-w-0 items-center gap-1.5 text-sm font-semibold leading-tight">
-                <span className="truncate">{config.client_name}</span>
-                <button
-                  type="button"
-                  title="Копировать имя"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    onCopyName()
-                  }}
-                  className="flex shrink-0 items-center justify-center rounded p-0.5 text-muted-foreground transition-colors hover:text-primary max-md:min-h-[44px] max-md:min-w-[44px] touch-manipulation"
-                >
-                  <Copy size={13} />
-                </button>
-              </CardTitle>
+
+          {showBadges && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 empty:hidden">
               {!isAdmin && config.node_label && (
-                <Badge variant="outline" className="max-w-[45%] shrink-0 truncate text-[10px] font-normal">
+                <Badge variant="outline" className="h-5 max-w-full truncate px-1.5 text-[10px] font-normal">
                   {config.node_label}
                 </Badge>
               )}
-              <Badge variant={statusBadgeVariant} className="shrink-0 gap-1 px-2 py-0.5 text-[11px]">
-                <StatusIcon size={11} />
-                {status.label}
-              </Badge>
-            </div>
-            {fields.description && config.description && (
-              <CardDescription className="mt-1 line-clamp-2 text-xs leading-relaxed">
-                {config.description}
-              </CardDescription>
-            )}
-          </div>
-        </div>
-
-        {(fields.tags || fields.profileBadges) && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {fields.tags && (config.tags?.length ?? 0) > 0 &&
-              config.tags!.map((tag) => (
-                <Badge key={tag.id} variant="outline" className="h-5 px-1.5 text-[10px]">
-                  {tag.name}
+              {fields.tags &&
+                config.tags?.map((tag) => (
+                  <Badge key={tag.id} variant="outline" className="h-5 max-w-full px-1.5 text-[10px] font-medium">
+                    <span className="truncate" title={tag.name}>{tag.name}</span>
+                  </Badge>
+                ))}
+              {config.expires_at && (
+                <Badge variant={tone === 'expired' ? 'destructive' : 'warning'} className="h-5 px-1.5 text-[10px]">
+                  {formatAccessExpiryBadge(config.expires_at)}
                 </Badge>
-              ))}
-            {config.expires_at && (
-              <Badge variant={tone === 'expired' ? 'destructive' : 'warning'} className="h-5 px-1.5 text-[10px]">
-                {formatAccessExpiryBadge(config.expires_at)}
-              </Badge>
-            )}
-            {fields.tags && config.ha ? (
-              <Badge variant="outline" className="gap-1 px-1.5 text-[10px]" title={haBadgeTitle(config.ha)}>
-                {formatHaBadgeLabel(config.ha)}
-              </Badge>
-            ) : null}
-            {fields.profileBadges && hasVpnProfiles(config, tab) && (
-              <span
-                className={cn(
-                  'inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-medium',
-                  vpnBadgeAccent.className,
+              )}
+              {fields.tags && config.ha ? (
+                <Badge variant="outline" className="h-5 gap-1 px-1.5 text-[10px]" title={haBadgeTitle(config.ha)}>
+                  {formatHaBadgeLabel(config.ha)}
+                </Badge>
+              ) : null}
+              {fields.profileBadges &&
+                [
+                  hasAzProfiles(config, tab) ? 'AntiZapret' : null,
+                  hasVpnProfiles(config, tab) ? 'VPN' : null,
+                ].map((label) =>
+                  label ? (
+                    <span
+                      key={label}
+                      className={cn(
+                        'inline-flex h-5 items-center rounded-md border px-1.5 text-[10px] font-medium',
+                        badgeAccent?.className ?? 'border-primary/30 text-primary',
+                      )}
+                      style={badgeAccent?.style}
+                    >
+                      {label}
+                    </span>
+                  ) : null,
                 )}
-                style={vpnBadgeAccent.style}
-              >
-                VPN
-              </span>
-            )}
-            {fields.profileBadges && hasAzProfiles(config, tab) && (
-              <span
-                className={cn(
-                  'inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-medium',
-                  azBadgeAccent.className,
-                )}
-                style={azBadgeAccent.style}
-              >
-                AntiZapret
-              </span>
-            )}
-          </div>
-        )}
-      </CardHeader>
-
-      <CardContent className="flex flex-1 flex-col space-y-2.5 p-4 pt-0">
-        {metaRows.length > 0 && (
-          // Колонки по ширине самой карточки, а не экрана: две — только когда в каждую
-          // помещается подпись со значением (13rem), иначе одна; длинные строки — wide.
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(13rem,1fr))] gap-x-4 gap-y-1.5">
-            {metaRows.map((row) => (
-              <MetaLine key={row.key} row={row} />
-            ))}
-          </div>
-        )}
-        {trafficLimitPercent != null && (
-          <PercentBar
-            value={trafficLimitPercent}
-            className="h-1.5"
-            barClassName={policy?.traffic_limit_exceeded ? 'fill-destructive' : 'fill-primary'}
-            label="Использование лимита трафика"
-          />
-        )}
-
-        <div className="mt-auto space-y-2 border-t border-border/60 pt-2.5">
-          {filesLoading && !primaryFile && showDownloads && (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <div className="h-9 animate-pulse rounded-lg bg-muted" />
-              <div className="h-9 animate-pulse rounded-lg bg-muted" />
             </div>
           )}
-
-          {primaryFile && showDownloads && (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {hasBothProfiles ? (
-                <>
-                  <DownloadButton
-                    label="VPN"
-                    filename={getDownloadFilename(config, vpnFile!)}
-                    disabled={actionBusy}
-                    loading={loadingAction === 'download'}
-                    accentClassName={vpnDownloadAccent.className}
-                    accentStyle={vpnDownloadAccent.style}
-                    onClick={() => runFileAction(vpnFile, onDownload)}
-                  />
-                  <DownloadButton
-                    label="AntiZapret"
-                    filename={getDownloadFilename(config, azFile!)}
-                    disabled={actionBusy}
-                    loading={loadingAction === 'download'}
-                    accentClassName={azDownloadAccent.className}
-                    accentStyle={azDownloadAccent.style}
-                    onClick={() => runFileAction(azFile, onDownload)}
-                  />
-                </>
-              ) : (
-                <DownloadButton
-                  label="Скачать профиль"
-                  filename={getDownloadFilename(config, primaryFile)}
-                  disabled={actionBusy}
-                  loading={loadingAction === 'download'}
-                  accentClassName={(actionAccent ?? vpnDownloadAccent).className}
-                  accentStyle={(actionAccent ?? vpnDownloadAccent).style}
-                  className="col-span-full w-full sm:col-span-2"
-                  onClick={() => runFileAction(primaryFile, onDownload)}
-                />
-              )}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-auto flex-wrap items-center gap-1.5">
-              {showTraffic && (
-                <IconActionLink
-                  title="Статистика трафика"
-                  label="Трафик"
-                  to={`/monitoring?tab=traffic&client=${encodeURIComponent(config.client_name)}`}
-                  className={actionAccent?.className}
-                  style={actionAccent?.style}
-                >
-                  <BarChart3 size={14} className="shrink-0" />
-                </IconActionLink>
-              )}
-
-              {onCopyPortalLink && (
-                <IconActionButton
-                  title="Копировать ссылку портала"
-                  label="Ссылка"
-                  disabled={actionBusy}
-                  loading={loadingAction === 'portal-copy'}
-                  className={actionAccent?.className}
-                  style={actionAccent?.style}
-                  onClick={onCopyPortalLink}
-                >
-                  <Link2 size={14} className="shrink-0" />
-                </IconActionButton>
-              )}
-
-              <IconActionButton
-                title="Все действия"
-                label="Ещё"
-                className={actionAccent?.className}
-                style={actionAccent?.style}
-                onClick={onOpenDetails}
-              >
-                <MoreHorizontal size={14} className="shrink-0" />
-              </IconActionButton>
-            </div>
-
-            {showDanger && (onBlock || onUnblock || onDelete) && (
-              <div className="ml-auto flex flex-nowrap items-center gap-1.5">
-                {isAdmin && !isBlocked && onBlock && (
-                  <IconActionButton
-                    title="Заблокировать"
-                    label="Блок"
-                    disabled={actionBusy}
-                    loading={loadingAction === 'block'}
-                    className={actionAccent?.className}
-                    style={actionAccent?.style}
-                    onClick={onBlock}
-                  >
-                    <Ban size={14} className="shrink-0" />
-                  </IconActionButton>
-                )}
-                {isAdmin && isBlocked && onUnblock && (
-                  <IconActionButton
-                    title="Разблокировать"
-                    label="Разблок"
-                    disabled={actionBusy}
-                    loading={loadingAction === 'unblock'}
-                    className={actionAccent?.className}
-                    style={actionAccent?.style}
-                    onClick={onUnblock}
-                  >
-                    <Unlock size={14} className="shrink-0" />
-                  </IconActionButton>
-                )}
-                {canDelete && onDelete && (
-                  <IconActionButton
-                    title="Удалить"
-                    destructive={!actionAccent}
-                    className={actionAccent?.className}
-                    style={actionAccent?.style}
-                    disabled={actionBusy}
-                    loading={loadingAction === 'delete'}
-                    onClick={onDelete}
-                  >
-                    <Trash2 size={14} className="shrink-0" />
-                  </IconActionButton>
-                )}
-              </div>
-            )}
-          </div>
         </div>
-      </CardContent>
-    </Card>
+
+        <dl className={cn('grid grid-cols-3 gap-x-3 gap-y-3 border-t border-border/60 pt-3.5', row && 'xl:border-0 xl:pt-0')}>
+          {fields.metaLocalIp && (
+            <Fact label="IP в VPN" value={(localIp || config.local_ip || '').trim() || '—'} />
+          )}
+          <Fact
+            label="Доступ до"
+            value={accessUntilText(policy)}
+            tone={policy?.access_until ? daysTone(policy.access_days_left) : 'default'}
+            hint={
+              policy?.access_until && policy.access_days_left != null
+                ? `${accessUntilText(policy)} · осталось ${policy.access_days_left} дн.`
+                : undefined
+            }
+          />
+          {fields.metaCert && config.vpn_type === 'openvpn' && (
+            <Fact
+              label="Сертификат"
+              value={certText(config)}
+              tone={daysTone(certDaysLeft(config))}
+              hint={formatCertExpiry(config)}
+            />
+          )}
+          {fields.metaCreated && <Fact label="Создан" value={formatCreatedAt(config.created_at)} />}
+          {showBlock && <Fact label="Блокировка" value={block.value} tone={block.tone} hint={policy?.traffic_limit_unblock_label ?? undefined} className="col-span-2" />}
+        </dl>
+
+        {fields.metaTraffic && (
+          <div className={cn('mt-auto', row && 'xl:mt-0')}>
+            <div className="flex items-baseline justify-between gap-3 text-xs">
+              <span className="truncate text-muted-foreground" title={trafficLabel}>
+                {trafficLabel}
+              </span>
+              <span
+                className="shrink-0 text-muted-foreground"
+                title={policy?.traffic_bytes_left_human ? `Осталось ${policy.traffic_bytes_left_human}` : undefined}
+              >
+                <b className="font-semibold text-foreground">
+                  {policy ? (traffic.bytes > 0 && traffic.human) || '0 B' : '—'}
+                </b>
+                {policy?.traffic_limit_human ? ` / ${policy.traffic_limit_human}` : policy ? ' · без лимита' : ''}
+              </span>
+            </div>
+            {limitPercent != null ? (
+              <PercentBar
+                value={limitPercent}
+                className="mt-2 h-1"
+                barClassName={
+                  policy?.traffic_limit_exceeded
+                    ? 'fill-destructive'
+                    : limitPercent > 85
+                      ? 'fill-primary'
+                      : 'fill-slate-400'
+                }
+                label={`Использование лимита трафика ${config.client_name}`}
+              />
+            ) : null}
+          </div>
+        )}
+      </div>
+
+      <div
+        className={cn(
+          'flex items-center gap-0.5 border-t border-border/60 bg-foreground/[0.015] px-2 py-1.5',
+          row && 'xl:border-l xl:border-t-0 xl:bg-transparent xl:py-3',
+        )}
+      >
+        {isEnabled('qr_downloads') && fields.downloadButtons &&
+          (downloadCount > 1 ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className={connectClass}
+                  style={buttonAccent?.style}
+                  disabled={actionBusy}
+                >
+                  {connectLabel}
+                  <ChevronDown size={14} />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-72">
+                {downloads.map((group) => (
+                  <div key={group.tab}>
+                    <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">
+                      {protocolModuleLabel(group.tab)}
+                    </DropdownMenuLabel>
+                    {group.items.map((item) => (
+                      <DropdownMenuItem
+                        key={item.key}
+                        title={getDownloadFilename(config, item.file)}
+                        onClick={() => download(item.file)}
+                        className="max-md:min-h-[44px]"
+                      >
+                        <Download />
+                        <span className="font-medium">{item.label}</span>
+                        <span className="ml-auto truncate text-xs text-muted-foreground">{item.hint}</span>
+                      </DropdownMenuItem>
+                    ))}
+                  </div>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <Button
+              type="button"
+              variant="ghost"
+              className={connectClass}
+              style={buttonAccent?.style}
+              disabled={actionBusy || downloadCount === 0}
+              title={
+                downloadCount === 1
+                  ? `Скачать ${getDownloadFilename(config, downloads[0].items[0].file)}`
+                  : filesLoading
+                    ? 'Файлы загружаются'
+                    : 'Файлов подключения нет'
+              }
+              onClick={() => download(downloads[0].items[0].file)}
+            >
+              {connectLabel}
+            </Button>
+          ))}
+
+        <div className="ml-auto flex items-center">
+          {fields.trafficLink && showTrafficLink && config.on_active_node !== false && activeNodeId != null && (
+            <Button asChild variant="ghost" size="icon" className={FOOTER_ICON_CLASS} title="Статистика трафика">
+              <Link
+                to={`/monitoring?${new URLSearchParams({
+                  tab: 'traffic',
+                  client: config.client_name,
+                  protocol: tab === 'amneziawg' ? 'wireguard' : tab,
+                  node: String(activeNodeId),
+                  period: trafficPeriod === 'all' ? 'all' : `${trafficPeriod}d`,
+                })}`}
+                aria-label={`Статистика трафика ${config.client_name}`}
+              >
+                <BarChart3 size={16} />
+              </Link>
+            </Button>
+          )}
+          {onCopyPortalLink && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className={FOOTER_ICON_CLASS}
+              title="Копировать ссылку портала"
+              aria-label={`Копировать ссылку портала ${config.client_name}`}
+              disabled={actionBusy}
+              onClick={onCopyPortalLink}
+            >
+              <FooterIcon loading={loadingAction === 'portal-copy'}>
+                <Link2 size={16} />
+              </FooterIcon>
+            </Button>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className={FOOTER_ICON_CLASS}
+                title="Ещё"
+                aria-label={`Действия ${config.client_name}`}
+              >
+                <FooterIcon
+                  loading={loadingAction === 'block' || loadingAction === 'unblock' || loadingAction === 'delete'}
+                >
+                  <MoreHorizontal size={16} />
+                </FooterIcon>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56 [&>[role=menuitem]]:max-md:min-h-[44px]">
+              <DropdownMenuItem onClick={() => onOpenDetails()}>
+                <Settings2 /> Все действия
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={onCopyName}>
+                <Copy /> Копировать имя
+              </DropdownMenuItem>
+              {fields.dangerActions && (onBlock || onUnblock || onDelete) && (
+                <>
+                  <DropdownMenuSeparator />
+                  {isAdmin && !isBlocked && onBlock && (
+                    <DropdownMenuItem disabled={actionBusy} onClick={onBlock}>
+                      <Ban /> Заблокировать
+                    </DropdownMenuItem>
+                  )}
+                  {isAdmin && isBlocked && onUnblock && (
+                    <DropdownMenuItem disabled={actionBusy} onClick={onUnblock}>
+                      <Unlock /> Разблокировать
+                    </DropdownMenuItem>
+                  )}
+                  {onDelete && (
+                    <DropdownMenuItem
+                      disabled={actionBusy}
+                      onClick={onDelete}
+                      className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                    >
+                      <Trash2 /> Удалить
+                    </DropdownMenuItem>
+                  )}
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+    </article>
   )
 }

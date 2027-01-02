@@ -1,0 +1,11 @@
+.bk-dialog{background:hsl(var(--card));border-radius:18px;width:min(94vw,48rem);overflow-wrap:anywhere}
+.bk-dialog>div:first-child{text-align:left;padding:20px 56px 18px 22px}
+.bk-dialog h2{font-size:19px;letter-spacing:-.025em}
+.bk-dialog h2 svg{color:hsl(var(--primary))}
+.bk-dialog>button.absolute{border-radius:50%;top:12px;right:11px;background:hsl(var(--foreground)/.05)}
+.bk-dialog small{font-size:13px;color:hsl(var(--muted-foreground))}
+.bk-dialog .bk-choice{display:flex;align-items:center;justify-content:space-between;font-size:14px;min-height:40px}
+.bk-dialog .bk-choice input{width:18px;height:18px;accent-color:hsl(var(--primary))}
+.bk-dialog input:not([type=checkbox]){background:hsl(var(--background));border-radius:10px;min-height:40px}
+.bk-dialog>div:nth-child(2){overscroll-behavior:contain;scrollbar-width:thin}
+@media(max-width:600px){.bk-dialog>div:nth-child(2){padding:14px}.bk-dialog button:not(.absolute){min-height:44px;white-space:normal;height:auto}}

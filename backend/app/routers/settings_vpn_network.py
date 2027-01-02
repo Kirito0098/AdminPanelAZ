@@ -13,6 +13,9 @@ from app.schemas import (
     DdnsActionResponse,
     DdnsSettingsResponse,
     DdnsSettingsUpdateRequest,
+    MessageResponse,
+    PendingPublication,
+    PublicationDecision,
     VpnNetworkDomainSslStatusResponse,
     VpnNetworkEnvRow,
     VpnNetworkPortStatusResponse,
@@ -371,6 +374,43 @@ def post_vpn_network_ddns_update(
     )
 
 
+@router.get("/settings/vpn-network/publication/pending", response_model=PendingPublication | None)
+def pending_publication(request: Request, _: User = Depends(require_admin)):
+    from app.services import publication
+
+    _require_vpn_network_feature()
+    return publication.pending(request)
+
+
+def _decide_publication(payload: PublicationDecision, request: Request, db: Session, admin: User, *, confirm: bool):
+    from app.services import publication
+    from app.services.ip_restriction import ip_restriction_service
+
+    _require_vpn_network_feature()
+    message = publication.decide(request, payload.operation_id, confirm=confirm)
+    if get_settings().audit_log_enabled:
+        log_action(
+            db, action="publication_confirm" if confirm else "publication_cancel",
+            user_id=admin.id, username=admin.username, details=payload.operation_id,
+            remote_addr=ip_restriction_service.get_client_ip(request),
+        )
+    return {"message": message}
+
+
+@router.post("/settings/vpn-network/publication/confirm", response_model=MessageResponse, response_model_exclude_none=True)
+def confirm_publication(
+    payload: PublicationDecision, request: Request, db: Session = Depends(get_db), admin: User = Depends(require_admin),
+):
+    return _decide_publication(payload, request, db, admin, confirm=True)
+
+
+@router.post("/settings/vpn-network/publication/cancel", response_model=MessageResponse, response_model_exclude_none=True)
+def cancel_publication(
+    payload: PublicationDecision, request: Request, db: Session = Depends(get_db), admin: User = Depends(require_admin),
+):
+    return _decide_publication(payload, request, db, admin, confirm=False)
+
+
 @router.post("/settings/vpn-network/publish", status_code=status.HTTP_202_ACCEPTED, response_model=BackgroundTaskResponse)
 def publish_vpn_network(
     payload: VpnNetworkPublishRequest,
@@ -437,9 +477,12 @@ def publish_vpn_network(
         if payload.http_acme_port == payload.https_public_port:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="HTTP_ACME_PORT совпадает с HTTPS_PUBLIC_PORT")
 
+    from app.services import background_gate
     from app.services.task_conflicts import conflict_response, panel_ops_lock
 
     with panel_ops_lock(db):
+        if background_gate.background_pause_requested():
+            raise HTTPException(409, "Дождитесь перезапуска панели после восстановления")
         conflict = conflict_response()
         if conflict is not None:
             return conflict
@@ -453,17 +496,23 @@ def publish_vpn_network(
         else:
             task_payload["access_path"] = None
         domain_host = (task_payload.get("domain") or env.get_env_value("DOMAIN", "") or "").strip().split(":")[0]
+        if payload.mode == "http_direct":
+            # The wizard advertises the server IPv4, not the previously configured HTTPS domain.
+            task_payload["direct_host"] = server_primary_ip()
+            if not task_payload["direct_host"]:
+                raise HTTPException(400, "Не удалось определить IPv4 сервера для подтверждения доступа")
 
         if task_payload.get("configure_portal"):
-            from app.services.client_portal import normalize_portal_domain, set_portal_domain, suggest_portal_domain
+            from app.services.client_portal import assert_portal_domain_not_panel, normalize_portal_domain, suggest_portal_domain
 
             portal_raw = (task_payload.get("portal_domain") or "").strip() or suggest_portal_domain(domain_host)
             try:
                 portal_host = normalize_portal_domain(portal_raw)
                 if not portal_host:
                     raise ValueError("Укажите хост портала")
-                set_portal_domain(db, portal_host, panel_domain=domain_host)
-                db.commit()
+                assert_portal_domain_not_panel(portal_host, domain_host)
+                if conflict_message := format_az_panel_domain_conflict_message(portal_host):
+                    raise ValueError(conflict_message)
                 task_payload["portal_domain"] = portal_host
             except ValueError as exc:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

@@ -55,11 +55,12 @@ export default function NodeBulkActionsBar({
   const rollingCandidates = rollingUpdateCandidates(selected)
   const { allSelected, selectedCount } = selection
   const busy = bulkBusy || rollingUpdating || rollPolling
+  const showActions = selectedCount > 0 || busy
 
   if (nodes.length === 0) return null
 
   return (
-    <div className="mb-4 rounded-md border bg-muted/30 p-2">
+    <div className={showActions ? 'nx-batch' : 'mb-3'}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-muted-foreground">
           Выбрано: {selectedCount} из {selection.visibleCount}
@@ -78,14 +79,14 @@ export default function NodeBulkActionsBar({
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 text-xs max-md:min-h-[44px]"
+          className={showActions ? 'h-7 text-xs max-md:min-h-[44px]' : 'hidden'}
           disabled={busy || selectedCount === 0}
           onClick={onClearSelection}
         >
           Сброс
         </Button>
-        <div className="hidden h-5 w-px bg-border md:block" />
-        <div className="hidden flex-wrap items-center gap-2 md:flex">
+        <div className={showActions ? 'hidden h-5 w-px bg-border md:block' : 'hidden'} />
+        <div className={showActions ? 'hidden flex-wrap items-center gap-2 md:flex' : 'hidden'}>
           <Button
             type="button"
             size="sm"
@@ -95,7 +96,7 @@ export default function NodeBulkActionsBar({
             onClick={onBulkHealth}
           >
             <HeartPulse size={12} />
-            Проверить здоровье
+            Проверить связь
           </Button>
           <Button
             type="button"
@@ -145,7 +146,7 @@ export default function NodeBulkActionsBar({
             Удалить{remoteSelected.length > 0 ? ` (${remoteSelected.length})` : ''}
           </Button>
         </div>
-        <div className="md:hidden">
+        <div className={showActions ? 'md:hidden' : 'hidden'}>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -162,7 +163,7 @@ export default function NodeBulkActionsBar({
             <DropdownMenuContent align="end" className="w-56">
               <DropdownMenuItem disabled={busy || selectedCount === 0} onClick={onBulkHealth}>
                 <HeartPulse size={14} />
-                Проверить здоровье
+                Проверить связь
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={busy || selectedCount === 0 || rollingCandidates.length === 0}

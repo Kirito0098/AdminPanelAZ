@@ -100,7 +100,7 @@ export default function UserTrafficSection({ card, onRefresh }: UserTrafficSecti
   }
 
   return (
-    <div className="space-y-4">
+    <div className="rp-traffic">
       <ConfirmDialogHost dialogProps={dialogProps} />
       <UserSection
         icon={Gauge}

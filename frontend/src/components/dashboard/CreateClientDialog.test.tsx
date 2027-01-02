@@ -93,3 +93,22 @@ describe('CreateClientDialog выбор конфигураций', () => {
     )
   })
 })
+
+it('повторная отправка после частичной выдачи не создаёт повторно уже выданный профиль', async () => {
+  api.createConfig.mockResolvedValueOnce({ id: 2 }).mockRejectedValueOnce(new Error())
+  renderDialog(true)
+  const name = document.getElementById('createClientName') as HTMLInputElement
+  fireEvent.change(name, { target: { value: 'tablet' } })
+  const form = name.form!
+  fireEvent.submit(form)
+  await waitFor(() => expect(name.disabled).toBe(true))
+  await waitFor(() => expect(form.querySelector('button[type=submit]:disabled')).toBeNull())
+  fireEvent.submit(form)
+  await waitFor(() => expect(api.createConfig).toHaveBeenCalledTimes(4))
+  for (const [index, vpn_type] of ['openvpn', 'wireguard', 'wireguard', 'amneziawg2'].entries()) {
+    expect(api.createConfig).toHaveBeenNthCalledWith(
+      index + 1,
+      expect.objectContaining({ client_name: 'tablet', vpn_type }),
+    )
+  }
+})

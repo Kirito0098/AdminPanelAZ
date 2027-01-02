@@ -23,6 +23,7 @@ const messagesApi = vi.hoisted(() => ({
 }))
 
 vi.mock('@/api/client', () => api)
+vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 21 } }) }))
 vi.mock('@/api/messages', () => messagesApi)
 
 class FakeIntersectionObserver {
@@ -211,7 +212,7 @@ describe('ChatThread поле ответа', () => {
 
     fireEvent.keyDown(field, { key: 'Enter' })
     await flush()
-    expect(messagesApi.sendUserMessage).toHaveBeenCalledWith(1, 'первая\nвторая')
+    expect(messagesApi.sendUserMessage).toHaveBeenCalledWith(1, 'первая\nвторая', { key: expect.any(String) })
   })
 })
 
@@ -293,4 +294,58 @@ describe('ChatThread поле ответа', () => {
     const field = screen.getByLabelText('Ответ абоненту') as HTMLTextAreaElement
     expect(field.maxLength).toBe(4096 - 'Сообщение от администратора:'.length - 1)
   })
+})
+
+it('повторяет ответ с исходным вложением и цитатой, затем очищает их для новой отправки', async () => {
+  messagesApi.sendUserMessage.mockReset()
+    .mockRejectedValueOnce(new Error())
+    .mockResolvedValue({ message: message(8, false), delivered: true, warning: null })
+  const { container } = render(<ChatThread userId={2} />)
+  await flush()
+  const file = new File(['report'], 'report.txt', { type: 'text/plain' })
+  act(() => {
+    fireEvent.click(container.querySelector('.case-reply')!)
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } })
+  })
+  const field = screen.getByRole('textbox')
+  for (const n of [1, 2]) {
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await flush()
+    expect(messagesApi.sendUserMessage).toHaveBeenNthCalledWith(n, 2, '', { file, reply_to_id: 1, key: expect.any(String) })
+  }
+  const key = messagesApi.sendUserMessage.mock.calls[0][2].key
+  expect(messagesApi.sendUserMessage.mock.calls[1][2].key).toBe(key)
+  fireEvent.change(field, { target: { value: 'next' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  await flush()
+  expect(messagesApi.sendUserMessage).toHaveBeenNthCalledWith(3, 2, 'next', { key: expect.any(String) })
+  expect(messagesApi.sendUserMessage.mock.calls[2][2].key).not.toBe(key)
+})
+
+it('после обрыва сохраняет ключ при возврате в диалог, меняет его для нового ответа', async () => {
+  messagesApi.sendUserMessage.mockReset().mockRejectedValueOnce(new Error())
+    .mockResolvedValue({ message: message(8, false), delivered: false, warning: 'unknown' })
+  const view = render(<ChatThread userId={30} />)
+  await flush()
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'same' } })
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+  await flush()
+  expect(document.activeElement).toBe(screen.getByRole('textbox'))
+  view.rerender(<ChatThread userId={31} />)
+  await flush()
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('')
+  view.rerender(<ChatThread userId={30} />)
+  await flush()
+  const field = screen.getByRole('textbox') as HTMLTextAreaElement
+  expect(field.value).toBe('same')
+  fireEvent.keyDown(field, { key: 'Enter' })
+  await flush()
+  expect(field.value).toBe('')
+  expect(screen.getByRole('status')).toBeTruthy()
+  fireEvent.change(field, { target: { value: 'same' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  await flush()
+  const [first, retry, next] = messagesApi.sendUserMessage.mock.calls.map((call) => call[2].key)
+  expect(retry).toBe(first)
+  expect(next).not.toBe(first)
 })

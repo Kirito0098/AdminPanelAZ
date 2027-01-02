@@ -1,3 +1,4 @@
+import { pluralRu } from '@/lib/plural'
 import { useCallback, useEffect, useState } from 'react'
 import { Copy, Download, Eye, FileText, Link2, RefreshCw } from 'lucide-react'
 import {
@@ -5,11 +6,13 @@ import {
   getRoutingResultContent,
   getRoutingResults,
 } from '@/api/client'
+import SettingsAlert from '@/components/settings/SettingsAlert'
 import AppDialog from '@/components/shared/AppDialog'
 import Spinner from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { copyText } from '@/lib/clipboard'
 import { createLatestRequest } from '@/lib/latestRequest'
@@ -86,7 +89,7 @@ function RouterFileRow({
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground">
-              {ready ? `${file.line_count} строк` : 'Сгенерируйте в «Маршрутизация»'}
+              {ready ? `${file.line_count} ${pluralRu(file.line_count,['строка','строки','строк'])}` : 'Сгенерируйте в «Маршрутизация»'}
               {meta?.hint ? ` · ${meta.hint}` : ''}
             </p>
           </div>
@@ -113,10 +116,20 @@ function RouterFileRow({
   )
 }
 
-export default function RouteResultsPanel({ showPublicLinks = false }: RouteResultsPanelProps) {
+export default function RouteResultsPanel(props: RouteResultsPanelProps) {
+  const { activeNode } = useNode()
+  return <NodeRouteResults key={activeNode?.id} {...props} />
+}
+
+function NodeRouteResults({ showPublicLinks = false }: RouteResultsPanelProps) {
   const { error: notifyError, success } = useNotifications()
+  const { activeNode, defaultNodeId, nodes } = useNode()
+  const activeNodeId = activeNode?.id ?? null
+  // Public links carry no login, so the server always answers them from the main node.
+  const linksFromAnotherNode = showPublicLinks && defaultNodeId !== null && defaultNodeId !== activeNodeId
   const [files, setFiles] = useState<RouteResultFileEntry[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [previewKey, setPreviewKey] = useState<string | null>(null)
   const [previewContent, setPreviewContent] = useState('')
@@ -150,14 +163,16 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
       try {
         const result = await getRoutingResults()
         setFiles(result.files)
+        setLoadError(null)
       } catch (err) {
-        notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить файлы маршрутов')
+        setFiles([])
+        setLoadError(err instanceof ApiError ? err.message : 'Проверьте соединение и повторите запрос.')
       } finally {
         setLoading(false)
         setRefreshing(false)
       }
     },
-    [notifyError],
+    [],
   )
 
   useEffect(() => {
@@ -218,27 +233,51 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <p className="text-sm font-semibold">Готовые конфиги</p>
+              <p className="text-sm font-semibold">Файлы маршрутов</p>
               {routerFiles.length > 0 && (
                 <Badge variant={readyCount > 0 ? 'success' : 'secondary'} className="text-[10px]">
                   {readyCount}/{routerFiles.length}
                 </Badge>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">
-              {readyCount > 0
-                ? 'Файлы с активного узла — скачайте или отправьте клиенту'
-                : 'Появятся после маршрутизации на активном узле'}
-            </p>
+            {!loadError && (
+              <p className="text-xs text-muted-foreground">
+                {readyCount > 0
+                  ? 'Файлы с активного узла — скачайте или отправьте клиенту'
+                  : 'Появятся после маршрутизации на активном узле'}
+              </p>
+            )}
           </div>
         </div>
-        <Button size="sm" variant="outline" className="shrink-0 gap-1.5" disabled={refreshing} onClick={() => void load(true)}>
+        <Button
+          size="sm"
+          variant="outline"
+          className="shrink-0 gap-1.5 aria-disabled:opacity-50"
+          aria-disabled={refreshing}
+          aria-busy={refreshing}
+          onClick={() => { if (!refreshing) void load(true) }}
+        >
           <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
           Обновить
         </Button>
       </div>
 
-      {routerFiles.length === 0 ? (
+      {linksFromAnotherNode && (
+        <div role="note">
+          <SettingsAlert variant="warning">
+            Публичные ссылки отдают файлы основного узла для пользователей «{nodes.find((node) => node.id === defaultNodeId)?.name ?? defaultNodeId}»,
+            а здесь показаны файлы «{activeNode?.name}».
+          </SettingsAlert>
+        </div>
+      )}
+
+      {loadError ? (
+        <div role="alert" className="break-words">
+          <SettingsAlert variant="danger" title="Не удалось загрузить файлы маршрутов">
+            {loadError}
+          </SettingsAlert>
+        </div>
+      ) : routerFiles.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-muted-foreground/20 bg-card/30 px-4 py-8 text-center">
           <FileText className="mb-2 h-8 w-8 text-muted-foreground/70" />
           <p className="text-sm font-medium">Файлы ещё не готовы</p>
@@ -276,7 +315,7 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
         }}
         title={ROUTER_META[previewKey ?? '']?.label || previewFilename || 'Файл маршрутов'}
         description={previewFilename ? `Файл: ${previewFilename}` : undefined}
-        className="max-w-4xl w-[min(90vw,56rem)]"
+        className="vd-preview"
         contentClassName="max-h-[85vh] overflow-y-auto"
         footer={
           <>
@@ -302,7 +341,7 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
           <Textarea
             value={previewContent}
             readOnly
-            className="min-h-[24rem] max-h-[50vh] resize-y font-mono text-xs"
+            className="min-h-[12rem] max-h-[45vh] resize-y font-mono text-xs"
           />
         )}
       </AppDialog>

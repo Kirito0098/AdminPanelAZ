@@ -11,7 +11,7 @@ const portalApi = vi.hoisted(() => ({
   PortalLinkError: class extends Error {},
 }))
 
-vi.mock('@/api/portal', () => portalApi)
+vi.mock('@/api/client', () => portalApi)
 
 const blocked = {
   status: 'blocked',
@@ -143,6 +143,59 @@ describe('PortalPage: успешная активация и сбой обнов
 })
 
 describe('PortalPage: статус по выбранному протоколу', () => {
+  it('сохраняет доступный протокол при смене профиля и узла, иначе выбирает доступный', async () => {
+    const first = clientMeta()
+    const second = clientMeta({ node_id: 2, client_name: 'tablet' })
+    portalApi.fetchPublicPortalMeta.mockResolvedValue({
+      kind: 'user',
+      brand_title: 'VPN',
+      nodes: [
+        { node_id: 1, label: 'East', clients: [first, clientMeta({ client_name: 'phone' })] },
+        { node_id: 2, label: 'West', clients: [
+          second,
+          { ...second, client_name: 'laptop', protocols: ['openvpn'], files: second.files.slice(0, 1) },
+        ] },
+      ],
+    })
+    renderPage()
+    const button = (name: string) => screen.getByRole('button', { name })
+    fireEvent.click(await screen.findByRole('button', { name: 'WireGuard' }))
+    for (const name of ['phone', 'West']) {
+      fireEvent.click(button(name))
+      expect(button('WireGuard').getAttribute('aria-pressed')).toBe('true')
+    }
+    fireEvent.click(button('laptop'))
+    fireEvent.click(button('tablet'))
+    expect(button('OpenVPN').getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('поздний ответ после активации не возвращает предыдущий узел', async () => {
+    const meta = {
+      kind: 'user',
+      brand_title: 'VPN',
+      unlock_codes_enabled: true,
+      nodes: [
+        { node_id: 1, label: 'East', clients: [clientMeta()] },
+        { node_id: 2, label: 'West', clients: [clientMeta({ node_id: 2, client_name: 'tablet' })] },
+      ],
+    }
+    let finish!: (value: unknown) => void
+    portalApi.fetchPublicPortalMeta.mockResolvedValueOnce(meta)
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    portalApi.redeemPublicPortalCode.mockResolvedValueOnce(redeemOk)
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'WireGuard' }))
+    fireEvent.change(screen.getByPlaceholderText('Введите ключ'), { target: { value: 'ABCD-EFGH' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Активировать ключ' }))
+    await waitFor(() => expect(portalApi.fetchPublicPortalMeta).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole('button', { name: 'West' }))
+    await act(async () => { finish({ ...meta, brand_title: 'Refreshed' }) })
+    expect(await screen.findByText('Refreshed')).toBeTruthy()
+    for (const name of ['West', 'WireGuard']) {
+      expect(screen.getByRole('button', { name }).getAttribute('aria-pressed')).toBe('true')
+    }
+  })
+
   it('переключает статус и трафик карточек вместе с вкладкой протокола', async () => {
     portalApi.fetchPublicPortalMeta.mockResolvedValue(clientMeta())
 

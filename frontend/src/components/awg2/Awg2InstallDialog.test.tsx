@@ -51,6 +51,29 @@ describe('помощники лога установки AWG 2.0', () => {
 })
 
 describe('Awg2InstallDialog доступность', () => {
+  it('передаёт только полную пару портов и сбрасывает её после закрытия', () => {
+    api.openAwg2InstallStream.mockReturnValue({ close: vi.fn() })
+    render(<Awg2InstallDialog mode="install" triggerLabel="start" nodeId={8} portsSupported />)
+    const trigger = screen.getByRole('button', { name: 'start' })
+    fireEvent.click(trigger)
+    const dialog = within(screen.getByRole('dialog'))
+    const [az, vpn] = dialog.getAllByRole('textbox')
+    const start = dialog.getByRole('button', { name: 'start' })
+    fireEvent.change(az, { target: { value: '21000' } })
+    fireEvent.click(start)
+    fireEvent.change(vpn, { target: { value: '21000' } })
+    fireEvent.click(start)
+    expect(api.openAwg2InstallStream).not.toHaveBeenCalled()
+    fireEvent.change(vpn, { target: { value: '22000' } })
+    fireEvent.click(start)
+    expect(api.openAwg2InstallStream.mock.calls[0][0]).toMatchObject({ expectedNodeId: 8, ports: [21000, 22000] })
+    act(() => api.openAwg2InstallStream.mock.calls[0][1]({ event: 'error', detail: 'occupied' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(trigger)
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'start' }))
+    expect(api.openAwg2InstallStream.mock.calls[1][0].ports).toBeUndefined()
+  })
+
   it('disabled не открывает диалог и не запускает поток', () => {
     render(<Awg2InstallDialog mode="install" triggerLabel="Установить AWG 2.0" disabled />)
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate } from 'react-router-dom'
-import { Copy, Globe, KeyRound, Loader2, Settings2, Ticket, Trash2, Users } from 'lucide-react'
+import { Copy, Globe, KeyRound, Loader2, Settings2, Smartphone, Ticket, Trash2, Users } from 'lucide-react'
 import {
   ApiError,
   getPortalPublishStatus,
@@ -13,9 +13,8 @@ import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import { DOCS } from '@/lib/docsUrls'
 import Spinner from '@/components/ui/Spinner'
-import { Badge } from '@/components/ui/badge'
+import './SubscriptionPage.css'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
@@ -23,14 +22,13 @@ import { useAuth } from '@/context/AuthContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { copyText } from '@/lib/clipboard'
-import { formatDateTime } from '@/lib/datetime'
+import { formatDateTime, parseTimestamp } from '@/lib/datetime'
 import {
   isUnlockCodeExhausted,
   unlockCodeRedeemedCount,
   unlockCodeStatusLabel,
 } from '@/lib/unlockCodeStatus'
 import { unlockCodeRevokeConfirm } from '@/lib/unlockCodeConfirm'
-import { cn } from '@/lib/utils'
 import { protocolLabel } from '@/lib/vpnTypes'
 import type { PortalPublishStatus, UnlockCodeRecord } from '@/types'
 import { getUnlockCodes, revokeUnlockCode, type UnlockCodeProtocol } from '@/api/unlockCodes'
@@ -56,7 +54,8 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
   const { confirm, dialogProps } = useConfirmDialog()
-  const { isEnabled } = useFeatureModules()
+  const { isEnabled, isSettingsTabEnabled } = useFeatureModules()
+  const domainSettingsEnabled = isSettingsTabEnabled('vpn_network')
   const clientPortalEnabled = isEnabled('client_portal')
   const unlockCodesEnabled = isEnabled('unlock_codes')
   const openvpnEnabled = isEnabled('openvpn')
@@ -67,12 +66,15 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
   const [loading, setLoading] = useState(clientPortalEnabled)
   const [portalError, setPortalError] = useState<string | null>(null)
   const [codesError, setCodesError] = useState<string | null>(null)
-  const [reloadKey, setReloadKey] = useState(0)
+  const [portalReload, setPortalReload] = useState(0)
+  const [settingsReload, setSettingsReload] = useState(0)
+  const [codesReload, setCodesReload] = useState(0)
   const [unlockCodes, setUnlockCodes] = useState<UnlockCodeRecord[]>([])
   const [unlockCodesLoading, setUnlockCodesLoading] = useState(false)
   const [unlockCodesBusyId, setUnlockCodesBusyId] = useState<number | null>(null)
   const [unlockCreateOpen, setUnlockCreateOpen] = useState(false)
-  const [linkTtlDays, setLinkTtlDays] = useState(30)
+  const [savedDays, setSavedDays] = useState<number | null>(null)
+  const [ttlInput, setTtlInput] = useState('')
   const [linkTtlLoaded, setLinkTtlLoaded] = useState(false)
   const [linkTtlError, setLinkTtlError] = useState<string | null>(null)
   const [linkTtlSaving, setLinkTtlSaving] = useState(false)
@@ -101,7 +103,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     return () => {
       cancelled = true
     }
-  }, [clientPortalEnabled, isAdmin, reloadKey])
+  }, [clientPortalEnabled, isAdmin, portalReload])
 
   useEffect(() => {
     if (!isAdmin || !clientPortalEnabled) {
@@ -115,7 +117,8 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     void getSecuritySettings()
       .then((settings) => {
         if (cancelled) return
-        setLinkTtlDays(settings.portal_link_ttl_days)
+        setSavedDays(settings.portal_link_ttl_days)
+        setTtlInput(String(settings.portal_link_ttl_days))
         setLinkTtlLoaded(true)
       })
       .catch((err) => {
@@ -127,7 +130,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     return () => {
       cancelled = true
     }
-  }, [clientPortalEnabled, isAdmin, notifyError, reloadKey])
+  }, [clientPortalEnabled, isAdmin, notifyError, settingsReload])
 
   useEffect(() => {
     if (!isAdmin || !unlockCodesEnabled) {
@@ -138,7 +141,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     let cancelled = false
     setUnlockCodesLoading(true)
     setCodesError(null)
-    void getUnlockCodes()
+    void getUnlockCodes({ includeRevoked: true })
       .then((codes) => {
         if (!cancelled) setUnlockCodes(codes)
       })
@@ -152,7 +155,7 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     return () => {
       cancelled = true
     }
-  }, [isAdmin, reloadKey, unlockCodesEnabled])
+  }, [isAdmin, codesReload, unlockCodesEnabled])
 
   const availableUnlockProtocols: UnlockCodeProtocol[] = []
   if (openvpnEnabled) availableUnlockProtocols.push('openvpn')
@@ -164,24 +167,14 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     else notifyError('Не удалось скопировать ключ')
   }
 
-  const refreshUnlockCodes = async () => {
-    if (!unlockCodesEnabled) return
-    setUnlockCodesLoading(true)
-    try {
-      setUnlockCodes(await getUnlockCodes())
-    } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка загрузки ключей продления')
-    } finally {
-      setUnlockCodesLoading(false)
-    }
-  }
+  const refreshUnlockCodes = () => setCodesReload((key) => key + 1)
 
   const handleRevokeUnlockCode = async (code: UnlockCodeRecord) => {
     setUnlockCodesBusyId(code.id)
     try {
       await revokeUnlockCode(code.id)
       success('Ключ отозван')
-      await refreshUnlockCodes()
+      refreshUnlockCodes()
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось отозвать ключ')
     } finally {
@@ -197,12 +190,18 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     })
   }
 
+  // Только явный ноль делает ссылку бессрочной. Пустое поле сохранять нельзя.
+  const linkTtlDays = Number(ttlInput)
+  const ttlValid = ttlInput.trim() !== '' && Number.isInteger(linkTtlDays) && linkTtlDays >= 0 && linkTtlDays <= 3650
+  const canSaveTtl = linkTtlLoaded && !linkTtlSaving && ttlValid && linkTtlDays !== savedDays
+
   const saveLinkTtl = async () => {
-    if (!linkTtlLoaded) return
+    if (!canSaveTtl) return
     setLinkTtlSaving(true)
     try {
       const updated = await updateSecuritySettings({ portal_link_ttl_days: linkTtlDays })
-      setLinkTtlDays(updated.portal_link_ttl_days)
+      setSavedDays(updated.portal_link_ttl_days)
+      setTtlInput(String(updated.portal_link_ttl_days))
       success('Срок жизни ссылки портала сохранён')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить срок жизни ссылки')
@@ -211,340 +210,225 @@ export default function SubscriptionPage({ embedded = false }: SubscriptionPageP
     }
   }
 
-  const retry = () => setReloadKey((key) => key + 1)
   const portalModeBlocked = portalStatus?.portal_mode_supported === false
   const portalAccessUrl = portalStatus?.portal_access_url ?? ''
-  if (!isAdmin && !embedded) return <Navigate to="/" replace />
-  if (loading && clientPortalEnabled) {
-    return <Spinner label="Загрузка…" className={embedded ? 'py-8' : 'py-12'} />
-  }
+  if (!isAdmin) return embedded ? null : <Navigate to="/" replace />
 
   return (
-    <div className={embedded ? 'space-y-4' : 'space-y-6'}>
+    <div className="rl-portal">
       {!embedded && (
         <PageSectionHeader
           icon={Ticket}
-          title="Подписка"
+          title="Портал и коды"
           description="Клиентский портал и ключи продления"
           docsHref={DOCS.subscription}
         />
       )}
 
       {clientPortalEnabled && (
-        <Card className="shadow-sm">
-          <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0 pb-3">
-            <div className="min-w-0">
-              <CardTitle className="flex items-center gap-2 text-base">
-                <Globe size={18} />
-                Клиентский портал
-              </CardTitle>
-              <CardDescription className="mt-1.5">
-                Домен и публикация портала настраиваются в «Настройки → Адрес сайта и HTTPS».
-              </CardDescription>
-            </div>
-            {portalStatus ? (
-              <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-                <Badge variant={portalStatus.portal_ready ? 'success' : 'warning'}>
-                  {portalStatus.portal_ready ? 'Готов' : 'Нужна настройка'}
-                </Badge>
-                {portalStatus.active_publish_mode ? (
-                  <Badge variant="outline">{portalStatus.active_publish_mode}</Badge>
-                ) : null}
-              </div>
-            ) : null}
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {portalError ? (
-              <LoadError title="Не удалось загрузить состояние портала" text={portalError} onRetry={retry} />
-            ) : null}
-            {portalModeBlocked ? (
-              <SettingsAlert variant="warning" title="Портал недоступен в текущем режиме">
-                <p>
-                  {portalStatus?.portal_mode_block_reason ||
-                    'Клиентский портал доступен только при публикации через Nginx.'}
-                </p>
-                <p className="mt-1.5">
-                  <Link
-                    to="/settings/vpn_network"
-                    className="font-medium text-primary underline-offset-4 hover:underline"
-                  >
-                    Открыть «Адрес сайта и HTTPS»
-                  </Link>{' '}
-                  и выберите стек «Через Nginx».
-                </p>
-              </SettingsAlert>
-            ) : null}
-
-            {portalStatus ? (
-              <>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="rounded-xl border bg-muted/20 px-3 py-2.5">
-                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                      Домен
-                    </p>
-                    <p className="mt-1 break-all font-mono text-sm">
-                      {portalStatus.portal_domain || 'не задан'}
-                    </p>
-                  </div>
-                  <div className="rounded-xl border bg-muted/20 px-3 py-2.5">
-                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                      Корень портала
-                    </p>
-                    <p className="mt-1 break-all font-mono text-sm">
-                      {portalAccessUrl || 'не настроен'}
-                    </p>
+        <section className="rl-site">
+          <div className="rl-heading">
+            <h2><Globe aria-hidden />Клиентский портал</h2>
+            {portalStatus && !loading && !portalError && (
+              <span className="rl-status" data-on={portalStatus.portal_ready}>
+                {portalStatus.portal_ready ? 'Готов' : 'Нужна настройка'}
+              </span>
+            )}
+          </div>
+          {loading ? (
+            <Spinner label="Загрузка портала…" className="py-8" />
+          ) : portalError ? (
+            <LoadError
+              title="Не удалось загрузить состояние портала"
+              text={portalError}
+              onRetry={() => setPortalReload((key) => key + 1)}
+            />
+          ) : portalStatus && (
+            <>
+              {portalModeBlocked && (
+                <SettingsAlert variant="warning" title="Портал недоступен в текущем режиме">
+                  {portalStatus.portal_mode_block_reason || 'Клиентский портал доступен только при публикации через Nginx.'}
+                </SettingsAlert>
+              )}
+              <div className="rl-pair">
+                <div>
+                  <h3>Адрес портала</h3>
+                  <strong>{portalStatus.portal_domain || 'Домен не задан'}</strong>
+                  <p>
+                    {portalAccessUrl || 'Адрес не настроен'}
+                    {portalStatus.active_publish_mode && ` · ${portalStatus.active_publish_mode}`}
+                  </p>
+                  {portalStatus.dns_hint && <p>{portalStatus.dns_hint}</p>}
+                  <div className="rl-buttons">
+                    {domainSettingsEnabled && (
+                      <Link to="/settings/vpn_network"><Settings2 aria-hidden />Настроить домен</Link>
+                    )}
+                    {isEnabled('user_provisioning') && (
+                      <Link to="/users"><Users aria-hidden />К абонентам</Link>
+                    )}
+                    {isEnabled('qr_downloads') && (
+                      <Link to="/settings/config_delivery?part=apps"><Smartphone aria-hidden />Приложения</Link>
+                    )}
                   </div>
                 </div>
-
-                <div className="flex flex-col gap-3 rounded-xl border bg-muted/20 p-3 sm:flex-row sm:items-end sm:justify-between">
-                  <div className="max-w-xs space-y-1.5">
-                    <Label htmlFor="portal-link-ttl" className="text-xs">
-                      Срок жизни ссылки на профиль, дней (0 — бессрочно). Ссылка абонента действует всегда
-                    </Label>
+                <div>
+                  <Label htmlFor="portal-link-ttl">Срок жизни ссылки на профиль</Label>
+                  <p id="portal-link-hint">0 дней — без ограничения. Личная ссылка абонента постоянная.</p>
+                  <form className="rl-buttons" onSubmit={(event) => {
+                    event.preventDefault()
+                    void saveLinkTtl()
+                  }}>
                     <Input
                       id="portal-link-ttl"
                       type="number"
                       min={0}
                       max={3650}
-                      value={linkTtlDays}
+                      required
+                      value={ttlInput}
                       disabled={!linkTtlLoaded || linkTtlSaving}
-                      onChange={(e) => setLinkTtlDays(Number(e.target.value))}
+                      aria-invalid={linkTtlLoaded && !ttlValid}
+                      aria-describedby={linkTtlLoaded && !ttlValid ? 'portal-link-error' : 'portal-link-hint'}
+                      onChange={(event) => setTtlInput(event.target.value)}
                     />
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => void saveLinkTtl()}
-                    disabled={!linkTtlLoaded || linkTtlSaving}
-                  >
-                    {linkTtlSaving ? 'Сохранение…' : 'Сохранить'}
-                  </Button>
+                    <span>дней</span>
+                    <Button type="submit" disabled={!canSaveTtl}>
+                      {linkTtlSaving ? 'Сохранение…' : 'Сохранить'}
+                    </Button>
+                  </form>
+                  {linkTtlLoaded && !ttlValid && (
+                    <p role="alert" id="portal-link-error">Введите целое число от 0 до 3650.</p>
+                  )}
                 </div>
-
-                {linkTtlError ? (
-                  <SettingsAlert variant="danger" title="Не удалось загрузить срок жизни ссылки">
-                    {linkTtlError}
-                  </SettingsAlert>
-                ) : null}
-
-                {portalStatus.warnings.length > 0 ? (
-                  <div className="space-y-1">
-                    {portalStatus.warnings.map((w) => (
-                      <p key={w} className="text-xs text-amber-700 dark:text-amber-400">
-                        {w}
-                      </p>
-                    ))}
-                  </div>
-                ) : null}
-
-                <div className="flex flex-wrap gap-2">
-                  <Button asChild variant="outline" size="sm" className="gap-1.5">
-                    <Link to="/settings/vpn_network">
-                      <Settings2 size={14} />
-                      Настроить домен
-                    </Link>
-                  </Button>
-                  <Button asChild variant="outline" size="sm" className="gap-1.5">
-                    <Link to="/users">
-                      <Users size={14} />
-                      Ссылки пользователей
-                    </Link>
-                  </Button>
-                </div>
-
-                <div className="space-y-1">
-                  <p className="text-xs text-muted-foreground">
-                    Персональные ссылки открывают портал — они в карточке абонента.
-                  </p>
-                  {portalStatus.dns_hint ? (
-                    <p className="text-xs text-muted-foreground">{portalStatus.dns_hint}</p>
-                  ) : null}
-                </div>
-              </>
-            ) : null}
-          </CardContent>
-        </Card>
+              </div>
+              {linkTtlError && (
+                <LoadError
+                  title="Не удалось загрузить срок жизни ссылки"
+                  text={linkTtlError}
+                  onRetry={() => setSettingsReload((key) => key + 1)}
+                />
+              )}
+              {portalStatus.warnings.length > 0 && (
+                <SettingsAlert variant="warning">
+                  {portalStatus.warnings.map((warning) => <div key={warning}>{warning}</div>)}
+                </SettingsAlert>
+              )}
+            </>
+          )}
+        </section>
       )}
 
-      {unlockCodesEnabled && availableUnlockProtocols.length > 0 && (
-        <Card className="shadow-sm">
-          <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0 pb-3">
-            <div>
-              <CardTitle className="flex items-center gap-2 text-base">
-                <KeyRound size={18} />
-                Ключи продления
-              </CardTitle>
-              <CardDescription className="mt-1.5">
-                Создание и отзыв ключей продления для клиентов. Код общий; повторная активация
-                блокируется по паре имя клиента + узел.
-              </CardDescription>
-            </div>
-            {unlockCodes.length > 0 && (
-              <Badge variant="secondary" className="shrink-0">
-                {unlockCodes.length}
-              </Badge>
+      {unlockCodesEnabled && (
+        <section className="rl-keys">
+          <div className="rl-heading">
+            <h2>
+              <KeyRound aria-hidden />Ключи продления
+              {!unlockCodesLoading && !codesError && <small>{unlockCodes.length}</small>}
+            </h2>
+            {availableUnlockProtocols.length > 0 && (
+              <Button type="button" onClick={() => setUnlockCreateOpen(true)}>Создать ключ</Button>
             )}
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                variant="outline"
-                className="gap-1.5"
-                onClick={() => setUnlockCreateOpen(true)}
-              >
-                <KeyRound size={16} />
-                Создать ключ
-              </Button>
+          </div>
+          {availableUnlockProtocols.length === 0 ? (
+            <p>Включите хотя бы один VPN-протокол, чтобы создавать ключи.</p>
+          ) : (
+            <p>Один клиент может активировать ключ на каждом узле только один раз.</p>
+          )}
+          {unlockCodesLoading ? (
+            <Spinner label="Загрузка ключей…" className="py-8" />
+          ) : codesError ? (
+            <LoadError title="Не удалось загрузить ключи" text={codesError} onRetry={refreshUnlockCodes} />
+          ) : unlockCodes.length === 0 ? (
+            <div className="rounded-xl border border-dashed py-8 text-center text-muted-foreground">
+              Ключей продления пока нет.
             </div>
-
-            {unlockCodesLoading ? (
-              <div className="flex items-center justify-center rounded-xl border border-dashed bg-muted/10 px-4 py-8 text-sm text-muted-foreground">
-                <Loader2 size={16} className="mr-2 animate-spin" />
-                Загрузка ключей...
-              </div>
-            ) : codesError ? (
-              <LoadError title="Не удалось загрузить ключи" text={codesError} onRetry={retry} />
-            ) : unlockCodes.length === 0 ? (
-              <div className="rounded-xl border border-dashed bg-muted/10 px-4 py-8 text-center text-sm text-muted-foreground">
-                Ключей продления пока нет.
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {unlockCodes.map((code) => {
-                  const isRevoked = Boolean(code.revoked_at)
-                  const redeemed = unlockCodeRedeemedCount(code)
-                  const exhausted = isUnlockCodeExhausted(code)
-                  const statusLabel = unlockCodeStatusLabel(code)
-                  const protocolList = code.protocols.map(protocolLabel).join(', ')
-                  const redemptions = code.redemptions ?? []
-                  return (
-                    <div
-                      key={code.id}
-                      className={cn(
-                        'flex flex-col gap-3 rounded-xl border bg-card/60 p-3 sm:flex-row sm:items-start sm:justify-between',
-                        exhausted && !isRevoked && 'border-amber-500/30 bg-amber-500/5',
-                        isRevoked && 'bg-muted/40',
-                      )}
-                    >
-                      <div className="min-w-0 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="break-all font-mono text-sm font-semibold">{code.code}</p>
-                          <Badge variant={code.mode === 'multi' ? 'default' : 'secondary'}>
-                            {code.mode === 'multi' ? 'многоразовый' : 'одноразовый'}
-                          </Badge>
-                          {statusLabel === 'Отозван' && <Badge variant="destructive">Отозван</Badge>}
-                          {statusLabel === 'Активирован' && <Badge variant="success">Активирован</Badge>}
-                          {statusLabel === 'Исчерпан' && <Badge variant="warning">Исчерпан</Badge>}
-                          {statusLabel === 'Частично' && <Badge variant="outline">Частично</Badge>}
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          {code.grant_days} дн. · активаций {redeemed} / {code.max_redemptions}
+          ) : (
+            <div className="rl-list">
+              {unlockCodes.map((code) => {
+                const redeemed = unlockCodeRedeemedCount(code)
+                const exhausted = isUnlockCodeExhausted(code)
+                const expires = parseTimestamp(code.code_expires_at)
+                const expired = expires != null && expires.getTime() <= Date.now()
+                const usable = !code.revoked_at && !exhausted && !expired
+                const status = expired && !code.revoked_at && !exhausted
+                  ? 'Истёк'
+                  : unlockCodeStatusLabel(code) ?? 'Активен'
+                const owner = code.target_user_id
+                  ? code.target_user_name || `Абонент #${code.target_user_id}`
+                  : code.allowed_client_names?.join(', ') || 'Любой клиент'
+                return (
+                  <div className="rl-row" key={code.id}>
+                    <details>
+                      <summary>
+                        <span><b>{code.code}</b><small>{owner}</small></span>
+                        <span>
+                          {code.grant_days} дн.
+                          <small>{code.mode === 'multi' ? 'Многоразовый' : 'Одноразовый'}</small>
+                        </span>
+                        <span>{redeemed} / {code.max_redemptions}<small>Активации</small></span>
+                        <span className="rl-status" data-on={usable}>{status}</span>
+                      </summary>
+                      <div className="rl-more">
+                        <p>{code.protocols.map(protocolLabel).join(' · ') || 'Все протоколы'}</p>
+                        <p>
+                          Создан {formatDateTime(code.created_at)} ·{' '}
+                          {code.code_expires_at
+                            ? `${expired ? 'Истёк' : 'Истекает'} ${formatDateTime(code.code_expires_at)}`
+                            : 'Без срока действия'}
                         </p>
-                        <p className="text-xs text-muted-foreground">
-                          {code.target_user_id
-                            ? 'Ключ для абонента'
-                            : (code.allowed_client_names?.length ?? 0) > 0
-                              ? 'Профиль'
-                              : `Протоколы: ${protocolList || '—'}`}{' '}
-                          · создан {formatDateTime(code.created_at)}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          Истекает: {formatDateTime(code.code_expires_at)}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {code.target_user_id
-                            ? `Абонент: ${code.target_user_name ?? code.target_user_id}`
-                            : `Клиенты: ${
-                                (code.allowed_client_names?.length ?? 0) > 0
-                                  ? code.allowed_client_names!.join(', ')
-                                  : 'любой'
-                              }`}
-                        </p>
-                        {redemptions.length > 0 && (
-                          <div className="space-y-1 pt-1">
-                            <p className="text-xs font-medium text-foreground">Активации</p>
-                            {redemptions.map((item) => (
-                              <p key={item.id} className="text-xs text-muted-foreground">
-                                {item.client_name}
-                                {item.node_name ? ` · ${item.node_name}` : ''}
-                                {item.redeemed_at ? ` · ${formatDateTime(item.redeemed_at)}` : ''}
-                              </p>
-                            ))}
-                          </div>
-                        )}
+                        {code.revoked_at && <p>Отозван {formatDateTime(code.revoked_at)}</p>}
+                        {code.redemptions?.map((item) => (
+                          <p key={item.id}>
+                            {[item.client_name, item.node_name, item.redeemed_at && formatDateTime(item.redeemed_at)]
+                              .filter(Boolean).join(' · ')}
+                          </p>
+                        ))}
                       </div>
-                      <div className="flex shrink-0 gap-2">
-                        {!isRevoked && !exhausted && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="gap-1.5"
-                            onClick={() => void copyCode(code.code)}
-                          >
-                            <Copy size={14} />
-                            Копировать
-                          </Button>
-                        )}
-                        <Button
+                    </details>
+                    <div className="rl-actions">
+                      {usable && (
+                        <button
                           type="button"
-                          variant="outline"
-                          size="sm"
-                          className="gap-1.5"
-                          disabled={isRevoked || unlockCodesBusyId === code.id}
-                          onClick={() => confirmRevokeUnlockCode(code)}
+                          title="Копировать"
+                          aria-label={`Копировать ${code.code}`}
+                          onClick={() => void copyCode(code.code)}
                         >
-                          {unlockCodesBusyId === code.id ? (
-                            <Loader2 size={14} className="animate-spin" />
-                          ) : (
-                            <Trash2 size={14} />
-                          )}
-                          Отозвать
-                        </Button>
-                      </div>
+                          <Copy aria-hidden />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title="Отозвать"
+                        aria-label={`Отозвать ${code.code}`}
+                        disabled={!!code.revoked_at || unlockCodesBusyId != null}
+                        onClick={() => confirmRevokeUnlockCode(code)}
+                      >
+                        {unlockCodesBusyId === code.id
+                          ? <Loader2 className="animate-spin" aria-hidden />
+                          : <Trash2 aria-hidden />}
+                      </button>
                     </div>
-                  )
-                })}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {unlockCodesEnabled && availableUnlockProtocols.length === 0 && (
-        <Card className="shadow-sm">
-          <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <KeyRound size={18} />
-              Ключи продления
-            </CardTitle>
-            <CardDescription>
-              Включите хотя бы один VPN-протокол ({protocolLabel('openvpn')}, {protocolLabel('wireguard')} или{' '}
-              {protocolLabel('amneziawg2')}), чтобы создавать ключи.
-            </CardDescription>
-          </CardHeader>
-        </Card>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
       )}
 
       {!clientPortalEnabled && !unlockCodesEnabled && (
-        <Card className="shadow-sm">
-          <CardHeader>
-            <CardTitle className="text-base">Модули отключены</CardTitle>
-            <CardDescription>
-              Включите «Клиентский портал» и/или «Ключи продления» в Настройки → Разделы панели.
-            </CardDescription>
-          </CardHeader>
-        </Card>
+        <section>
+          <h2>Модули отключены</h2>
+          <p>Включите «Клиентский портал» или «Ключи продления» в настройках панели.</p>
+        </section>
       )}
 
-      {availableUnlockProtocols.length > 0 && (
+      {unlockCodesEnabled && availableUnlockProtocols.length > 0 && (
         <UnlockCodeCreateDialog
           open={unlockCreateOpen}
           onOpenChange={setUnlockCreateOpen}
           initialProtocols={availableUnlockProtocols}
           availableProtocols={availableUnlockProtocols}
-          onCreated={() => void refreshUnlockCodes()}
+          onCreated={refreshUnlockCodes}
         />
       )}
 

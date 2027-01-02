@@ -19,7 +19,8 @@ from app.models import (
     VpnType,
     WgAccessPolicy,
 )
-from app.services.app_setting_store import _get_setting
+from app.services.app_setting_store import _get_setting, _set_setting
+from app.schemas import REMINDER_BOUNDS, ReminderSettings
 from app.services.access_policy import AccessPolicyService
 from app.services.admin_notify import admin_notify_service
 from app.services.feature_guards import get_feature_service
@@ -57,12 +58,28 @@ ADMIN_EVENT_MAP = {
 }
 
 
-def _cert_threshold() -> int:
-    return max(1, int(get_settings().self_service_reminder_cert_days_threshold))
+_SETTING_PREFIX = "user_reminder_"
 
 
-def _access_threshold() -> int:
-    return max(1, int(get_settings().self_service_reminder_access_days_threshold))
+def get_reminder_settings(db: Session) -> ReminderSettings:
+    """Saved in the panel; a value never saved comes from ``.env``."""
+    env = get_settings()
+    values = {
+        "access_days": env.self_service_reminder_access_days_threshold,
+        "cert_days": env.self_service_reminder_cert_days_threshold,
+        "repeat_days": 1,
+        "traffic_percent": env.self_service_traffic_warning_percent,
+    }
+    for name, (low, high) in REMINDER_BOUNDS.items():
+        saved = _get_setting(db, _SETTING_PREFIX + name) or ""
+        value = int(saved) if saved.isdecimal() else int(values[name])
+        values[name] = max(low, min(high, value))
+    return ReminderSettings(**values)
+
+
+def set_reminder_settings(db: Session, value: ReminderSettings) -> None:
+    for name, number in value.model_dump().items():
+        _set_setting(db, _SETTING_PREFIX + name, str(number))
 
 
 def _already_expired(value: datetime) -> bool:
@@ -71,15 +88,11 @@ def _already_expired(value: datetime) -> bool:
     return value <= datetime.now(timezone.utc)
 
 
-def _traffic_warning_percent() -> int:
-    return max(50, min(99, int(get_settings().self_service_traffic_warning_percent)))
-
-
-def _traffic_warning(limit_bytes: int | None, consumed_bytes: int | None) -> bool:
+def _traffic_warning(limit_bytes: int | None, consumed_bytes: int | None, percent: int) -> bool:
     if not limit_bytes or limit_bytes <= 0:
         return False
     consumed = int(consumed_bytes or 0)
-    return consumed >= int(limit_bytes * _traffic_warning_percent() / 100)
+    return consumed >= int(limit_bytes * percent / 100)
 
 
 def _build_owner_message(
@@ -134,7 +147,8 @@ def _send_owner_reminder(
     *,
     config: VpnConfig | None = None,
 ) -> bool:
-    if reminder_recently_sent(db, owner.id, reminder_type, dedup_key):
+    repeat_days = get_reminder_settings(db).repeat_days
+    if reminder_recently_sent(db, owner.id, reminder_type, dedup_key, repeat_days=repeat_days):
         return False
 
     from app.services.notify_time import effective_user_timezone
@@ -202,7 +216,7 @@ def _policy_reminder_names(db: Session, node_id: int) -> dict[VpnType, set[str]]
 def _process_config_reminders(
     db: Session,
     config: VpnConfig,
-    cert_threshold: int,
+    reminder_settings: ReminderSettings,
     policy: dict,
 ) -> int:
     owner = db.get(User, config.owner_id)
@@ -215,7 +229,7 @@ def _process_config_reminders(
         days_left = days_remaining_until(config.cert_expires_at)
         if (
             days_left is not None
-            and days_left <= cert_threshold
+            and days_left <= reminder_settings.cert_days
             and not _already_expired(config.cert_expires_at)
         ):
             dedup_key = f"config:{config.id}"
@@ -238,12 +252,13 @@ def _process_config_reminders(
     if traffic_exceeded or _traffic_warning(
         int(limit_bytes) if limit_bytes is not None else None,
         int(consumed_bytes) if consumed_bytes is not None else None,
+        reminder_settings.traffic_percent,
     ):
         dedup_key = f"config:{config.id}:traffic"
         if traffic_exceeded:
             details = f"Превышен лимит: {consumed_human or '—'} / {limit_human or '—'}"
         else:
-            details = f"Использовано {consumed_human or '—'} из {limit_human or '—'} ({_traffic_warning_percent()}%)"
+            details = f"Использовано {consumed_human or '—'} из {limit_human or '—'} ({reminder_settings.traffic_percent}%)"
         if _send_owner_reminder(db, owner, REMINDER_TRAFFIC, details, dedup_key, config=config):
             sent += 1
 
@@ -271,12 +286,11 @@ def process_user_reminders(db: Session) -> int:
         return 0
 
     sent = 0
-    access_threshold = _access_threshold()
-    threshold = _cert_threshold()
+    reminder_settings = get_reminder_settings(db)
     users = db.query(User).filter(User.access_until.isnot(None)).all()
     for user in users:
         days_left = days_remaining_until(user.access_until)
-        if days_left is None or days_left > access_threshold:
+        if days_left is None or days_left > reminder_settings.access_days:
             continue
         access_until = user.access_until
         if access_until is None or _already_expired(access_until):
@@ -315,7 +329,7 @@ def process_user_reminders(db: Session) -> int:
             )
             .all()
         )
-        cert_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=threshold + 1)
+        cert_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=reminder_settings.cert_days + 1)
         policy_names = _policy_reminder_names(db, node_id)
         # Labels are read before the loop: a rollback expires every loaded row.
         targets = [
@@ -332,7 +346,7 @@ def process_user_reminders(db: Session) -> int:
                 sent += _process_config_reminders(
                     db,
                     config,
-                    threshold,
+                    reminder_settings,
                     entry.get(POLICY_KEYS[config.vpn_type], {}),
                 )
             except Exception:

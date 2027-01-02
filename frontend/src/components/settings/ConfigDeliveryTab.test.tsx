@@ -27,8 +27,9 @@ const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.
 
 vi.mock('@/api/client', () => api)
 vi.mock('@/api/portal', () => portal)
+const enabled = vi.hoisted(() => new Set(['openvpn', 'security', 'routing']))
 vi.mock('@/context/FeatureModulesContext', () => ({
-  useFeatureModules: () => ({ isEnabled: (key: string) => key === 'openvpn' }),
+  useFeatureModules: () => ({ isEnabled: (key: string) => enabled.has(key) }),
 }))
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
 vi.mock('@/components/settings/RouteResultsPanel', () => ({
@@ -37,16 +38,30 @@ vi.mock('@/components/settings/RouteResultsPanel', () => ({
 
 afterEach(() => {
   cleanup()
+  enabled.add('security')
   vi.clearAllMocks()
 })
 
 describe('ConfigDeliveryTab: ошибка загрузки настроек выдачи', () => {
+  it('показывает файлы без обращения к отключённому API безопасности', () => {
+    enabled.delete('security')
+    render(
+      <MemoryRouter>
+        <ConfigDeliveryTab part="routes" />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('route-results')).toBeTruthy()
+    expect(api.getSecuritySettings).not.toHaveBeenCalled()
+    expect(api.updateSecuritySettings).not.toHaveBeenCalled()
+  })
+
   it('показывает ошибку с «Повторить» и не прячет карточку ссылок на приложения', async () => {
     api.getSecuritySettings.mockRejectedValueOnce(new api.ApiError('Нет доступа к настройкам', 500))
 
     render(
       <MemoryRouter>
-        <ConfigDeliveryTab />
+        <ConfigDeliveryTab part="public" />
+        <ConfigDeliveryTab part="apps" />
       </MemoryRouter>,
     )
 
@@ -65,13 +80,14 @@ describe('ConfigDeliveryTab: ошибка загрузки настроек вы
 
     render(
       <MemoryRouter>
-        <ConfigDeliveryTab />
+        <ConfigDeliveryTab part="public" />
       </MemoryRouter>,
     )
 
     fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }))
 
-    expect(await screen.findByText('Ссылка для клиента без входа в панель')).toBeTruthy()
+    expect(await screen.findByTestId('route-results')).toBeTruthy()
+    expect(api.updateSecuritySettings).not.toHaveBeenCalled()
     expect(api.getSecuritySettings).toHaveBeenCalledTimes(2)
   })
 })

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useState } from 'react'
+import OpenVpnComparisonPanel from './OpenVpnComparisonPanel'
+import { useCallback, useEffect, useState } from 'react'
 import {
   ApiError,
   applyOpenVpnDco,
@@ -9,12 +10,9 @@ import {
   getOpenVpnTuning,
 } from '@/api/client'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
-import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { useNotifications } from '@/context/NotificationContext'
@@ -48,23 +46,44 @@ const TOGGLE_HINT: Record<OpenVpnToggleState, string> = {
 }
 
 function ToggleStateBadge({ value }: { value: OpenVpnToggleState }) {
-  if (value === 'on') return <Badge variant="outline" className="border-emerald-500/40 text-emerald-700 dark:text-emerald-300">вкл</Badge>
+  if (value === 'on')
+    return (
+      <Badge variant="outline" className="border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
+        вкл
+      </Badge>
+    )
   if (value === 'off') return <Badge variant="outline">выкл</Badge>
-  if (value === 'mixed') return <Badge variant="outline" className="border-amber-500/40 text-amber-700 dark:text-amber-300">разнобой</Badge>
-  return <Badge variant="outline" className="text-muted-foreground">нет данных</Badge>
+  if (value === 'mixed')
+    return (
+      <Badge variant="outline" className="border-amber-500/40 text-amber-700 dark:text-amber-300">
+        разнобой
+      </Badge>
+    )
+  return (
+    <Badge variant="outline" className="text-muted-foreground">
+      нет данных
+    </Badge>
+  )
 }
 
 type OpenVpnTuningCardProps = {
   activeNodeId: number | null
   nodeName?: string | null
   disabled?: boolean
+  tab: number
+  onChange?: (values: [boolean, boolean]) => void
 }
 
-export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = false }: OpenVpnTuningCardProps) {
+export default function OpenVpnTuningCard({
+  activeNodeId,
+  nodeName,
+  disabled = false,
+  tab,
+  onChange,
+}: OpenVpnTuningCardProps) {
   const { success, error: notifyError } = useNotifications()
   const { trackBackgroundTask } = useProgress()
   const { confirm, dialogProps } = useConfirmDialog()
-  const idBase = useId()
   const [state, setState] = useState<OpenVpnTuningState | null>(null)
   const [form, setForm] = useState<OpenVpnTuningFormState>(DEFAULT_OPENVPN_TUNING_FORM)
   const [busyAction, setBusyAction] = useState<string | null>(null)
@@ -127,8 +146,14 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
   function askApply() {
     confirm({
       title: 'Применить настройки OpenVPN?',
-      description:
-        'Панель поправит server conf и перезапустит включённые службы OpenVPN — все подключённые клиенты переподключатся. Если служба не поднимется, конфиги вернутся как были.',
+      description: (
+        <span className="ov-review">
+          <strong>{nodeName}</strong>
+          <span>Несколько устройств · {duplicate ? 'Вкл' : 'Выкл'}</span>
+          <span>Подробные логи · {logs ? 'Вкл' : 'Выкл'}</span>
+          <small>Службы OpenVPN перезапустятся. Клиенты переподключатся.</small>
+        </span>
+      ),
       confirmLabel: 'Применить',
       destructive: true,
       onConfirm: async () => {
@@ -203,16 +228,28 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
       return
     }
     if (!mtuDirty) return
-    const parts: string[] = []
-    if (mtuChanges.openvpn != null) parts.push(`OpenVPN — ${mtuChanges.openvpn}`)
-    if (mtuChanges.wireguard != null) parts.push(`WireGuard — ${mtuChanges.wireguard}`)
+    if (!state) return
     confirm({
       title: 'Применить MTU?',
-      description: `${parts.join(', ')}. OpenVPN и WireGuard задаются отдельно: OpenVPN — tun-mtu в server conf, WireGuard — MTU = в живых конфигах и шаблонах. Перезапустятся только затронутые службы, клиенты переподключатся.`,
+      description: (
+        <span className="ov-review">
+          <strong>{nodeName}</strong>
+          {mtuChanges.openvpn != null && (
+            <span>
+              OpenVPN · {mtuLabel(state?.mtu_openvpn)} → {mtuChanges.openvpn} байт
+            </span>
+          )}
+          {mtuChanges.wireguard != null && (
+            <span>
+              WireGuard · {mtuLabel(state?.mtu_wireguard)} → {mtuChanges.wireguard} байт
+            </span>
+          )}
+          <small>Перезапустятся только изменённые службы. Клиенты переподключатся.</small>
+        </span>
+      ),
       confirmLabel: 'Применить',
       destructive: true,
-      onConfirm: () =>
-        runAction('mtu', () => applyOpenVpnMtu(mtuChanges), 'MTU применён'),
+      onConfirm: () => runAction('mtu', () => applyOpenVpnMtu(mtuChanges), 'MTU применён'),
     })
   }
 
@@ -269,376 +306,343 @@ export default function OpenVpnTuningCard({ activeNodeId, nodeName, disabled = f
   const mtuLabel = (value: number | 'mixed' | null | undefined) =>
     value === null || value === undefined ? '—' : value === 'mixed' ? 'разнобой' : `${value}`
 
-  return (
-    <Card className="overflow-hidden">
-      <CardHeader className="pb-3">
-        <CardTitle className="text-base">OpenVPN: профили, логи и состояние установки</CardTitle>
-        <CardDescription className="mt-1">
-          Что установщик AntiZapret настраивает в <code>openvpn/server/*.conf</code> и службах. Слева —
-          поведение подключений, справа — обслуживание узла; правки применяются с откатом конфигов.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4 border-t px-4 py-4 sm:px-5">
-        {activeNodeId == null && (
-          <p className="text-xs text-muted-foreground">
-            Выберите VPN-узел вверху, чтобы увидеть состояние OpenVPN.
+  const dcoDirty = !!state && dco !== (state.dco === 'on')
+  const profileDirty =
+    !!state && (duplicate !== (state.duplicate_cn === 'on') || logs !== (state.logs === 'on'))
+  const serverDirty = mtuDirty || mtuInvalid || protocolsDirty || dcoDirty
+  useEffect(() => onChange?.([profileDirty, serverDirty]), [profileDirty, serverDirty, onChange])
+  if (loadError)
+    return (
+      <section className="ov-card mt-4" role="alert">
+        <header>
+          <h2>Настройки узла недоступны</h2>
+        </header>
+        <div className="ov-pad">
+          <p>
+            {nodeName} · {loadError}
           </p>
-        )}
-
-        {loadError && activeNodeId != null && (
-          <div className="space-y-3">
-            <SettingsAlert variant="danger" title="Не удалось прочитать настройки OpenVPN">
-              {loadError}
-            </SettingsAlert>
-            <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
-              Повторить загрузку
-            </Button>
-          </div>
-        )}
-
-        {activeNodeId != null && !loadError && state != null && (
-          <>
-            {state.warnings.map((warning) => (
-              <SettingsAlert key={warning} variant="warning" title="Обратите внимание">
-                {warning}
-              </SettingsAlert>
-            ))}
-
-            <div className="grid gap-5 xl:grid-cols-2">
-              <div className="space-y-3">
-                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Профили и логи
-                </p>
-              <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
-                <div className="min-w-0 space-y-1">
-                  <Label htmlFor={`${idBase}-duplicate`} className="cursor-pointer font-medium">
-                    Несколько устройств с одним профилем
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    <code>duplicate-cn</code> — разрешает подключаться вторым устройством с тем же
-                    <code> *.ovpn</code>. Выключено: новое подключение выбивает предыдущее.
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Сейчас: <ToggleStateBadge value={state.duplicate_cn} /> {TOGGLE_HINT[state.duplicate_cn]}
-                  </p>
-                </div>
-                <Switch
-                  id={`${idBase}-duplicate`}
-                  checked={duplicate}
-                  disabled={controlsDisabled}
-                  onCheckedChange={(checked) => setFormField('duplicate', checked)}
-                />
-              </div>
-
-              <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
-                <div className="min-w-0 space-y-1">
-                  <Label htmlFor={`${idBase}-logs`} className="cursor-pointer font-medium">
-                    Подробные логи и статус OpenVPN
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    <code>verb 4</code>, <code>log-append</code>, <code>status</code> — нужны для разбора
-                    жалоб и для OpenVPN Buffer Guard.
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Сейчас: <ToggleStateBadge value={state.logs} /> {TOGGLE_HINT[state.logs]}
-                  </p>
-                </div>
-                <Switch
-                  id={`${idBase}-logs`}
-                  checked={logs}
-                  disabled={controlsDisabled}
-                  onCheckedChange={(checked) => setFormField('logs', checked)}
-                />
-              </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <Button type="button" size="sm" disabled={controlsDisabled || !dirty} onClick={askApply}>
+        </div>
+        <footer>
+          <Button onClick={load}>Повторить загрузку</Button>
+        </footer>
+      </section>
+    )
+  if (!state) return <p role="status">Загрузка настроек OpenVPN…</p>
+  const toggle = (
+    label: string,
+    hint: string,
+    k: 'duplicate' | 'logs' | 'dco',
+    checked: boolean,
+    locked = false,
+  ) => (
+    <div className="ov-line">
+      <div>
+        <strong>{label}</strong>
+        <p>{hint}</p>
+      </div>
+      <Switch
+        aria-label={label}
+        disabled={controlsDisabled || locked}
+        checked={checked}
+        onCheckedChange={(v) => setFormField(k, v)}
+      />
+    </div>
+  )
+  const patch = state.patch.in_use
+    ? 'Используется'
+    : state.patch.custom_binary
+      ? 'Собран, но не используется'
+      : 'Штатная сборка'
+  const value = (v?: boolean | null) => (v == null ? 'Нет данных' : v ? 'Вкл' : 'Выкл')
+  return (
+    <>
+      {state.applied
+        ?.filter((x) => !x.ok)
+        .map((x) => (
+          <p role="alert" key={x.unit}>
+            {x.unit} · {x.error || 'Не удалось изменить состояние'}
+          </p>
+        ))}
+      {state.warnings.map((x) => (
+        <p role="alert" key={x}>
+          {x}
+        </p>
+      ))}
+      <div hidden={tab !== 1}>
+        <div className="ov-grid">
+          <section className="ov-card">
+            <header>
+              <h2>Профили и журналы</h2>
+            </header>
+            {toggle(
+              'Один профиль на нескольких устройствах',
+              'Разрешить одновременные подключения с одним сертификатом.',
+              'duplicate',
+              duplicate,
+            )}
+            {toggle(
+              'Подробные логи',
+              'Записывать события и состояние подключений для диагностики и Buffer Guard.',
+              'logs',
+              logs,
+            )}
+            <footer>
+              <Button disabled={controlsDisabled || !dirty} onClick={askApply}>
                 Применить
               </Button>
+              <Button
+                variant="outline"
+                disabled={!profileDirty || controlsDisabled}
+                onClick={() => syncFromState(state, ['toggles'])}
+              >
+                Сбросить
+              </Button>
+            </footer>
+          </section>
+          <section className="ov-card">
+            <header>
+              <h2>Панель и узел</h2>
+              <span className={state.restore_needed ? 'ov-warn' : state.in_sync ? 'ov-ok' : ''}>
+                {state.restore_needed ? 'Есть отличия' : state.in_sync ? 'Совпадают' : ''}
+              </span>
+            </header>
+            <div className="ov-diff">
+              <div>
+                <span>Параметр</span>
+                <span>В панели</span>
+                <span>На узле</span>
+              </div>
+              {(['duplicate_cn', 'logs'] as const).map((k, i) => (
+                <div key={k}>
+                  <strong>{i ? 'Подробные логи' : 'Несколько устройств'}</strong>
+                  <span>{value(k === 'logs' ? state.logs_desired : state.duplicate_cn_desired)}</span>
+                  <span>
+                    <ToggleStateBadge value={state[k]} />
+                  </span>
+                </div>
+              ))}
+            </div>
+            {state.restore_needed && (
+              <p className="ov-note">
+                После переустановки настройки на диске могут измениться. Восстановление вернёт значения из
+                панели.
+              </p>
+            )}
+            <footer>
               {state.restore_needed && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={controlsDisabled}
-                  onClick={askRestore}
-                >
+                <Button size="sm" disabled={controlsDisabled || profileDirty} onClick={askRestore}>
                   Вернуть выбор панели
                 </Button>
               )}
               <Button
-                type="button"
-                variant="ghost"
                 size="sm"
-                disabled={controlsDisabled || !dirty}
-                onClick={() => {
-                  if (state) syncFromState(state)
-                }}
+                variant="outline"
+                disabled={loading || saving || !!busyAction || profileDirty || serverDirty}
+                onClick={load}
               >
-                Сбросить
-              </Button>
-              <Button type="button" variant="outline" size="sm" disabled={controlsDisabled} onClick={() => void load()}>
                 Обновить состояние
               </Button>
+            </footer>
+          </section>
+          <section className="ov-card ov-wide">
+            <header>
+              <h2>Конфигурация узла</h2>
+            </header>
+            <div className="ov-facts">
+              {[
+                ['MTU OpenVPN', mtuLabel(state.mtu_openvpn)],
+                ['MTU WireGuard', mtuLabel(state.mtu_wireguard)],
+                ['DCO', TOGGLE_HINT[state.dco]],
+                ['Обновление списков', value(state.update_timer)],
+                ['Патч OpenVPN', patch],
+              ].map(([k, v]) => (
+                <div key={k}>
+                  <p>{k}</p>
+                  <strong>{v}</strong>
+                </div>
+              ))}
             </div>
-
-                <div className="space-y-1">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Состояние</p>
-                  <p className="text-[11px] leading-snug text-muted-foreground">
-                    Что реально стоит в конфигах узла. «Разнобой» — значения в файлах различаются, «нет данных» —
-                    нужной строки в конфиге нет.
-                  </p>
-                </div>
-              <dl className="grid gap-2.5 text-xs sm:grid-cols-2">
-                <div className="space-y-0.5">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <dt className="font-medium">MTU OpenVPN</dt>
-                    <dd className="font-mono">{mtuLabel(state.mtu_openvpn)}</dd>
+            <details className="ov-pad">
+              <summary>Файлы конфигурации · {state.confs.length}</summary>
+              <p>{state.confs.join(' · ')}</p>
+            </details>
+          </section>
+        </div>
+      </div>
+      <div hidden={tab !== 2}>
+        <OpenVpnComparisonPanel key={activeNodeId} id={activeNodeId} disabled={controlsDisabled}
+          dirty={serverDirty || profileDirty} reload={load} track={trackHaTask} lock={setSaving} />
+        <div className="ov-grid">
+          <div className="ov-stack">
+            <section className="ov-card">
+              <header>
+                <h2>Службы узла</h2>
+                <span>
+                  {state.protocols.filter((x) => x.enabled).length} из {state.protocols.length} включены
+                </span>
+              </header>
+              {state.protocols.map(({ unit, enabled }) => (
+                <div key={unit} className="ov-line">
+                  <div>
+                    <strong>
+                      {unit
+                        .replace('openvpn-server@', '')
+                        .replace('antizapret-', 'AntiZapret · ')
+                        .replace('vpn-', 'Полный VPN · ')
+                        .replace('udp', 'UDP')
+                        .replace('tcp', 'TCP')}
+                    </strong>
+                    <p>
+                      {unit}
+                      {enabled == null ? ' · нет данных' : ''}
+                    </p>
                   </div>
-                  <dd className="text-[11px] leading-snug text-muted-foreground">
-                    <code>tun-mtu</code> в server conf. 1420 — обычное значение; ниже ставят, если у провайдера
-                    теряются крупные пакеты (обрывы загрузок, «зависшие» соединения)
-                  </dd>
-                </div>
-                <div className="space-y-0.5">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <dt className="font-medium">MTU WireGuard</dt>
-                    <dd className="font-mono">{mtuLabel(state.mtu_wireguard)}</dd>
-                  </div>
-                  <dd className="text-[11px] leading-snug text-muted-foreground">
-                    <code>MTU =</code> в живом конфиге и шаблоне. Значение независимо от OpenVPN; при одинаковом
-                    канале их обычно держат равными
-                  </dd>
-                </div>
-                <div className="space-y-0.5">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <dt className="font-medium">DCO</dt>
-                    <dd><ToggleStateBadge value={state.dco} /></dd>
-                  </div>
-                  <dd className="text-[11px] leading-snug text-muted-foreground">
-                    Аппаратное ускорение OpenVPN. <span className="font-mono">on</span> — только GCM/CHACHA20,
-                    <span className="font-mono"> off</span> — с CBC-шифрами
-                  </dd>
-                </div>
-                <div className="space-y-0.5">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <dt className="font-medium">Автообновление списков</dt>
-                    <dd>
-                      <ToggleStateBadge value={state.update_timer ? 'on' : state.update_timer === false ? 'off' : 'unknown'} />
-                    </dd>
-                  </div>
-                  <dd className="text-[11px] leading-snug text-muted-foreground">
-                    <code>antizapret-update.timer</code> сам пересобирает списки AntiZapret по расписанию
-                  </dd>
-                </div>
-                <div className="space-y-0.5 sm:col-span-2">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <dt className="font-medium">Патч антицензуры OpenVPN</dt>
-                    <dd className="text-right">
-                      {state.patch.in_use
-                        ? 'установлен и используется'
-                        : state.patch.custom_binary
-                          ? 'собран, но служба запускает системный бинарник'
-                          : 'не установлен'}
-                    </dd>
-                  </div>
-                  <dd className="text-[11px] leading-snug text-muted-foreground">
-                    Обфускация UDP-пакетов OpenVPN (сборка в <code>/usr/local/sbin/openvpn</code>). «Собран, но
-                    служба запускает системный бинарник» — патч фактически не работает: служба берёт{' '}
-                    <code>/usr/sbin/openvpn</code>
-                    {state.patch.unit_exec && (
-                      <span className="block font-mono text-[10px] text-muted-foreground/70">
-                        ExecStart: {state.patch.unit_exec}
-                      </span>
-                    )}
-                  </dd>
-                </div>
-            </dl>
-
-            </div>
-
-            <div className="space-y-3">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Обслуживание</p>
-              <div className="space-y-3">
-              <div className="space-y-2">
-                <Label>MTU</Label>
-                <div className="flex flex-wrap items-end gap-3">
-                  <div className="space-y-1">
-                    <Label htmlFor={`${idBase}-mtu-openvpn`} className="text-xs text-muted-foreground">
-                      OpenVPN
-                    </Label>
-                    <Input
-                      id={`${idBase}-mtu-openvpn`}
-                      type="number"
-                      min={1280}
-                      max={1420}
-                      step={20}
-                      value={mtuOpenvpn}
-                      disabled={controlsDisabled}
-                      placeholder={typeof state.mtu_openvpn === 'number' ? undefined : mtuLabel(state.mtu_openvpn)}
-                      onChange={(event) => setFormField('mtuOpenvpn', event.target.value)}
-                      className="w-28"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor={`${idBase}-mtu-wg`} className="text-xs text-muted-foreground">
-                      WireGuard
-                    </Label>
-                    <Input
-                      id={`${idBase}-mtu-wg`}
-                      type="number"
-                      min={1280}
-                      max={1420}
-                      step={20}
-                      value={mtuWireguard}
-                      disabled={controlsDisabled}
-                      placeholder={typeof state.mtu_wireguard === 'number' ? undefined : mtuLabel(state.mtu_wireguard)}
-                      onChange={(event) => setFormField('mtuWireguard', event.target.value)}
-                      className="w-28"
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={controlsDisabled || !mtuDirty}
-                    onClick={askMtu}
-                  >
-                    {busyAction === 'mtu' ? 'Применяется…' : 'Применить MTU'}
-                  </Button>
-                </div>
-                {mtuInvalid && (
-                  <p className="text-xs text-destructive">Укажите целое число от 1280 до 1420</p>
-                )}
-                <p className="text-xs text-muted-foreground">
-                  Два независимых значения: OpenVPN — <code>tun-mtu</code> в server conf, WireGuard —{' '}
-                  <code>MTU =</code> в живых конфигах и шаблонах (установщик спрашивает один MTU и ставит оба).
-                  Допустимо 1280–1420. Понижайте, если клиенты жалуются на обрывы загрузок или «зависшие»
-                  соединения: так провайдер режет крупные пакеты.
-                </p>
-              </div>
-
-              <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
-                <div className="min-w-0 space-y-1">
-                  <Label htmlFor={`${idBase}-dco`} className="cursor-pointer font-medium">
-                    OpenVPN DCO
-                  </Label>
-                  <p className="text-xs text-muted-foreground">
-                    Аппаратное ускорение OpenVPN: меньше нагрузка на CPU, но только GCM/CHACHA20 — клиенты со
-                    старыми CBC-профилями отвалятся. Включайте, если сервер упирается в CPU при активном OpenVPN;
-                    выключайте, если после включения часть клиентов не подключается или служба не стартует
-                    (нужен OpenVPN 2.7 и поддержка DCO в ядре).
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Сейчас: <ToggleStateBadge value={state.dco} />
-                  </p>
-                </div>
-                <div className="flex flex-col items-end gap-2">
                   <Switch
-                    id={`${idBase}-dco`}
-                    checked={dco}
-                    disabled={controlsDisabled}
-                    onCheckedChange={(checked) => setFormField('dco', checked)}
+                    aria-label={unit}
+                    checked={!!protocols[unit]}
+                    disabled={controlsDisabled || enabled == null}
+                    onCheckedChange={(v) => setFormField('protocols', { ...protocols, [unit]: v })}
                   />
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={controlsDisabled || !toggleChangeNeeded(dco, state.dco)}
-                    onClick={askDco}
-                  >
-                    {busyAction === 'dco' ? 'Применяется…' : 'Применить'}
-                  </Button>
                 </div>
-              </div>
-
-              <div className="space-y-2 rounded-lg border p-3">
-                <Label>Патч антицензуры OpenVPN</Label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Select
-                    value={patchAlgorithm}
-                    onValueChange={(value) => setFormField('patchAlgorithm', value)}
-                    disabled={controlsDisabled}
-                  >
-                    <SelectTrigger aria-label="Патч антицензуры OpenVPN" className="w-full sm:w-72">
-                      <SelectValue placeholder="Вариант патча" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {PATCH_OPTIONS.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={controlsDisabled}
-                    onClick={askPatch}
-                  >
-                    {busyAction === 'patch' ? 'Сборка… (до 30 минут)' : 'Запустить'}
-                  </Button>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  Нужно, если провайдер блокирует OpenVPN по сигнатуре протокола — обычно это заметно только на UDP.
-                  Скрипт скачает исходники, соберёт OpenVPN с обфускацией и перезапустит службы: несколько минут, и
-                  всё это время OpenVPN на узле недоступен (нужен интернет и место на диске). Панель ждёт
-                  завершения и показывает хвост вывода скрипта.
-                </p>
-                {state.patch_output && (
-                  <pre className="max-h-40 overflow-auto rounded bg-muted/50 p-2 text-[10px] leading-relaxed">
-                    {state.patch_output}
-                  </pre>
-                )}
-              </div>
-
-              <div className="space-y-2 rounded-lg border p-3">
-                <Label>Протоколы узла</Label>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {state.protocols.map((protocol) => (
-                    <div key={protocol.unit} className="flex items-center justify-between gap-2">
-                      <span className="truncate font-mono text-[11px]">
-                        {protocol.unit.replace('openvpn-server@', '').replace('wg-quick@', 'wg: ')}
-                      </span>
-                      <Switch
-                        checked={protocols[protocol.unit] ?? false}
-                        disabled={controlsDisabled}
-                        aria-label={protocol.unit}
-                        onCheckedChange={(checked) =>
-                          setForm((previous) => ({
-                            ...previous,
-                            protocols: { ...previous.protocols, [protocol.unit]: checked },
-                          }))
-                        }
-                      />
-                    </div>
-                  ))}
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={controlsDisabled || !protocolsDirty}
-                  onClick={askProtocols}
-                >
-                  {busyAction === 'protocols' ? 'Применяется…' : 'Применить протоколы'}
+              ))}
+              <p className="ov-note">
+                При отключении службы её клиенты потеряют соединение. Профили сохранятся.
+              </p>
+              <footer>
+                <Button disabled={controlsDisabled || !protocolsDirty} onClick={askProtocols}>
+                  Применить службы
                 </Button>
-                <p className="text-xs text-muted-foreground">
-                  Выключайте протоколы, которыми не пользуетесь: так закрываются их порты и меньше поверхности для
-                  атаки. Клиенты выключенного протокола отключатся и не подключатся, пока протокол не включат снова;
-                  файлы профилей на диске остаются.
+              </footer>
+            </section>
+            <section className="ov-card">
+              <header>
+                <h2>DCO в конфигурации</h2>
+                <ToggleStateBadge value={state.dco} />
+              </header>
+              {toggle(
+                'Обработка трафика в ядре',
+                state.dco === 'unknown'
+                  ? 'По конфигурации нельзя определить режим DCO. Выберите нужное значение.'
+                  : 'Проверьте совместимость клиентских профилей. CBC не поддерживается.',
+                'dco',
+                dco,
+                false,
+              )}
+              <details className="ov-pad" open={dco}>
+                <summary>Совместимость DCO</summary>
+                <p>
+                  Для DCO нужны AES-128-GCM, AES-256-GCM или CHACHA20-POLY1305. Проверьте драйвер на узле и
+                  профили клиентов перед включением.
                 </p>
+              </details>
+              <footer>
+                <Button
+                  variant="outline"
+                  disabled={!toggleChangeNeeded(dco, state.dco) || controlsDisabled}
+                  onClick={askDco}
+                >
+                  Применить DCO
+                </Button>
+              </footer>
+            </section>
+          </div>
+          <div className="ov-stack">
+            <section className="ov-card">
+              <header>
+                <h2>Размер пакета · MTU</h2>
+                <span>1280–1420 байт</span>
+              </header>
+              <div className="ov-fields">
+                {(
+                  [
+                    ['OpenVPN', 'mtuOpenvpn', mtuOpenvpn],
+                    ['WireGuard', 'mtuWireguard', mtuWireguard],
+                  ] as const
+                ).map(([label, k, v]) => (
+                  <label key={k}>
+                    {label}
+                    <Input
+                      type="number"
+                      min={1280}
+                      max={1420}
+                      aria-invalid={mtuInvalid}
+                      value={v}
+                      disabled={controlsDisabled}
+                      inputMode="numeric"
+                      onChange={(e) => setFormField(k, e.target.value)}
+                    />
+                  </label>
+                ))}
               </div>
-            </div>
-            </div>
-            </div>
-          </>
-        )}
-      </CardContent>
+              <p className="ov-note" role={mtuInvalid ? 'alert' : undefined}>
+                {mtuInvalid
+                  ? 'Введите целое число от 1280 до 1420.'
+                  : 'Значения независимы. Изменённые службы перезапустятся.'}
+              </p>
+              <footer>
+                <Button
+                  variant="outline"
+                  disabled={controlsDisabled || !mtuDirty || mtuInvalid}
+                  onClick={askMtu}
+                >
+                  Применить MTU
+                </Button>
+              </footer>
+            </section>
+            <section className="ov-card">
+              <header>
+                <h2>Патч OpenVPN</h2>
+                <span>{patch}</span>
+              </header>
+              <div className="ov-pad">
+                <Select
+                  disabled={controlsDisabled}
+                  value={patchAlgorithm}
+                  onValueChange={(v) => setFormField('patchAlgorithm', v)}
+                >
+                  <SelectTrigger aria-label="Вариант патча">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PATCH_OPTIONS.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p>
+                  Во время сборки OpenVPN будет недоступен. На рабочем узле операция может занять до 30 минут.
+                </p>
+                {state.patch.unit_exec && <p>{state.patch.unit_exec}</p>}
+                {state.patch_output && <p>{state.patch_output}</p>}
+              </div>
+              <footer>
+                <Button variant="outline" disabled={controlsDisabled} onClick={askPatch}>
+                  {busyAction === 'patch'
+                    ? 'Сборка…'
+                    : patchAlgorithm === '1'
+                      ? 'Снять патч'
+                      : 'Запустить сборку'}
+                </Button>
+              </footer>
+            </section>
+            <Button
+              variant="outline"
+              disabled={controlsDisabled || !serverDirty}
+              onClick={() =>
+                syncFromState(
+                  state,
+                  ALL_OPENVPN_FORM_SCOPES.filter((x) => x !== 'toggles'),
+                )
+              }
+            >
+              Сбросить изменения сервера
+            </Button>
+          </div>
+        </div>
+      </div>
       <ConfirmDialogHost dialogProps={dialogProps} />
-    </Card>
+    </>
   )
 }
-

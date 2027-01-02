@@ -21,18 +21,21 @@ from app.services.cidr.cidr_scheduler import run_cidr_db_scheduler_loop
 from app.services.node_sync.reconcile_worker import run_node_sync_reconcile_loop
 from app.services.nightly_idle_restart_worker import run_nightly_idle_restart_loop
 from app.services.node_health_worker import run_node_health_loop
+from app.services.notification_policy import run_policy_loop
 from app.services.node_key_rotation import run_node_key_rotation_loop
 from app.services.panel_resource_metrics_worker import run_panel_resource_metrics_loop
 from app.services.resource_metrics_worker import run_resource_metrics_loop
 from app.services.connection_history_worker import run_connection_history_loop
 from app.services.db_compaction import run_db_compaction_loop
 from app.services.retention_worker import run_retention_loop
+from app.services.geoip_updates import geoip_loop
 from app.services.traffic.worker import run_traffic_collector_loop
 from app.services.wg_policy_sync_worker import run_wg_policy_sync_loop
 from app.services.user_reminder_worker import run_user_reminder_loop
 from app.services.noc_report_scheduler import run_noc_report_scheduler_loop
 from app.services.alert_rule_worker import run_alert_rules_loop
 from app.services.openvpn_buffer_guard_worker import run_openvpn_buffer_guard_loop
+from app.services.dns_restore import run_dns_restore_loop
 from app.services.panel_update_notifier import run_panel_update_check_loop
 from app.services.telegram_polling_worker import run_telegram_polling_loop
 from app.services.webhook_delivery_worker import run_webhook_delivery_loop
@@ -103,6 +106,7 @@ def spawn_background_tasks(
     _spawn("traffic_collector", run_traffic_collector_loop)
     _spawn("cert_sync", run_cert_sync_loop)
     _spawn("node_health", run_node_health_loop)
+    _spawn("notification_policy", run_policy_loop)
     _spawn("resource_metrics", run_resource_metrics_loop)
     _spawn("connection_history", run_connection_history_loop)
     _spawn("panel_resource_metrics", run_panel_resource_metrics_loop)
@@ -125,6 +129,7 @@ def spawn_background_tasks(
     _spawn("nightly_idle_restart", run_nightly_idle_restart_loop)
     _spawn("key_rotation", run_node_key_rotation_loop)
     _spawn("retention", run_retention_loop)
+    _spawn("geoip_updates", geoip_loop)
     _spawn("user_reminders", run_user_reminder_loop)
     _spawn("noc_report_scheduler", run_noc_report_scheduler_loop)
     _spawn("alert_rules", run_alert_rules_loop)
@@ -132,6 +137,7 @@ def spawn_background_tasks(
     _spawn("access_expiry", run_access_expiry_loop)
     _spawn("cloudflare_ips_scheduler", run_cloudflare_ips_scheduler_loop)
     _spawn("openvpn_buffer_guard", run_openvpn_buffer_guard_loop)
+    _spawn("dns_restore", run_dns_restore_loop)
 
     _spawn("db_compaction", run_db_compaction_loop)
     _spawn("webhook_delivery", run_webhook_delivery_loop)

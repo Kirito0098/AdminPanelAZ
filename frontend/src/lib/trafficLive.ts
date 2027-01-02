@@ -46,3 +46,15 @@ export function resetWarnings(response: unknown): string[] {
 export function chartIsForClient(chartClient: string | null | undefined, selectedClient: string): boolean {
   return (chartClient ?? '').toLowerCase() === selectedClient.toLowerCase()
 }
+
+/** Older panels don't echo all scope keys. Never accept a conflicting key. */
+export function matchesTrafficScope(
+  result: { client: string; node_id?: number | null; protocol_filter?: string; ha_aggregated?: boolean },
+  row: Pick<TrafficClientRow, 'common_name' | 'protocol_type' | 'ha_aggregated'>,
+  nodeId?: number | null,
+): boolean {
+  return chartIsForClient(result.client, row.common_name) &&
+    (result.node_id == null || nodeId == null || result.node_id === nodeId) &&
+    (result.protocol_filter == null || result.protocol_filter === row.protocol_type) &&
+    (result.ha_aggregated == null || result.ha_aggregated === Boolean(row.ha_aggregated))
+}

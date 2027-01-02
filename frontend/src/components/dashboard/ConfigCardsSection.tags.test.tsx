@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigTag, VpnConfig } from '@/types'
 
@@ -35,6 +35,7 @@ vi.mock('@/components/dashboard/ConfigCard', async () => {
               {
                 type: 'button',
                 'aria-label': `select-${config.id}`,
+                'aria-pressed': props.selected,
                 onClick: () =>
                   (props.onSelectChange as ((checked: boolean) => void) | undefined)?.(
                     !props.selected,
@@ -51,14 +52,16 @@ vi.mock('@/components/dashboard/ConfigCardViewSettings', () => ({ default: () =>
 vi.mock('@/components/dashboard/ClientActionsDialog', () => ({ default: () => null }))
 vi.mock('@/components/dashboard/ConfigOwnerSelect', () => ({ default: () => null }))
 vi.mock('@/components/shared/ConfirmDialog', () => ({
-  default: () => null,
+  default: ({ open, onConfirm }: { open: boolean; onConfirm: () => void }) =>
+    open ? <button data-testid="confirm" onClick={onConfirm} /> : null,
   ConfirmDialogHost: () => null,
 }))
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({ isEnabled: () => true }),
 }))
+const trackBackgroundTask = vi.hoisted(() => vi.fn())
 vi.mock('@/context/ProgressContext', () => ({
-  useProgress: () => ({ trackBackgroundTask: vi.fn() }),
+  useProgress: () => ({ trackBackgroundTask }),
 }))
 vi.mock('@/hooks/useHaReplicaReadonly', () => ({ useHaReplicaReadonly: () => false }))
 
@@ -78,6 +81,14 @@ function config(id: number, tags: ConfigTag[]): VpnConfig {
     profile_files: [],
     tags,
   } as VpnConfig
+}
+
+async function filterByTag(tag: ConfigTag) {
+  const toggle = screen.getAllByRole('button', { expanded: false })
+    .find((button) => button.getAttribute('aria-controls') === 'client-filters')
+  if (!toggle) throw new Error('Missing client filter toggle')
+  fireEvent.click(toggle)
+  fireEvent.click(await screen.findByRole('button', { name: tag.name, pressed: false }))
 }
 
 function baseProps() {
@@ -101,6 +112,8 @@ function baseProps() {
 }
 
 beforeEach(() => {
+  api.bulkConfigOp.mockReset()
+  trackBackgroundTask.mockReset()
   api.getConfigTags.mockReset()
   api.getOpenVpnGroup.mockReset()
   api.getOpenVpnGroup.mockResolvedValue({ group: 'GROUP_UDP\\TCP', options: [] })
@@ -119,17 +132,17 @@ describe('ConfigCardsSection теги', () => {
     )
 
     await screen.findByTestId('card-1')
-    fireEvent.click(await screen.findByRole('button', { name: 'vip' }))
+    await filterByTag(VIP)
     fireEvent.click(screen.getByRole('button', { name: 'select-1' }))
-    expect(screen.getByText(/Выбрано: 1/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'select-1', pressed: true })).toBeTruthy()
 
     view.rerender(
-      <ConfigCardsSection {...props} configs={[config(2, [])]} activeNodeId={2} />,
+      <ConfigCardsSection {...props} configs={[config(1, [])]} activeNodeId={2} />,
     )
 
     await waitFor(() => expect(api.getConfigTags).toHaveBeenCalledTimes(2))
-    expect(await screen.findByTestId('card-2')).toBeTruthy()
-    expect(screen.queryByText(/Выбрано: 1/)).toBeNull()
+    expect(await screen.findByRole('button', { name: 'select-1', pressed: false })).toBeTruthy()
+    expect(api.getOpenVpnGroup).toHaveBeenCalledTimes(2)
   })
 
   it('кнопка сброса очищает и фильтр тегов', async () => {
@@ -143,7 +156,7 @@ describe('ConfigCardsSection теги', () => {
     )
 
     expect(await screen.findByTestId('card-2')).toBeTruthy()
-    fireEvent.click(await screen.findByRole('button', { name: 'vip' }))
+    await filterByTag(VIP)
     expect(screen.queryByTestId('card-2')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Сбросить фильтры' }))
@@ -165,4 +178,62 @@ describe('ConfigCardsSection теги', () => {
 
     await waitFor(() => expect(onNotifyError).toHaveBeenCalledWith('Теги недоступны'))
   })
+})
+
+it('при смешанном выборе отправляет продление сертификатов только для OpenVPN', async () => {
+  api.getConfigTags.mockResolvedValue([])
+  api.bulkConfigOp.mockResolvedValueOnce({ task_id: 'renew' })
+  const { container } = render(
+    <ConfigCardsSection
+      {...baseProps()}
+      configs={[config(1, []), { ...config(2, []), vpn_type: 'wireguard' }]}
+      activeNodeId={1}
+    />,
+  )
+  fireEvent.click(await screen.findByRole('button', { name: 'select-2' }))
+  expect(container.querySelector('[data-bulk="renew_cert"]')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'select-1' }))
+  fireEvent.click(container.querySelector('[data-bulk="renew_cert"]')!)
+  fireEvent.click(screen.getByTestId('confirm'))
+  await waitFor(() => expect(api.bulkConfigOp).toHaveBeenCalledWith(
+    expect.objectContaining({ operation: 'renew_cert', config_ids: [1] }),
+  ))
+})
+
+it('не отправляет изменившийся после открытия диалога профиль', async () => {
+  api.getConfigTags.mockResolvedValue([])
+  const props = baseProps()
+  const configs = [config(1, []), config(2, [])]
+  const view = render(<ConfigCardsSection {...props} configs={configs} activeNodeId={3} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'select-1' }))
+  fireEvent.click(screen.getByRole('button', { name: 'select-2' }))
+  fireEvent.click(view.container.querySelector('[data-bulk="delete"]')!)
+  view.rerender(<ConfigCardsSection {...props} configs={[configs[0]]} activeNodeId={3} />)
+  fireEvent.click(screen.getByTestId('confirm'))
+  expect(api.bulkConfigOp).not.toHaveBeenCalled()
+})
+
+it('повтор после смены отметок отправляет только неуспешный профиль исходной задачи', async () => {
+  api.getConfigTags.mockResolvedValue([])
+  api.bulkConfigOp.mockResolvedValueOnce({ task_id: 'first' }).mockResolvedValueOnce({ task_id: 'second' })
+  const configs = [config(1, []), config(2, []), config(3, [])]
+  const { container } = render(<ConfigCardsSection {...baseProps()} configs={configs} activeNodeId={3} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'select-1' }))
+  fireEvent.click(screen.getByRole('button', { name: 'select-2' }))
+  fireEvent.click(container.querySelector('[data-bulk="block_temp"]')!)
+  fireEvent.click(screen.getByTestId('confirm'))
+  await waitFor(() => expect(trackBackgroundTask).toHaveBeenCalledOnce())
+  fireEvent.click(screen.getByRole('button', { name: 'select-3' }))
+  act(() => trackBackgroundTask.mock.calls[0][1].onComplete({
+    task_id: 'first', task_type: 'config_bulk_op', status: 'completed',
+    result: { total: 2, operation: 'block_temp', node_id: 3,
+      failed: [{ config_id: 2, ok: false }], succeeded: [{ config_id: 1, ok: true }] },
+  }))
+  fireEvent.click(container.querySelector('[data-bulk-retry="first"]')!)
+  expect(api.bulkConfigOp).toHaveBeenCalledOnce()
+  fireEvent.click(screen.getByTestId('confirm'))
+  await waitFor(() => expect(api.bulkConfigOp).toHaveBeenLastCalledWith(expect.objectContaining({
+    config_ids: [2], block_days: 7, expected: { node_id: 3, targets: [expect.objectContaining({ id: 2 })] },
+  })))
+  expect(screen.getByRole('button', { name: 'select-3', pressed: true })).toBeTruthy()
 })

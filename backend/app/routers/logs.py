@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.auth import require_admin
 from app.database import get_db
 from app.models import User, UserActionLog
+from app.services.action_log import infrastructure_outcomes
 from app.services.node_manager import get_active_adapter
 
 ACTION_LOG_CSV_HEADERS = ("id", "username", "action", "details", "remote_addr", "created_at")
@@ -26,12 +27,14 @@ def action_logs(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
-    rows = db.query(UserActionLog).order_by(UserActionLog.created_at.desc()).limit(limit).all()
+    rows = db.query(UserActionLog).order_by(UserActionLog.created_at.desc(), UserActionLog.id.desc()).limit(limit).all()
+    outcomes = infrastructure_outcomes(db, rows)
     return [
         {
             "id": r.id,
             "username": r.username,
             "action": r.action,
+            "outcome": outcomes.get(r.id, "unknown"),
             "details": r.details,
             "remote_addr": r.remote_addr,
             "created_at": r.created_at.isoformat(),

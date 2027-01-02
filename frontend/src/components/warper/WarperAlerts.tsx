@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import type { Node, WarperHealthResponse } from '@/types'
-import { INSTALL_CMD, formatAzWarpMode, formatNodeLabel, warperSwitchOffDialog } from './utils'
+import { formatAzWarpMode, formatNodeLabel, warperSwitchOffDialog } from './utils'
 
 interface WarperAlertsProps {
   health: WarperHealthResponse | null
@@ -16,24 +16,11 @@ interface WarperAlertsProps {
   onToggled: () => void
 }
 
-function formatMissingComponents(health: WarperHealthResponse | null): string | null {
-  const missing = health?.missing_components ?? []
-  if (missing.length === 0) return null
-  const labels: Record<string, string> = {
-    warper_api: 'Python API',
-    warper_bin: 'CLI warper',
-    warper_symlink: 'симлинк /usr/local/bin/warper',
-    warper_bin_broken_symlink: 'битый симлинк warper',
-  }
-  return missing.map((key) => labels[key] ?? key).join(', ')
-}
-
 export default function WarperAlerts({ health, activeNode, loadError, onToggled }: WarperAlertsProps) {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const [switchingOff, setSwitchingOff] = useState(false)
   const nodeLabel = formatNodeLabel(health, activeNode)
-  const missingDetail = formatMissingComponents(health)
   const azWarpActive =
     health?.installed &&
     ((health.antizapret_warp_mode && health.antizapret_warp_mode !== 'off') ||
@@ -64,20 +51,6 @@ export default function WarperAlerts({ health, activeNode, loadError, onToggled 
       {loadError && (
         <SettingsAlert variant="danger" title="Не удалось связаться с AZ-WARP">
           {loadError}
-        </SettingsAlert>
-      )}
-
-      {health && !health.installed && (
-        <SettingsAlert variant="warning" title="AZ-WARP не установлен на проверяемом узле">
-          Панель управляет только <strong>активным узлом</strong>: {nodeLabel}. Если установка уже
-          выполнена на другом сервере — переключите узел в селекторе в шапке.
-          {missingDetail && (
-            <>
-              {' '}
-              Не найдено: <strong>{missingDetail}</strong>.
-            </>
-          )}
-          <pre className="mt-2 overflow-x-auto rounded bg-muted p-2 font-mono text-xs">{INSTALL_CMD}</pre>
         </SettingsAlert>
       )}
 

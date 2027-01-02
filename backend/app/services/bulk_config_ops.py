@@ -7,11 +7,14 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable
 
+from fastapi import HTTPException
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import SessionLocal
 from app.models import Node, User, VpnConfig, VpnType
+from app.schemas import BulkConfigSelection, BulkConfigTarget
 from app.services.access_policy import policy_service_for_node, reapply_wireguard_blocks
 from app.services.admin_notify import admin_notify_service
 from app.services.background_tasks import background_task_service
@@ -89,6 +92,17 @@ def _notify_bulk_delete(node_id: int, names: list[str], *, actor_username: str) 
         db.close()
 
 
+def _selection_matches(
+    db: Session, node_id: int, targets: list[BulkConfigTarget], *, whole_clients: bool,
+) -> bool:
+    query = db.query(VpnConfig).filter(VpnConfig.node_id == node_id, VpnConfig.ha_primary_config_id.is_(None))
+    if whole_clients:
+        query = query.filter(func.lower(VpnConfig.client_name).in_({t.client_name.lower() for t in targets}))
+    else:
+        query = query.filter(VpnConfig.id.in_([t.id for t in targets]))
+    return {BulkConfigTarget.model_validate(config) for config in query.populate_existing()} == set(targets)
+
+
 def _run_single_op(
     *,
     operation: str,
@@ -98,8 +112,10 @@ def _run_single_op(
     renew_cert_days: int,
     owner_id: int | None,
     actor_username: str,
+    expected: list[BulkConfigTarget] | None = None,
 ) -> dict[str, Any]:
     db = SessionLocal()
+    dispatched = False
     try:
         config = (
             db.query(VpnConfig)
@@ -107,7 +123,9 @@ def _run_single_op(
             .first()
         )
         if not config:
-            return {"config_id": config_id, "ok": False, "error": "not found"}
+            return {"config_id": config_id, "ok": False, "error": "Профиль не найден", "retryable": False}
+        if expected and not _selection_matches(db, node_id, expected, whole_clients=operation == "change_owner"):
+            return {"config_id": config_id, "ok": False, "error": "Выбор устарел", "retryable": False}
         node = db.get(Node, node_id)
         if node is None:
             return {"config_id": config_id, "ok": False, "error": "узел конфигурации не найден"}
@@ -120,6 +138,7 @@ def _run_single_op(
             owner = db.query(User).filter(User.id == owner_id).first()
             if not owner:
                 return {"config_id": config_id, "ok": False, "error": "владелец не найден"}
+            dispatched = True
             hand_over_client(db, config=config, new_owner=owner, actor=actor_username)
             return {"config_id": config_id, "client_name": name, "ok": True}
 
@@ -127,6 +146,7 @@ def _run_single_op(
 
         if operation in _BULK_POLICY_OPS:
             svc = policy_service_for_node(db, node, adapter=adapter)
+            dispatched = True
             if operation == "block_temp":
                 if config.vpn_type == VpnType.openvpn:
                     svc.openvpn_temp_block(name, block_days, actor=actor_username)
@@ -159,6 +179,7 @@ def _run_single_op(
         elif operation == "renew_cert":
             if config.vpn_type != VpnType.openvpn:
                 return {"config_id": config_id, "ok": False, "error": "not openvpn"}
+            dispatched = True
             adapter.add_openvpn_client(name, renew_cert_days)
             finalize_openvpn_profiles_after_add(
                 adapter,
@@ -180,6 +201,7 @@ def _run_single_op(
             if renew_warning:
                 return {"config_id": config_id, "client_name": name, "ok": True, "warning": renew_warning}
         elif operation == "delete":
+            dispatched = True
             deprovision_config(
                 db,
                 config=config,
@@ -191,10 +213,11 @@ def _run_single_op(
             return {"config_id": config_id, "ok": False, "error": f"unknown op {operation}"}
 
         return {"config_id": config_id, "client_name": name, "ok": True}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - один отказ не останавливает остальные профили
         db.rollback()
         logger.exception("Bulk op failed for config %s: %s", config_id, exc)
-        return {"config_id": config_id, "ok": False, "error": str(exc)}
+        # A local rollback cannot undo a write already sent to a node or committed by hand_over_client.
+        return {"config_id": config_id, "ok": False, "error": str(exc), "retryable": not dispatched}
     finally:
         db.close()
 
@@ -222,6 +245,7 @@ def run_bulk_config_op(
     renew_cert_days: int,
     owner_id: int | None,
     actor_username: str,
+    expected: BulkConfigSelection | None = None,
     progress_updater: Callable[[int, str, str | None], None] | None = None,
 ) -> dict[str, Any]:
     db = SessionLocal()
@@ -241,34 +265,44 @@ def run_bulk_config_op(
     succeeded: list[dict[str, Any]] = []
     failed: list[dict[str, Any]] = []
     done = 0
+    # hand_over_client applies every protocol of a name in one transaction. Do not race
+    # several workers or report a later protocol as stale because the first one moved it.
+    groups: dict[int | str, list[int]] = {}
+    versions = {t.id: t for t in expected.targets} if expected else {}
+    for cid in targets:
+        key = versions[cid].client_name.lower() if expected and operation == "change_owner" else cid
+        groups.setdefault(key, []).append(cid)
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = {
             pool.submit(
                 _run_single_op,
                 operation=operation,
-                config_id=cid,
+                config_id=ids[0],
+                expected=[versions[cid] for cid in ids] if expected else None,
                 node_id=node_id,
                 block_days=block_days,
                 renew_cert_days=renew_cert_days,
                 owner_id=owner_id,
                 actor_username=actor_username,
-            ): cid
-            for cid in targets
+            ): ids
+            for ids in groups.values()
         }
         for future in as_completed(futures):
-            cid = futures[future]
+            ids = futures[future]
             try:
                 result = future.result()
-            except Exception as exc:
-                result = {"config_id": cid, "ok": False, "error": str(exc)}
-            done += 1
-            if result.get("ok"):
-                succeeded.append(result)
-            else:
-                failed.append(result)
+            except Exception as exc:  # noqa: BLE001 - исход этой группы неизвестен
+                result = {"ok": False, "error": str(exc), "retryable": False}
+            done += len(ids)
+            rows = succeeded if result.get("ok") else failed
+            for cid in ids:
+                row = {**result, "config_id": cid}
+                if expected:
+                    row["client_name"] = versions[cid].client_name
+                rows.append(row)
             if progress_updater:
-                label = result.get("client_name") or str(cid)
+                label = result.get("client_name") or str(ids[0])
                 pct = int(done * 100 / total)
                 progress_updater(pct, f"{label} ({done}/{total})")
 
@@ -280,6 +314,7 @@ def run_bulk_config_op(
 
     summary = {
         "operation": operation,
+        "node_id": node_id,
         "total": total,
         "succeeded": succeeded,
         "failed": failed,
@@ -304,10 +339,18 @@ def enqueue_bulk_config_op(
     renew_cert_days: int,
     owner_id: int | None,
     actor: User,
+    expected: BulkConfigSelection | None = None,
 ) -> str:
     node = get_active_node(db)
     require_ha_primary_for_client_ops(db, node=node)
     targets = resolve_config_ids_by_tags(db, node.id, tag_ids, base_config_ids=config_ids)
+    if expected is not None and (
+        expected.node_id != node.id
+        or tag_ids
+        or sorted(t.id for t in expected.targets) != sorted(targets)
+        or not _selection_matches(db, node.id, expected.targets, whole_clients=operation == "change_owner")
+    ):
+        raise HTTPException(409, "Узел или состав профилей изменился. Обновите список и подтвердите выбор заново.")
     if not targets:
         raise ValueError("Нет конфигураций для обработки")
 
@@ -330,8 +373,9 @@ def enqueue_bulk_config_op(
     def task_callable(progress_updater=None):
         return run_bulk_config_op(
             operation=operation,
-            config_ids=config_ids,
-            tag_ids=tag_ids,
+            config_ids=targets,
+            tag_ids=[],
+            expected=expected,
             node_id=node_id,
             block_days=block_days,
             renew_cert_days=renew_cert_days,

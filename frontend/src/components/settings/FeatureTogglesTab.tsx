@@ -1,15 +1,22 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import type { LucideIcon } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  Gauge,
-  Layers,
-  Leaf,
+  ArrowRight,
+  ChevronRight,
   RefreshCw,
-  Rocket,
-  Save,
   Search,
-  Server,
+  Activity,
+  Bookmark,
+  Columns2,
+  History,
+  LockKeyhole,
+  SlidersHorizontal,
+  Undo2,
 } from 'lucide-react'
+import ModuleProfiles, { type ModuleEntry } from './ModuleProfiles'
+import ModuleInsights from './ModuleInsights'
+import { useAuth } from '@/context/AuthContext'
+import type { PanelResourceHistoryPoint, PanelResourceCurrent } from '@/types'
+import { summarizePanelResources } from '@/lib/panelResourceStats'
 import {
   ApiError,
   applyScenarioPreset,
@@ -24,34 +31,19 @@ import {
 } from '@/api/client'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import PanelRestartCard from '@/components/settings/PanelRestartCard'
-import {
-  SettingsCard as Card,
-  SettingsCardContent as CardContent,
-  SettingsCardDescription as CardDescription,
-  SettingsCardHeader as CardHeader,
-  SettingsCardTitle as CardTitle,
-} from '@/components/settings/SettingsCard'
-import { SettingsStatCard } from '@/components/settings/SettingsChrome'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import Spinner from '@/components/ui/Spinner'
-import { Badge } from '@/components/ui/badge'
+
 import { Button } from '@/components/ui/button'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
-import { Input } from '@/components/ui/input'
+import './featureModules.css'
 import { Switch } from '@/components/ui/switch'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
-import {
-  buildProfileLiveCopy,
-  formatComparedProfileHint,
-  formatMeasuredSubtitle,
-  summarizePanelResources,
-  type PanelResourceSummary,
-} from '@/lib/panelResourceStats'
 import { parseTimestamp } from '@/lib/datetime'
-import { cn } from '@/lib/utils'
+
 import type {
   FeatureToggleItem,
   ScenarioPresetImpact,
@@ -63,12 +55,6 @@ import type {
 const RESTART_BANNER_KEY = 'featureTogglesPendingRestart'
 const RESTART_BANNER_AT_KEY = 'featureTogglesPendingRestartAt'
 
-const PRESET_META: Record<string, { icon: LucideIcon }> = {
-  panel_only: { icon: Leaf },
-  home: { icon: Gauge },
-  commercial: { icon: Rocket },
-}
-
 /** «Клиенты» и «Пользователи (абоненты)» не выключаются одновременно. */
 const CORE_UI_MODULES = ['clients_page', 'user_provisioning'] as const
 
@@ -76,10 +62,6 @@ function isLastEnabledCoreModule(key: string, draft: Record<string, boolean>): b
   if (!CORE_UI_MODULES.includes(key as (typeof CORE_UI_MODULES)[number])) return false
   const other = key === 'clients_page' ? 'user_provisioning' : 'clients_page'
   return Boolean(draft[key]) && !(draft[other] ?? false)
-}
-
-function stripPresetRamLine(description: string): string {
-  return description.split(';')[0].trim().replace(/\.$/, '')
 }
 
 function parseIsoMs(value: string | null | undefined): number | null {
@@ -99,32 +81,24 @@ function workerLabel(key: string): string {
   return labels[key] || key
 }
 
-function impactBadgeClass(level: string) {
-  switch (level) {
-    case 'high':
-      return 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
-    case 'medium':
-      return 'border-orange-500/30 bg-orange-500/10 text-orange-800 dark:text-orange-200'
-    case 'minimal':
-      return 'border-muted-foreground/20 bg-muted/50 text-muted-foreground'
-    default:
-      return ''
-  }
-}
-
 function matchesQuery(item: FeatureToggleItem, query: string): boolean {
   const q = query.trim().toLowerCase()
   if (!q) return true
-  const haystack = [item.label, item.description, item.key, item.env_key, item.resource_impact_label]
+  const haystack = [
+    item.label,
+    item.description,
+    item.key,
+    item.env_key,
+    item.resource_impact_label,
+    item.disable_hint,
+    item.resource_savings,
+    item.key === 'user_messaging' ? 'обращения сообщения' : '',
+    item.key === 'openvpn' ? 'dns' : '',
+  ]
     .filter(Boolean)
     .join(' ')
     .toLowerCase()
-  return haystack.includes(q)
-}
-
-const SCENARIO_BADGE: Record<string, { label: string; icon: string }> = {
-  home: { label: 'Домашнее', icon: '🏠' },
-  commercial: { label: 'Коммерческое', icon: '💼' },
+  return q.split(/\s+/).every((word) => haystack.includes(word))
 }
 
 type ScenarioFilter = 'all' | 'shared' | 'home' | 'commercial'
@@ -132,303 +106,296 @@ type ScenarioFilter = 'all' | 'shared' | 'home' | 'commercial'
 const SCENARIO_FILTERS: { value: ScenarioFilter; label: string }[] = [
   { value: 'all', label: 'Все' },
   { value: 'shared', label: 'Общее' },
-  { value: 'home', label: '🏠 Домашнее' },
-  { value: 'commercial', label: '💼 Коммерческое' },
+  { value: 'home', label: 'Домашнее' },
+  { value: 'commercial', label: 'Коммерческое' },
 ]
 
-/** Card header with the shared settings icon chip. */
-function CardHead({
-  icon: Icon,
-  title,
-  description,
-  aside,
+type Flags = Record<string, boolean>
+const dependencies: Record<string, string[]> = {
+  user_messaging: ['telegram', 'user_provisioning'],
+  user_provisioning: ['user_management'],
+}
+const protocols = ['openvpn', 'wireguard', 'amneziawg', 'awg2']
+const states = (items: FeatureToggleItem[]) => Object.fromEntries(items.map((i) => [i.key, i.enabled]))
+const clean = (name: string) => name.replace(/^[^а-яёa-z0-9]+/i, '')
+const mb = (n: number | null) => (n == null ? '—' : n + ' МБ')
+const categories = [
+  [
+    'Протоколы и сеть',
+    'openvpn wireguard amneziawg awg2 routing antizapret_config warper cidr_scheduler wg_policy_sync',
+  ],
+  [
+    'Клиенты и абоненты',
+    'clients_page user_provisioning user_messaging client_portal unlock_codes qr_downloads traffic_sync access_expiry user_reminders',
+  ],
+  ['Инфраструктура', 'nodes proxy_nodes node_ssh_transport node_health node_sync_reconcile cert_sync key_rotation'],
+  ['Доступ и безопасность', 'security user_management vpn_network active_web_sessions action_logs'],
+  [
+    'Наблюдение',
+    'logs_dashboard server_monitor resource_monitor resource_metrics panel_resource_metrics connection_history alert_rules noc_reports',
+  ],
+  ['Интеграции', 'telegram telegram_widgets cloudflare_ips_update'],
+  [
+    'Обслуживание',
+    'edit_files backups maintenance diagnostics_tests system_updates panel_ops nightly_idle_restart runtime_backup_cleanup retention',
+  ],
+].map(([title, keys]) => ({ title, keys: keys.split(' ') }))
+
+const risks = ['Абоненты и доступ', 'Работа панели', 'Интерфейс']
+function risk(key: string) {
+  if (
+    [
+      'user_provisioning',
+      'user_messaging',
+      'client_portal',
+      'unlock_codes',
+      'qr_downloads',
+      'traffic_sync',
+      'access_expiry',
+      'wg_policy_sync',
+      'security',
+      'user_management',
+      'vpn_network',
+      'telegram',
+      'user_reminders',
+    ].includes(key)
+  )
+    return 0
+  return ['clients_page', 'logs_dashboard', 'server_monitor', 'diagnostics_tests'].includes(key) ? 2 : 1
+}
+const optional: Record<string, string[]> = {
+  telegram: ['telegram_widgets', 'alert_rules', 'user_reminders', 'noc_reports'],
+  nodes: ['node_health', 'node_sync_reconcile', 'key_rotation', 'node_ssh_transport'],
+  openvpn: ['cert_sync'],
+  routing: ['cidr_scheduler'],
+  vpn_network: ['cloudflare_ips_update'],
+  logs_dashboard: ['resource_metrics', 'connection_history', 'traffic_sync'],
+}
+function Relations({
+  item,
+  values,
+  jump,
+  label,
+  hint,
 }: {
-  icon: LucideIcon
-  title: string
-  description?: string
-  aside?: ReactNode
+  item: FeatureToggleItem
+  values: Flags
+  jump: (k: string) => void
+  label: (k: string) => string
+  hint: string
 }) {
+  const k = item.key
+  const children = Object.keys(dependencies).filter((id) => dependencies[id].includes(k))
+  const groups: [string, string[]][] = [
+    ['Нужны для работы', dependencies[k] || []],
+    [
+      'Зависят от функции',
+      [
+        ...children,
+        ...Object.keys(dependencies).filter((id) => dependencies[id].some((dep) => children.includes(dep))),
+      ],
+    ],
+    [
+      'Связаны по назначению',
+      Array.from(new Set([...(optional[k] || []), ...Object.keys(optional).filter((id) => optional[id].includes(k))])),
+    ],
+  ]
   return (
-    <CardHeader>
-      <div className="flex items-start gap-3">
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          <Icon size={18} aria-hidden />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <CardTitle>{title}</CardTitle>
-            {aside}
-          </div>
-          {description ? <CardDescription className="mt-1">{description}</CardDescription> : null}
-        </div>
+    <div className="fm-rel">
+      <div className="fm-branch">
+        <b>При отключении</b>
+        <small>{hint}</small>
       </div>
-    </CardHeader>
+      {groups.map(
+        ([title, keys]) =>
+          keys.length > 0 && (
+            <div className="fm-branch" key={title}>
+              <b>{title}</b>
+              {keys
+                .filter((id) => id in values)
+                .map((id) => (
+                  <button key={id} onClick={() => jump(id)}>
+                    <i data-on={values[id]} />
+                    {label(id)}
+                    <ArrowRight size={13} />
+                  </button>
+                ))}
+              {title === 'Зависят от функции' && <small>Отключатся вместе с этой функцией.</small>}
+              {title === 'Связаны по назначению' && (
+                <small>Останутся в текущем состоянии. Часть возможностей может стать недоступна.</small>
+              )}
+            </div>
+          ),
+      )}
+      {item.resource_savings && <small>{item.resource_savings}</small>}
+      <code>{item.env_key}</code>
+    </div>
   )
 }
-
-/** Linear/Clerk-style preference row: label + description left, switch right. */
+function expandChanges(source: Flags, updates: Flags) {
+  const next = { ...source, ...updates }
+  function enable(k: string) {
+    next[k] = true
+    for (const dep of dependencies[k] || []) enable(dep)
+  }
+  for (const k of Object.keys(updates)) if (updates[k]) enable(k)
+  if (!next.user_management) next.user_provisioning = false
+  if (!next.telegram || !next.user_provisioning) next.user_messaging = false
+  return next
+}
 function ModuleToggleRow({
   item,
+  values,
+  jump,
+  label,
+  open,
+  inspect,
   enabled,
   onChange,
   disabledSwitch,
   blockHint,
 }: {
   item: FeatureToggleItem
+  values: Flags
+  jump: (k: string) => void
+  label: (k: string) => string
+  open: boolean
+  inspect: (k: string) => void
   enabled: boolean
   onChange: (enabled: boolean) => void
   disabledSwitch?: boolean
   blockHint?: string
 }) {
   const switchId = `module-${item.key}`
-  const scenarioBadge = item.scenario ? SCENARIO_BADGE[item.scenario] : undefined
+
+  const scenario = SCENARIO_FILTERS.find((x) => x.value === (item.scenario ?? 'shared'))
   return (
-    <div
-      className={cn(
-        'group relative h-full rounded-lg border px-3 py-3 transition-colors',
-        enabled
-          ? 'border-primary/20 bg-primary/5 ring-1 ring-primary/20'
-          : 'border-border/70 bg-card/40 hover:border-border',
-        disabledSwitch && 'opacity-90',
-      )}
-    >
-      <div className="flex items-start gap-3">
-        <div
-          className={cn(
-            'mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-base',
-            enabled ? 'bg-primary/10' : 'bg-muted/70',
-          )}
-          aria-hidden
+    <div className="fm-row" data-key={item.key} data-edited={enabled !== item.enabled}>
+      <div>
+        <button
+          type="button"
+          className="fm-name"
+          aria-expanded={open}
+          aria-controls={open ? switchId + '-info' : undefined}
+          onClick={(event) => {
+            const row = event.currentTarget.closest('.fm-row')
+            inspect(open ? '' : item.key)
+            if (!open) requestAnimationFrame(() => row?.scrollIntoView({ block: 'nearest' }))
+          }}
         >
-          {item.icon}
-        </div>
+          <ChevronRight size={14} />
+          {item.label}
+          {blockHint && <LockKeyhole size={13} aria-hidden="true" />}
+        </button>
+        <small>{blockHint || (!enabled && item.enabled && item.disable_hint) || item.description}</small>
 
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <label
-              htmlFor={switchId}
-              className="cursor-pointer text-sm font-medium leading-snug text-foreground"
-            >
-              {item.label}
-            </label>
-            {scenarioBadge && (
-              <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal">
-                {scenarioBadge.icon} {scenarioBadge.label}
-              </Badge>
-            )}
-            {item.resource_impact_level !== 'minimal' && item.resource_impact_level !== 'low' && (
-              <Badge
-                variant="outline"
-                className={cn('h-5 px-1.5 text-[10px] font-normal', impactBadgeClass(item.resource_impact_level))}
-              >
-                {item.resource_impact_label}
-              </Badge>
-            )}
-          </div>
-          <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-muted-foreground" title={item.description}>
-            {item.description}
-          </p>
-
-          {item.key === 'proxy_nodes' && (
-            <p className="mt-2 rounded-lg border border-amber-500/25 bg-amber-500/8 px-2.5 py-1.5 text-xs text-amber-950 dark:text-amber-100">
-              Включайте только если уже установили proxy.sh сами. Панель не ставит и не запускает
-              proxy.sh.
-            </p>
-          )}
-
-          {!enabled && item.disable_hint && (
-            <p className="mt-2 text-xs leading-snug text-muted-foreground">{item.disable_hint}</p>
-          )}
-          {disabledSwitch && blockHint && (
-            <p className="mt-2 rounded-lg border border-amber-500/25 bg-amber-500/8 px-2.5 py-1.5 text-xs text-amber-950 dark:text-amber-100">
-              {blockHint}
-            </p>
-          )}
-
-          {enabled && item.resource_savings && (
-            <p className="mt-1.5 line-clamp-1 text-xs text-muted-foreground" title={item.resource_savings}>
-              Экономия при выключении: {item.resource_savings}
-            </p>
-          )}
-        </div>
-
-        <Switch
-          id={switchId}
-          checked={enabled}
-          onCheckedChange={disabledSwitch ? undefined : onChange}
-          disabled={disabledSwitch}
-          className="mt-1 shrink-0"
-          aria-label={item.label}
-        />
-      </div>
-    </div>
-  )
-}
-
-function PresetCard({
-  preset,
-  current,
-  currentPresetKey,
-  applying,
-  busy,
-  ramSummary,
-  onApply,
-}: {
-  preset: ScenarioPresetItem
-  current: boolean
-  currentPresetKey: string
-  applying: boolean
-  busy: boolean
-  ramSummary: PanelResourceSummary | null
-  onApply: () => void
-}) {
-  const meta = PRESET_META[preset.key] ?? { icon: Server }
-  const Icon = meta.icon
-  const workers = preset.workers_disabled ?? []
-  const liveCopy =
-    current && ramSummary?.hasData ? buildProfileLiveCopy(preset, ramSummary) : null
-  const description = liveCopy?.description ?? stripPresetRamLine(preset.description)
-  const impactRam = liveCopy?.ram ?? preset.impact?.ram
-  const impactCpuDisk = liveCopy?.cpuDisk ?? preset.impact?.cpu_disk
-  const impactNote = liveCopy?.note ?? preset.impact?.note
-  const subtitle =
-    current && ramSummary?.hasData
-      ? liveCopy?.subtitle ?? formatMeasuredSubtitle(ramSummary)
-      : formatComparedProfileHint(preset, ramSummary, currentPresetKey)
-
-  return (
-    <button
-      type="button"
-      disabled={busy || current}
-      onClick={onApply}
-      className={cn(
-        'relative flex h-full w-full flex-col overflow-hidden rounded-lg border p-3 text-left transition-all',
-        current
-          ? 'cursor-default border-primary/40 bg-primary/5 shadow-sm ring-1 ring-primary/20'
-          : 'bg-card/50 hover:border-primary/35 hover:bg-muted/30 disabled:opacity-60',
-      )}
-    >
-      <div className="mb-2 flex shrink-0 items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <div
-            className={cn(
-              'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-              current ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground',
-            )}
-          >
-            <Icon size={16} />
-          </div>
-          <div className="min-w-0">
-            <p className="text-sm font-semibold leading-tight">{preset.label}</p>
-            {subtitle && <p className="text-[11px] text-primary">{subtitle}</p>}
-          </div>
-        </div>
-        {current ? (
-          <Badge variant="default" className="shrink-0 text-[10px]">
-            Текущий
-          </Badge>
-        ) : applying ? (
-          <span className="text-[11px] text-muted-foreground">…</span>
-        ) : null}
-      </div>
-
-      <p className="line-clamp-2 text-xs leading-snug text-muted-foreground">{description}</p>
-
-      {preset.required_labels && preset.required_labels.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1">
-          <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-            Обязательные
-          </span>
-          {preset.required_labels.map((label) => (
-            <Badge key={label} variant="outline" className="h-5 px-1.5 text-[10px] font-normal">
-              {label}
-            </Badge>
-          ))}
-        </div>
-      )}
-
-      {(impactRam || impactCpuDisk || impactNote) && (
-        <div className="mt-2 space-y-0.5 text-[11px] leading-snug text-muted-foreground">
-          {impactRam && <p className="line-clamp-1">RAM: {impactRam}</p>}
-          {impactCpuDisk && <p className="line-clamp-1">CPU/диск: {impactCpuDisk}</p>}
-        </div>
-      )}
-
-      <div className="mt-2 text-[11px] leading-snug">
-        {workers.length > 0 ? (
-          <p
-            className="line-clamp-2 text-amber-700 dark:text-amber-400"
-            title={workers.map(workerLabel).join(', ')}
-          >
-            Не запускаются: {workers.map(workerLabel).join(', ')}
-          </p>
-        ) : (
-          <p className="text-muted-foreground">Все фоновые задачи включены</p>
+        {item.key === 'proxy_nodes' && (
+          <small>Требуется установленный proxy.sh. Панель не устанавливает и не запускает его.</small>
         )}
       </div>
-
-      {!current && (
-        <span className="mt-2 text-[11px] font-medium text-primary">
-          {applying ? 'Применение…' : 'Нажмите, чтобы применить'}
-        </span>
+      <span className="fm-load" data-level={item.resource_impact_level} title="Нагрузка">
+        <i />
+        {item.resource_impact_label.replace(/^./, (c) => c.toUpperCase())}
+      </span>
+      <Switch
+        id={switchId}
+        checked={enabled}
+        onCheckedChange={onChange}
+        disabled={disabledSwitch}
+        aria-label={item.label}
+      />
+      {open && (
+        <div className="fm-inline" id={switchId + '-info'}>
+          <Relations
+            item={item}
+            values={values}
+            jump={jump}
+            label={label}
+            hint={item.disable_hint || item.description}
+          />
+          <p>
+            Сценарий · {scenario?.label} · По умолчанию {item.default ? 'включено' : 'выключено'}
+          </p>
+        </div>
       )}
-    </button>
+    </div>
   )
 }
 
 /** Diff-подсказка перед применением сценария: точный список включаемых/выключаемых модулей. */
-function PresetDiff({ preview }: { preview: ScenarioPresetPreview }) {
+function PresetDiff({
+  preview,
+  items,
+  unlock,
+}: {
+  preview: ScenarioPresetPreview
+  items: FeatureToggleItem[]
+  unlock: boolean
+}) {
   const grace = preview.settings_changes?.inactive_user_grace_period_months
+  const label = (key: string) => items.find((i) => i.key === key)?.label || key
+  const changes = [
+    ...preview.will_enable_keys.map((key, i) => ({ key, on: true, title: preview.will_enable[i] || label(key) })),
+    ...preview.will_disable_keys.map((key, i) => ({ key, on: false, title: preview.will_disable[i] || label(key) })),
+  ]
+  const months = (n: number) => (n ? n + ' мес.' : 'выключено')
   return (
-    <div className="space-y-2 text-sm">
-      {preview.will_enable.length > 0 && (
-        <div>
-          <p className="font-medium">Включится</p>
-          <p className="text-muted-foreground">{preview.will_enable.join(', ')}</p>
-        </div>
-      )}
-      {preview.will_disable.length > 0 && (
-        <div>
-          <p className="font-medium">Выключится</p>
-          <p className="text-muted-foreground">{preview.will_disable.join(', ')}</p>
-        </div>
-      )}
-      {preview.required_labels && preview.required_labels.length > 0 && (
-        <div>
-          <p className="font-medium">Обязательные (нельзя будет отключить)</p>
-          <p className="text-muted-foreground">{preview.required_labels.join(', ')}</p>
-        </div>
-      )}
+    <div className="fm-dialog fm-scroll">
+      <ImpactSummary impact={preview.impact} workers={preview.workers_disabled ?? []} />
       {grace && (
-        <p className="text-muted-foreground">
-          Льготный период неактивных пользователей: {grace.from} → {grace.to} мес.
+        <p>
+          Хранение конфигураций после истечения доступа · {months(grace.from)} → {months(grace.to)}
         </p>
       )}
-      {preview.will_enable.length === 0 && preview.will_disable.length === 0 && !grace && (
-        <p className="text-muted-foreground">
-          Модули уже соответствуют сценарию — изменения не требуются.
-        </p>
+      {unlock && <p className="fm-alert">Ограничения коммерческого сценария будут сняты.</p>}
+      {!!preview.required_labels?.length && <p>Обязательные функции · {preview.required_labels.join(', ')}</p>}
+      {preview.will_disable_keys.includes('traffic_sync') && (
+        <p className="fm-alert">Остановится сбор статистики. Проверьте блокировки по лимитам трафика.</p>
       )}
+      {preview.will_disable_keys.includes('telegram') && (
+        <p className="fm-alert">Доставка уведомлений через Telegram остановится.</p>
+      )}
+      {preview.will_disable_keys.includes('user_messaging') && (
+        <p className="fm-alert">«Обращения» будут отключены. Для них нужны Telegram и «Абоненты».</p>
+      )}
+      {!changes.length && <small>Состав функций совпадает.</small>}
+      {risks.map((text, index) => {
+        const list = changes.filter((i) => risk(i.key) === index)
+        return (
+          !!list.length && (
+            <div className="fm-diff" data-risk={index} key={text}>
+              <b>
+                {text} · {list.length}
+              </b>
+              {list.map((i) => {
+                const item = items.find((x) => x.key === i.key)
+                return (
+                  <div key={i.key}>
+                    <span>
+                      {i.on ? 'Включится' : 'Отключится'} · {item?.label || i.title}
+                    </span>
+                    {item && <small>{i.on ? item.description : item.disable_hint || item.description}</small>}
+                  </div>
+                )
+              })}
+            </div>
+          )
+        )
+      })}
     </div>
   )
 }
 
-function ImpactSummary({
-  impact,
-  workers,
-}: {
-  impact: ScenarioPresetImpact | null | undefined
-  workers: string[]
-}) {
+function ImpactSummary({ impact, workers }: { impact: ScenarioPresetImpact | null | undefined; workers: string[] }) {
   if (!impact && workers.length === 0) return null
   return (
     <div className="rounded-lg border border-border/70 bg-muted/15 p-4 text-sm">
-      <p className="mb-2 font-medium">Экономия после применения сценария</p>
+      <p className="mb-2 font-medium">Нагрузка и фоновые задачи</p>
       <div className="space-y-1 text-muted-foreground">
         {impact?.ram && <p>RAM: {impact.ram}</p>}
         {impact?.cpu_disk && <p>CPU/диск: {impact.cpu_disk}</p>}
         {impact?.note && <p>{impact.note}</p>}
-        {workers.length > 0 && <p>Отключённые задачи: {workers.map(workerLabel).join(', ')}</p>}
+        {workers.length > 0 && <p>Отключённые задачи · {workers.map(workerLabel).join(', ')}</p>}
       </div>
     </div>
   )
@@ -437,24 +404,57 @@ function ImpactSummary({
 export default function FeatureTogglesTab() {
   const { refresh: refreshModules } = useFeatureModules()
   const { success, error: notifyError } = useNotifications()
-  const { confirm, dialogProps } = useConfirmDialog()
+  const { confirm, close, dialogProps } = useConfirmDialog()
   const [items, setItems] = useState<FeatureToggleItem[]>([])
   const [presets, setPresets] = useState<ScenarioPresetItem[]>([])
   const [resolved, setResolved] = useState<ScenarioResolved | null>(null)
   const [draft, setDraft] = useState<Record<string, boolean>>({})
+  const [previewing, setPreviewing] = useState(false)
+  const [groupFilter, setGroupFilter] = useState('all')
+  const [stateFilter, setStateFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [scenarioFilter, setScenarioFilter] = useState<ScenarioFilter>('all')
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [saving, setSaving] = useState(false)
   const [applyingPreset, setApplyingPreset] = useState<string | null>(null)
   const [unlinking, setUnlinking] = useState(false)
-  const [pendingRestart, setPendingRestart] = useState(
-    () => sessionStorage.getItem(RESTART_BANNER_KEY) === '1',
-  )
+  const [pendingRestart, setPendingRestart] = useState(() => sessionStorage.getItem(RESTART_BANNER_KEY) === '1')
   const [lastImpact, setLastImpact] = useState<ScenarioPresetImpact | null>(null)
   const [lastWorkersDisabled, setLastWorkersDisabled] = useState<string[]>([])
-  const [ramSummary, setRamSummary] = useState<PanelResourceSummary | null>(null)
 
+  const [points, setPoints] = useState<PanelResourceHistoryPoint[]>([])
+  const [live, setLive] = useState<PanelResourceCurrent | null>(null)
+  const ramSummary = useMemo(() => summarizePanelResources(points, live), [points, live])
+  const [fold, collapse] = useState<string[]>([])
+  const [focus, inspect] = useState('')
+  const [view, open] = useState<'profiles' | 'compare' | 'saveSet' | 'history' | null>(null)
+  const { user } = useAuth()
+  const historyKey = 'relay.modules.history.' + location.pathname + '.' + user?.id
+  const [history, setHistory] = useState<ModuleEntry[]>(() => {
+    try {
+      const h = JSON.parse(sessionStorage.getItem(historyKey) || '[]')
+      return Array.isArray(h)
+        ? h.filter(
+            (x) =>
+              x && typeof x.title === 'string' && typeof x.at === 'string' && x.values && typeof x.values === 'object',
+          )
+        : []
+    } catch {
+      return []
+    }
+  })
+  function log(title: string, after?: Flags) {
+    const next = [{ title, at: new Date().toISOString(), values: states(items), after }, ...history].slice(0, 30)
+    setHistory(next)
+    try {
+      sessionStorage.setItem(historyKey, JSON.stringify(next))
+    } catch {
+      /* В приватном режиме история доступна до ухода со страницы. */
+    }
+  }
+  useEffect(() => collapse([]), [query, groupFilter, stateFilter, scenarioFilter])
+  const busy = saving || applyingPreset !== null || unlinking || previewing
   const dirtyCount = items.filter((item) => draft[item.key] !== item.enabled).length
   const dirty = dirtyCount > 0
   useUnsavedGuard(dirty)
@@ -465,55 +465,54 @@ export default function FeatureTogglesTab() {
     setPendingRestart(true)
   }
 
-  const clearRestartPending = () => {
+  const clearRestartPending = useCallback(() => {
     sessionStorage.removeItem(RESTART_BANNER_KEY)
     sessionStorage.removeItem(RESTART_BANNER_AT_KEY)
     setPendingRestart(false)
-  }
+  }, [])
 
-  const syncRestartBanner = async () => {
-    if (sessionStorage.getItem(RESTART_BANNER_KEY) !== '1') return
-    const pendingAtMs = parseIsoMs(sessionStorage.getItem(RESTART_BANNER_AT_KEY))
-    if (pendingAtMs == null) return
-    try {
-      const health = await getLightHealth()
-      const startedAtMs = parseIsoMs(health.started_at)
-      if (startedAtMs != null && startedAtMs >= pendingAtMs) {
-        clearRestartPending()
+  const load = useCallback(async () => {
+    const syncRestartBanner = async () => {
+      if (sessionStorage.getItem(RESTART_BANNER_KEY) !== '1') return
+      const pendingAtMs = parseIsoMs(sessionStorage.getItem(RESTART_BANNER_AT_KEY))
+      if (pendingAtMs == null) return
+      try {
+        const health = await getLightHealth()
+        const startedAtMs = parseIsoMs(health.started_at)
+        if (startedAtMs != null && startedAtMs >= pendingAtMs) {
+          clearRestartPending()
+        }
+      } catch {
+        // health check is best-effort
       }
-    } catch {
-      // health check is best-effort
     }
-  }
 
-  const loadPanelRam = async () => {
-    try {
-      const [history, live] = await Promise.all([
-        getPanelResourceHistory('7d'),
-        getPanelResourceCurrent(),
+    const loadPanelRam = async () => {
+      const [data, current] = await Promise.all([
+        getPanelResourceHistory('7d').catch(() => null),
+        getPanelResourceCurrent().catch(() => null),
       ])
-      setRamSummary(summarizePanelResources(history.points, live))
-    } catch {
-      setRamSummary(null)
+      setPoints(data?.points ?? [])
+      setLive(current)
     }
-  }
 
-  const load = async () => {
     setLoading(true)
+    setLoadError('')
     try {
       const [data, presetData] = await Promise.all([getFeatureToggles(), getScenarioPresets()])
       setItems(data.items)
       setDraft(Object.fromEntries(data.items.map((item) => [item.key, item.enabled])))
       setPresets(presetData.items)
       setResolved(presetData.resolved)
+      setStateFilter((current) => (current === 'edited' ? 'all' : current))
       await syncRestartBanner()
       void loadPanelRam()
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить модули')
+      setLoadError(err instanceof ApiError ? err.message : 'Не удалось загрузить модули')
     } finally {
       setLoading(false)
     }
-  }
+  }, [clearRestartPending])
 
   /** Пересчитывает вычисленный сценарий («Кастомный» / активный пресет) по текущим модулям. */
   const refreshPresetState = async () => {
@@ -528,13 +527,14 @@ export default function FeatureTogglesTab() {
 
   /** Сценарий никогда не применяется сразу: сначала показываем diff и ждём подтверждения. */
   const requestApply = async (preset: string) => {
-    if (saving || applyingPreset !== null || unlinking) return
+    if (busy) return
+    setPreviewing(true)
     try {
       const preview = await previewScenarioPreset(preset)
       confirm({
-        title: `Применить сценарий «${preview.label}»?`,
-        description: preview.summary_ru,
-        confirmLabel: 'Применить',
+        title: `Применить сценарий «${clean(preview.label)}»?`,
+        description: 'Проверьте изменения функций и параметров перед применением.',
+        confirmLabel: 'Применить сценарий',
         alert:
           dirtyCount > 0
             ? {
@@ -543,23 +543,42 @@ export default function FeatureTogglesTab() {
                 children: `Изменения модулей (${dirtyCount}), которые вы не сохранили, будут сброшены.`,
               }
             : undefined,
-        children: <PresetDiff preview={preview} />,
+        children: (
+          <>
+            <button
+              type="button"
+              className="text-sm text-primary hover:underline"
+              onClick={() => {
+                close()
+                open('profiles')
+              }}
+            >
+              ← К сценариям
+            </button>
+            <PresetDiff
+              preview={preview}
+              items={items}
+              unlock={!!resolved?.locks_active && preview.preset !== 'commercial'}
+            />
+          </>
+        ),
         onConfirm: async () => {
           setApplyingPreset(preview.preset)
           try {
             const result = await applyScenarioPreset(preview.preset)
+
             setPresets(result.presets.items)
             setResolved(result.presets.resolved)
             setLastImpact(result.impact ?? null)
             setLastWorkersDisabled(result.workers_disabled ?? [])
-            const data = await getFeatureToggles()
+            const data = result.toggles ?? (await getFeatureToggles())
+            log('До применения · ' + clean(preview.label), states(data.items))
             setItems(data.items)
-            setDraft(Object.fromEntries(data.items.map((item) => [item.key, item.enabled])))
+            setDraft(states(data.items))
+            resetFilters()
             await refreshModules()
             markRestartPending()
-            success(
-              `Сценарий «${preview.label}» применён. Перезапустите панель для фоновых задач.`,
-            )
+            success(`Сценарий «${preview.label}» применён. Перезапустите панель для фоновых задач.`)
           } catch (err) {
             notifyError(err instanceof ApiError ? err.message : 'Не удалось применить сценарий')
           } finally {
@@ -568,19 +587,22 @@ export default function FeatureTogglesTab() {
         },
       })
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось получить diff сценария')
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось получить предпросмотр сценария')
+    } finally {
+      setPreviewing(false)
     }
   }
 
   useEffect(() => {
     void load()
-  }, [])
+  }, [load])
 
   /** Снимает обязательные ограничения сценария, не меняя ни один модуль. */
   const unlinkScenario = async () => {
     setUnlinking(true)
     try {
       const presetData = await clearScenarioLocks()
+      log('Сняты ограничения')
       setPresets(presetData.items)
       setResolved(presetData.resolved)
       const data = await getFeatureToggles()
@@ -596,66 +618,156 @@ export default function FeatureTogglesTab() {
     }
   }
 
+  function blockReason(item: FeatureToggleItem, values: Flags) {
+    if (!values[item.key]) return
+    if (isLastEnabledCoreModule(item.key, values)) return 'Оставьте включёнными «Клиенты» или «Абоненты».'
+    if (item.key === 'user_management' && !values.clients_page)
+      return 'Сначала включите «Клиенты». Отключение управления пользователями также отключит «Абоненты».'
+    if (protocols.includes(item.key)) {
+      if (!protocols.some((k) => k !== item.key && values[k])) return 'Оставьте хотя бы один VPN-протокол.'
+      return
+    }
+    if (item.locked) return item.lock_reason || 'Обязательная функция сценария'
+  }
   const filteredItems = useMemo(
     () =>
       items.filter((item) => {
         if (!matchesQuery(item, query)) return false
+        if (groupFilter !== 'all' && (item.group === 'background') !== (groupFilter === 'background')) return false
+        if (stateFilter === 'edited' && item.enabled === draft[item.key]) return false
+        if (stateFilter === 'on' && !draft[item.key]) return false
+        if (stateFilter === 'off' && draft[item.key]) return false
+        if (stateFilter === 'locked' && !blockReason(item, draft)) return false
+        if (['high', 'medium', 'low', 'minimal'].includes(stateFilter) && item.resource_impact_level !== stateFilter)
+          return false
         if (scenarioFilter === 'all') return true
         return (item.scenario ?? 'shared') === scenarioFilter
       }),
-    [items, query, scenarioFilter],
+    [items, query, scenarioFilter, groupFilter, stateFilter, draft],
   )
 
-  const grouped = useMemo(() => {
-    const order = ['app_module', 'background']
-    const map = new Map<string, FeatureToggleItem[]>()
-    for (const item of filteredItems) {
-      const list = map.get(item.group) || []
-      list.push(item)
-      map.set(item.group, list)
-    }
-    return order
-      .filter((g) => map.has(g))
-      .map((g) => [g, map.get(g)!] as const)
-      .concat([...map.entries()].filter(([g]) => !order.includes(g)))
-  }, [filteredItems])
-
+  const remaining = new Map(filteredItems.map((i) => [i.key, i]))
+  const grouped: [string, FeatureToggleItem[]][] = []
+  for (const { title, keys } of categories) {
+    const list = keys.flatMap((k) => remaining.get(k) ?? [])
+    keys.forEach((k) => remaining.delete(k))
+    if (list.length) grouped.push([title, list])
+  }
+  if (remaining.size) grouped.push(['Другие функции', [...remaining.values()]])
+  function resetFilters(level = 'all') {
+    setQuery('')
+    setStateFilter(level)
+    setScenarioFilter('all')
+    setGroupFilter('all')
+    collapse([])
+    inspect('')
+  }
+  function filter(level: string) {
+    resetFilters(level)
+    requestAnimationFrame(() => document.querySelector('.fm-tools')?.scrollIntoView({ block: 'start' }))
+  }
+  function jump(key: string) {
+    filter('all')
+    inspect(key)
+    requestAnimationFrame(() => {
+      const btn = document
+        .getElementById('module-' + key)
+        ?.closest('.fm-row')
+        ?.querySelector<HTMLButtonElement>('.fm-name')
+      btn?.focus({ preventScroll: true })
+      btn?.scrollIntoView({ block: 'center' })
+    })
+  }
+  const label = (key: string) => items.find((i) => i.key === key)?.label ?? key
+  function stage(next: Flags) {
+    const blocked = items.find((i) => i.locked && i.enabled && !next[i.key] && !protocols.includes(i.key))
+    if (blocked) return notifyError(blocked.lock_reason || 'Защищена функция «' + blocked.label + '»')
+    if (!CORE_UI_MODULES.some((k) => next[k])) return notifyError('Оставьте включёнными «Клиенты» или «Абоненты».')
+    if (!protocols.some((k) => next[k])) return notifyError('Оставьте хотя бы один VPN-протокол.')
+    inspect('')
+    setDraft(next)
+  }
+  function toggle(key: string, value: boolean) {
+    if (busy) return
+    const next = expandChanges(draft, { [key]: value })
+    const linked = items.filter((i) => i.key !== key && next[i.key] !== draft[i.key])
+    if (!linked.length) return stage(next)
+    confirm({
+      title: 'Изменить связанные функции?',
+      description:
+        (value ? 'Включатся' : 'Отключатся') +
+        ' вместе с «' +
+        label(key) +
+        '» · ' +
+        linked.map((i) => i.label).join(', '),
+      confirmLabel: 'В черновик',
+      onConfirm: () => {
+        stage(next)
+      },
+    })
+  }
+  function restore(values: Flags) {
+    const next = expandChanges(
+      states(items),
+      Object.fromEntries(items.filter((i) => typeof values[i.key] === 'boolean').map((i) => [i.key, values[i.key]])),
+    )
+    stage(next)
+    filter('all')
+  }
   const currentPresetKey = resolved && !resolved.is_custom ? resolved.key : ''
   const activePresetMeta = presets.find((p) => p.key === currentPresetKey)
   const resetTarget = resolved?.last_applied || resolved?.based_on || ''
 
-  const enabledCount = Object.values(draft).filter(Boolean).length
-  const queryActive = query.trim().length > 0
+  const enabledCount = items.filter((i) => draft[i.key]).length
 
-  /** Выключение модуля может закрыть доступ абонентам: последствия называем до сохранения. */
   const requestSave = () => {
-    const losses = items.filter((item) => item.enabled && !draft[item.key] && item.disable_hint)
-    if (losses.length === 0) {
-      void save()
-      return
-    }
+    if (!dirty || busy) return
+    const changes = items.filter((i) => draft[i.key] !== i.enabled)
+    const off = changes.filter((i) => !draft[i.key])
+    const affected = off.filter((i) => i.group !== 'background')
     confirm({
-      title: 'Выключить разделы?',
-      description: 'После сохранения и перезапуска панели перестанет работать:',
-      alert: {
-        variant: 'warning',
-        title: 'Последствия',
-        children: (
-          <ul className="list-disc space-y-1 pl-4">
-            {losses.map((item) => (
-              <li key={item.key}>
-                <strong>{item.label}.</strong> {item.disable_hint}
-              </li>
-            ))}
-          </ul>
-        ),
-      },
-      confirmLabel: 'Выключить и сохранить',
-      destructive: true,
+      title: 'Проверка изменений',
+      description: 'После сохранения меню обновится. Для фоновых задач потребуется перезапуск панели.',
+      destructive: off.length > 0,
+      confirmLabel: 'Сохранить изменения',
       onConfirm: save,
+      children: (
+        <div className="fm-dialog fm-scroll">
+          {off.some((i) => i.key === 'traffic_sync') && (
+            <p className="fm-alert">
+              Проверьте лимиты трафика. Возврат настроек не восстановит автоматически уже снятые блокировки.
+            </p>
+          )}
+          {affected.length > 0 && (
+            <div className="fm-alert">
+              Затронутые разделы · {affected.map((i) => i.label).join(', ')}
+              {off.some((i) => i.key === 'openvpn') ? ', DNS' : ''}
+            </div>
+          )}
+          {risks.map((text, index) => {
+            const list = changes.filter((i) => risk(i.key) === index)
+            return (
+              list.length > 0 && (
+                <div className="fm-diff" data-risk={index} key={text}>
+                  <b>
+                    {text} · {list.length}
+                  </b>
+                  {list.map((i) => (
+                    <div key={i.key}>
+                      <span>
+                        {draft[i.key] ? 'Включится' : 'Отключится'} · {i.label}
+                      </span>
+                      <small>{draft[i.key] ? i.description : i.disable_hint || i.description}</small>
+                    </div>
+                  ))}
+                </div>
+              )
+            )
+          })}
+        </div>
+      ),
     })
   }
-
   const save = async () => {
     setSaving(true)
     try {
@@ -671,9 +783,10 @@ export default function FeatureTogglesTab() {
         items.filter((item) => draft[item.key] !== item.enabled).map((item) => [item.key, draft[item.key]]),
       )
       const data = await updateFeatureToggles(updates)
+      log('До сохранения · ' + dirtyCount + ' изм.', states(data.items))
       setItems(data.items)
-      setDraft(Object.fromEntries(data.items.map((item) => [item.key, item.enabled])))
-      // Ручная правка модулей меняет вычисленный сценарий: «Кастомный» должен появиться сразу.
+      setDraft(states(data.items))
+      resetFilters()
       await refreshPresetState()
       await refreshModules()
       markRestartPending()
@@ -689,67 +802,68 @@ export default function FeatureTogglesTab() {
     return <Spinner label="Загрузка модулей..." className="py-12" />
   }
 
+  const loadWarning = loadError && (
+    <SettingsAlert variant="danger" title="Не удалось обновить функции панели">
+      <p>{loadError}</p>
+      {!!items.length && <p>Показаны данные предыдущей загрузки. Черновик сохранён на странице.</p>}
+      {!items.length && (
+        <Button type="button" className="mt-3" variant="outline" onClick={() => void load()}>
+          Повторить загрузку
+        </Button>
+      )}
+    </SettingsAlert>
+  )
+  if (loadWarning && !items.length) return loadWarning
+
   return (
-    <div className="space-y-4">
-      <InlineProgressBar active={saving || applyingPreset !== null} label="Сохранение..." />
+    <div className="fm">
+      {loadWarning}
+      <InlineProgressBar active={saving || applyingPreset !== null || previewing} label={previewing ? 'Проверка сценария…' : 'Сохранение…'} />
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-xs text-muted-foreground">
-          Замер только стека AdminPanelAZ: панель, node agent и VPN-сервисы локальной ноды
-          (OpenVPN, <code className="text-xs">ANTIZAPRET_PATH</code>). Другие проекты на VDS не учитываются.
-        </p>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="h-9 gap-1.5"
-            onClick={() => {
-              const reload = () => {
-                void load()
-                void loadPanelRam()
-              }
-              if (!dirty) {
-                reload()
-                return
-              }
-              confirm({
-                title: 'Обновить и потерять изменения?',
-                description: `Несохранённые изменения модулей (${dirtyCount}) будут сброшены.`,
-                confirmLabel: 'Сбросить и обновить',
-                destructive: true,
-                onConfirm: reload,
-              })
-            }}
-            disabled={saving || applyingPreset !== null || unlinking}
-          >
-            <RefreshCw size={14} />
-            Обновить
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            className="h-9 gap-1.5"
-            onClick={requestSave}
-            disabled={!dirty || saving || applyingPreset !== null || unlinking}
-          >
-            <Save size={14} />
-            {saving ? 'Сохранение...' : 'Сохранить'}
-          </Button>
+      <section className="fm-head">
+        <div className="fm-title">
+          <SlidersHorizontal />
+          <div>
+            <small>Сценарий нагрузки</small>
+            <h2>
+              {resolved?.is_custom ? 'Свой набор' : clean(resolved?.label || '') || '—'}
+              {resolved?.locks_active && <LockKeyhole size={15} />}
+            </h2>
+            {resolved?.locks_active && (
+              <button
+                className="fm-link"
+                disabled={busy}
+                onClick={() =>
+                  confirm({
+                    title: 'Снять ограничения?',
+                    description: 'Обязательные функции можно будет отключить. Текущий набор останется без изменений.',
+                    confirmLabel: 'Снять ограничения',
+                    onConfirm: unlinkScenario,
+                  })
+                }
+              >
+                Снять ограничения
+              </button>
+            )}
+          </div>
         </div>
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-3">
-        <SettingsStatCard label="Включено" value={enabledCount} icon={Server} hint={`из ${items.length} модулей`} />
-        <SettingsStatCard label="Сценарий" value={resolved?.badge_label ?? '—'} icon={Gauge} />
-        <SettingsStatCard
-          label="Не сохранено"
-          value={dirtyCount}
-          icon={Save}
-          hint={dirtyCount ? 'изменения ждут сохранения' : 'все изменения сохранены'}
-        />
-      </div>
-
+        <div>
+          <small>Включено {dirty ? 'в черновике' : ''}</small>
+          <b>
+            {enabledCount} из {items.length}
+          </b>
+          <progress value={enabledCount} max={items.length || 1} />
+        </div>
+        <div>
+          <small>Память</small>
+          <b>
+            Панель {mb(ramSummary.panelMbNow || null)} · VPN {mb(ramSummary.managedVpnMbNow)}
+          </b>
+        </div>
+        <Button variant="outline" disabled={busy} onClick={() => open('profiles')}>
+          Выбрать сценарий <ChevronRight size={15} />
+        </Button>
+      </section>
       {pendingRestart && (
         <div className="space-y-3">
           <SettingsAlert variant="warning" title="Перезапустите панель">
@@ -758,195 +872,246 @@ export default function FeatureTogglesTab() {
           </SettingsAlert>
           <div className="flex flex-wrap justify-end gap-2">
             <PanelRestartCard compact onRestartScheduled={clearRestartPending} />
-            <Button type="button" size="sm" variant="secondary" onClick={clearRestartPending}>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() =>
+                confirm({
+                  title: 'Панель уже перезапущена?',
+                  description:
+                    'Подтвердите, если перезапустили панель другим способом. Напоминание исчезнет, повторного перезапуска не будет.',
+                  confirmLabel: 'Подтвердить',
+                  onConfirm: clearRestartPending,
+                })
+              }
+            >
               Перезапуск выполнен
             </Button>
           </div>
         </div>
       )}
 
-      <Card>
-        <CardHead
-          icon={Gauge}
-          title="Сценарии"
-          description="Быстрые пресеты нагрузки: «Только панель» (без локального AntiZapret), «Домашнее» и «Коммерческое». VPN на том же хосте почти не меняется."
-        />
-        <CardContent className="space-y-3">
-          {resolved?.is_custom && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2">
-              <Badge variant="outline" className="text-[11px] font-normal">
-                {resolved.badge_label}
-              </Badge>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-8"
-                disabled={!resetTarget || applyingPreset !== null}
-                onClick={() => void requestApply(resetTarget)}
-              >
-                Сбросить к пресету
-              </Button>
-            </div>
-          )}
-          {resolved?.locks_active && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 ring-1 ring-primary/20">
-              <p className="text-xs text-muted-foreground">
-                Сценарий «{resolved.is_custom ? resolved.base_label ?? resolved.label : resolved.label}»:
-                обязательные модули
-                {resolved.required_labels?.length
-                  ? ` (${resolved.required_labels.join(', ')})`
-                  : ''}{' '}
-                нельзя отключить, пока действуют ограничения.
-              </p>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-8"
-                disabled={unlinking || applyingPreset !== null}
-                onClick={() => void unlinkScenario()}
-              >
-                {unlinking ? 'Снятие...' : 'Снять ограничения'}
-              </Button>
-            </div>
-          )}
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            {presets.map((preset) => (
-              <PresetCard
-                key={preset.key}
-                preset={preset}
-                current={preset.key === currentPresetKey}
-                currentPresetKey={currentPresetKey}
-                applying={applyingPreset === preset.key}
-                busy={saving || applyingPreset !== null || unlinking}
-                ramSummary={ramSummary}
-                onApply={() => void requestApply(preset.key)}
-              />
-            ))}
-          </div>
-          {pendingRestart && (lastImpact || activePresetMeta?.impact || lastWorkersDisabled.length > 0) && (
-            <ImpactSummary
-              impact={lastImpact ?? activePresetMeta?.impact}
-              workers={lastWorkersDisabled}
-            />
-          )}
-        </CardContent>
-      </Card>
-
-      <div className="relative">
-        <Search
-          size={14}
-          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-          aria-hidden
-        />
-        <Input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Найти модуль: портал, unlock, трафик…"
-          className="h-10 pl-9"
-          aria-label="Поиск модулей"
-        />
-      </div>
-
-      <fieldset className="flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0">
-        <legend className="sr-only">Фильтр модулей</legend>
-        {SCENARIO_FILTERS.map((filter) => (
-          <button
-            key={filter.value}
-            type="button"
-            aria-pressed={scenarioFilter === filter.value}
-            onClick={() => setScenarioFilter(filter.value)}
-            className={cn(
-              'rounded-full border px-3 py-1 text-xs font-medium transition-colors',
-              scenarioFilter === filter.value
-                ? 'border-primary bg-primary/10 text-primary'
-                : 'border-border bg-card/50 text-muted-foreground hover:bg-muted',
-            )}
-          >
-            {filter.label}
+      {pendingRestart && (
+        <ImpactSummary impact={lastImpact ?? activePresetMeta?.impact} workers={lastWorkersDisabled} />
+      )}
+      <div className="fm-actions">
+        <button
+          className="fm-refresh"
+          onClick={() => {
+            const reload = () => load()
+            if (!dirty) {
+              reload()
+              return
+            }
+            confirm({
+              title: 'Загрузить сохранённые настройки?',
+              description: `Несохранённые изменения (${dirtyCount}) будут сброшены только после успешной загрузки.`,
+              confirmLabel: 'Сбросить и обновить',
+              destructive: true,
+              onConfirm: reload,
+            })
+          }}
+          disabled={busy}
+        >
+          <RefreshCw size={14} />
+          Обновить
+        </button>
+        {resolved?.is_custom && resetTarget && (
+          <button disabled={busy} onClick={() => void requestApply(resetTarget)}>
+            <Undo2 />
+            Вернуть сценарий «{clean(presets.find((p) => p.key === resetTarget)?.label || resetTarget)}»
           </button>
-        ))}
-      </fieldset>
+        )}
+        <button disabled={busy} onClick={() => open('compare')}>
+          <Columns2 />
+          Сравнить сценарии
+        </button>
+        <button disabled={busy} onClick={() => open('saveSet')}>
+          <Bookmark />
+          Сохранить свой
+        </button>
+        <button disabled={busy} onClick={() => open('history')}>
+          <History />
+          История · {history.length}
+        </button>
+        <button
+          className="fm-mobile"
+          onClick={() => {
+            inspect('')
+            requestAnimationFrame(() => document.querySelector('.fm-body aside')?.scrollIntoView())
+          }}
+        >
+          <Activity />
+          {dirty ? 'Изменения' : 'Ресурсы'} и советы
+        </button>
+      </div>
+      <div className="fm-body">
+        <section className="fm-list">
+          <div className="fm-tools">
+            <div className="fm-tabs">
+              {[
+                ['all', 'Все'],
+                ['app', 'Разделы'],
+                ['background', 'Фоновые задачи'],
+              ].map(([key, title]) => (
+                <button type="button" key={key} aria-pressed={groupFilter === key} onClick={() => setGroupFilter(key)}>
+                  {title}{' '}
+                  <span>
+                    {items.filter((i) => key === 'all' || (i.group === 'background') === (key === 'background')).length}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="fm-search">
+              <label>
+                <Search size={16} />
+                <input
+                  type="search"
+                  aria-label="Поиск модулей"
+                  placeholder="Название, действие или ключ"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
+              <select
+                aria-label="Состояние модулей"
+                value={stateFilter}
+                onChange={(e) => setStateFilter(e.target.value)}
+              >
+                {[
+                  ['all', 'Все состояния'],
+                  ['on', 'Включены'],
+                  ['off', 'Выключены'],
+                  ['edited', 'Изменены · ' + dirtyCount],
+                  ['locked', 'Заблокированы'],
+                  ['high', 'Высокая нагрузка'],
+                  ['medium', 'Средняя нагрузка'],
+                  ['low', 'Низкая нагрузка'],
+                  ['minimal', 'Минимальная нагрузка'],
+                ].map(([k, t]) => (
+                  <option key={k} value={k}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Сценарий модулей"
+                value={scenarioFilter}
+                onChange={(e) => setScenarioFilter(e.target.value as ScenarioFilter)}
+              >
+                {SCENARIO_FILTERS.map((x) => (
+                  <option key={x.value} value={x.value}>
+                    {x.value === 'all' ? 'Все сценарии' : x.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
 
-      {grouped.length === 0 ? (
-        <Card>
-          <CardContent className="py-10 text-center text-sm text-muted-foreground">
-            Ничего не найдено по запросу «{query.trim()}».
-            <button
-              type="button"
-              className="mt-2 block w-full text-primary hover:underline"
-              onClick={() => setQuery('')}
-            >
-              Сбросить поиск
-            </button>
-          </CardContent>
-        </Card>
-      ) : (
-        grouped.map(([group, groupItems]) => {
-          const enabledInGroup = groupItems.filter((i) => draft[i.key]).length
-          return (
-            <Card key={group}>
-              <CardHead
-                icon={group === 'app_module' ? Layers : Server}
-                title={groupItems[0]?.group_meta?.badge || 'Модули'}
-                description={
-                  groupItems[0]?.group_meta?.description ||
-                  (group === 'app_module'
-                    ? 'Скрывают пункты меню и страницы панели'
-                    : 'Работают в фоне — разделы в интерфейсе остаются')
-                }
-                aside={
-                  <Badge variant="secondary" className="shrink-0 tabular-nums">
-                    {enabledInGroup} / {groupItems.length}
-                    {queryActive ? '' : ' вкл.'}
-                  </Badge>
-                }
-              />
-              <CardContent>
-                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                  {groupItems.map((item) => {
-                    const coreBlocked = isLastEnabledCoreModule(item.key, draft)
-                    const lockedByScenario = Boolean(item.locked && (draft[item.key] ?? false))
+          {!grouped.length ? (
+            <div className="fm-empty">
+              Нет подходящих функций{' '}
+              <Button variant="outline" onClick={() => filter('all')}>
+                Сбросить фильтры
+              </Button>
+            </div>
+          ) : (
+            <div className="fm-fold">
+              <small>Найдено · {filteredItems.length}</small>
+              <button onClick={() => collapse([])}>Развернуть всё</button>
+              <button onClick={() => collapse(grouped.map(([title]) => title))}>Свернуть всё</button>
+            </div>
+          )}
+          {grouped.map(([title, list]) => {
+            const closed = fold.includes(title)
+            return (
+              <div key={title}>
+                <h3>
+                  <button
+                    aria-expanded={!closed}
+                    onClick={() => collapse(closed ? fold.filter((t) => t !== title) : [...fold, title])}
+                  >
+                    <ChevronRight size={15} />
+                    {title}
+                    <span>
+                      {list.filter((i) => draft[i.key]).length} из {list.length}
+                    </span>
+                  </button>
+                </h3>
+                {!closed &&
+                  list.map((item) => {
+                    const hint = blockReason(item, draft)
                     return (
                       <ModuleToggleRow
                         key={item.key}
                         item={item}
-                        enabled={draft[item.key] ?? false}
-                        onChange={(checked) => setDraft((prev) => ({ ...prev, [item.key]: checked }))}
-                        disabledSwitch={coreBlocked || lockedByScenario}
-                        blockHint={
-                          coreBlocked
-                            ? 'Нельзя выключить «Клиенты» и «Пользователи (абоненты)» одновременно — оставьте хотя бы один из этих разделов включённым.'
-                            : lockedByScenario
-                              ? item.lock_reason ??
-                                'Модуль заблокирован сценарием или правилом протоколов.'
-                              : undefined
-                        }
+                        values={draft}
+                        jump={jump}
+                        label={label}
+                        open={focus === item.key}
+                        inspect={inspect}
+                        enabled={draft[item.key]}
+                        onChange={(v) => toggle(item.key, v)}
+                        disabledSwitch={busy || !!hint}
+                        blockHint={hint}
                       />
                     )
                   })}
-                </div>
-              </CardContent>
-            </Card>
-          )
-        })
-      )}
-
+              </div>
+            )
+          })}
+        </section>
+        <ModuleInsights
+          items={items}
+          draft={draft}
+          points={points}
+          live={live}
+          jump={jump}
+          filter={filter}
+          undo={(item) => toggle(item.key, item.enabled)}
+          undoDisabled={(item) => busy || !!blockReason(item, draft)}
+        />
+      </div>
       {dirty && (
-        <div className="sticky bottom-2 z-10 flex flex-col-reverse items-stretch gap-2 pb-safe sm:flex-row sm:items-center sm:justify-end">
-          <p className="text-center text-xs text-muted-foreground sm:mr-auto sm:text-left">
-            Несохранено: {dirtyCount}{' '}
-            {dirtyCount === 1 ? 'изменение' : dirtyCount < 5 ? 'изменения' : 'изменений'}
-          </p>
-          <Button type="button" className="gap-1.5 shadow-lg" onClick={requestSave} disabled={saving || applyingPreset !== null || unlinking}>
-            <Save size={16} />
-            {saving ? 'Сохранение...' : 'Сохранить изменения'}
+        <footer data-pending="true">
+          <div aria-live="polite">Изменено функций · {dirtyCount}</div>
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => {
+              setDraft(states(items))
+              filter('all')
+            }}
+          >
+            Отменить
           </Button>
-        </div>
+          <Button onClick={requestSave} disabled={busy}>
+            Проверить изменения
+          </Button>
+        </footer>
       )}
-
-      <ConfirmDialogHost dialogProps={dialogProps} />
+      <ModuleProfiles
+        view={view}
+        close={() => open(null)}
+        presets={presets}
+        items={items}
+        draft={draft}
+        apply={(key) => void requestApply(key)}
+        restore={restore}
+        history={history}
+      />
+      <ConfirmDialogHost
+        dialogProps={
+          dialogProps?.children
+            ? {
+                ...dialogProps,
+                children: <fieldset className="min-w-0 space-y-3" disabled={dialogProps.loading}>{dialogProps.children}</fieldset>,
+              }
+            : dialogProps
+        }
+      />
     </div>
   )
 }

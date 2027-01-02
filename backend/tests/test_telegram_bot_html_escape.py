@@ -86,6 +86,7 @@ def test_admin_chat_reply_confirmation_escapes_the_username(db, monkeypatch):
 
 
 def test_approval_card_escapes_the_admin_username(db, monkeypatch):
+    monkeypatch.setattr("app.services.telegram_bot_handlers.menu._feature_on", lambda key: key == "user_provisioning")
     admin = User(id=1, username="a<b", password_hash="x", role=UserRole.admin, telegram_id="1")
     request = UserAccessRequest(
         request_type="add_config",
@@ -159,6 +160,7 @@ def test_new_message_card_escapes_subscriber_text_and_username(db, monkeypatch):
         return None
 
     monkeypatch.setattr(notify_module, "send_tg_message", fake_send)
+    monkeypatch.setattr(notify_module, "get_feature_service", lambda: SimpleNamespace(is_enabled=lambda _key: True))
     monkeypatch.setattr(notify_module, "write_admin_panel_notification", lambda *_a, **_k: None)
     monkeypatch.setattr(
         "app.services.admin_notify.get_feature_service",

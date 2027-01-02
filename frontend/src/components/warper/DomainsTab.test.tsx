@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useState } from 'react'
+import { StrictMode, useState } from 'react'
 import type { WarperDomainsResponse } from '@/types'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -63,6 +63,30 @@ afterEach(() => {
 })
 
 describe('DomainsTab черновик пользовательских доменов', () => {
+  it('повторный запуск эффектов не теряет уже загруженный список узла', async () => {
+    const { container } = render(
+      <StrictMode>
+        <DomainsTab health={HEALTH} initialDomains={{ user_text: 'node.example', domains: [] }} />
+      </StrictMode>,
+    )
+    await waitFor(() => expect(textarea(container).value).toBe('node.example'))
+    expect(api.getWarperDomains).not.toHaveBeenCalled()
+  })
+
+  it('не отправляет повторное переключение списка, пока не завершилось первое', async () => {
+    let finish!: () => void
+    api.setWarperDomainList.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({})
+    }))
+    render(<DomainsTab health={HEALTH} initialDomains={{ user_text: 'node.example', domains: [] }} />)
+    const toggle = screen.getAllByRole('switch')[0]
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    expect(api.setWarperDomainList).toHaveBeenCalledTimes(1)
+    finish()
+    await waitFor(() => expect(api.getWarperDomains).toHaveBeenCalled())
+  })
+
   it('переключатель встроенного списка не затирает несохранённый текст', async () => {
     const { container } = render(
       <DomainsTab health={HEALTH} initialDomains={{ user_text: 'a.com\n', domains: [], lists: { gemini: false, chatgpt: false } }} />,

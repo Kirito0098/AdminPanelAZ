@@ -192,12 +192,12 @@ export default function PanelResourceHistoryCharts({
 
   return (
     <div className="space-y-4">
-      <SettingsAlert variant="info" title="Что измеряется">
+      <details className="watch-source"><summary>Что входит в ресурсы панели</summary><SettingsAlert variant="info" title="Что измеряется">
         На машине контроллера (где запущена панель):{' '}
         <strong>процессы AdminPanelAZ</strong> — Backend (uvicorn), Nginx, при разработке также Vite (
         <code>npm run dev</code>). <strong>Итого</strong> — сумма этих процессов, не RAM всего сервера.{' '}
         <strong>Ресурсы хоста</strong> — CPU/RAM/диск всей машины. Снимки ~60 с, хранение 30 дней.
-      </SettingsAlert>
+      </SettingsAlert></details>
 
       <Card>
         <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">

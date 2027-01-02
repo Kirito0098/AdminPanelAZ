@@ -36,6 +36,7 @@ const api = vi.hoisted(() => ({
   getNeverConnectedClientTraffic: vi.fn(async () => ({ rows: [], summary: null })),
   getClientPolicies: vi.fn(async () => ({})),
   getTrafficChart: vi.fn(async () => ({ points: [] })),
+  getTrafficClientSessions: vi.fn(async () => ({ client: 'Client-A', by_source: [], total_sessions: 0 })),
 }))
 
 // Стабильные ссылки на моки хуков — новые объекты на каждый render
@@ -74,7 +75,7 @@ vi.mock('@/context/AuthContext', () => ({
   useAuth: () => ({ user: auth.user }),
 }))
 vi.mock('@/context/NodeContext', () => ({
-  useNode: () => ({ activeNode: nodeCtx.activeNode, loading: nodeCtx.loading }),
+  useNode: () => ({ activeNode: nodeCtx.activeNode, nodes: [NODE_A, NODE_B], loading: nodeCtx.loading }),
 }))
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({ isEnabled: () => false }),
@@ -123,6 +124,7 @@ vi.stubGlobal(
 )
 
 beforeEach(() => {
+  nodeCtx.activeNode = NODE_A
   api.resetTraffic.mockClear()
   api.deleteDeletedClientTraffic.mockClear()
   progress.inlineLabels.length = 0
@@ -157,9 +159,23 @@ describe('TrafficPage сброс статистики', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Сбросить' }))
 
     await waitFor(() => expect(api.resetTraffic).toHaveBeenCalledTimes(1))
-    expect(api.resetTraffic).toHaveBeenCalledWith('all')
+    expect(api.resetTraffic).toHaveBeenCalledWith('all', NODE_A.id)
     expect(progress.inlineLabels).toHaveLength(1)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it.each(['reset', 'delete'])('discards %s confirmation after automatic fallback', async (operation) => {
+    const view = renderPage()
+    if (operation === 'reset') await openResetDialog()
+    else {
+      fireEvent.click(await screen.findByLabelText('Удалить статистику ghost-ivan'))
+      await screen.findByRole('dialog')
+    }
+    switchActiveNode(view, NODE_B)
+    await screen.findByLabelText('Удалить статистику ghost-ivan')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.resetTraffic).not.toHaveBeenCalled()
+    expect(api.deleteDeletedClientTraffic).not.toHaveBeenCalled()
   })
 
   it('отмена закрытия диалога не сбрасывает статистику', async () => {
@@ -187,7 +203,7 @@ describe('TrafficPage удаление статистики удалённого
     fireEvent.click(within(dialog).getByRole('button', { name: 'Удалить' }))
 
     await waitFor(() => expect(api.deleteDeletedClientTraffic).toHaveBeenCalledTimes(1))
-    expect(api.deleteDeletedClientTraffic).toHaveBeenCalledWith('ghost-ivan')
+    expect(api.deleteDeletedClientTraffic).toHaveBeenCalledWith('ghost-ivan', NODE_A.id)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
@@ -299,6 +315,45 @@ describe('TrafficPage смена активного узла', () => {
 
     expect(api.getTrafficOverview).toHaveBeenCalledTimes(1)
     expect(settingsApi.getRetentionSettings).toHaveBeenCalledTimes(retentionRequests)
+  })
+
+  it.each([['7d', '7d'], ['90d', '90d'], ['all', 'retained']])('передаёт период %s из ссылки', async (period, range) => {
+    auth.user = { role: 'user' }
+    api.getTrafficChart.mockClear()
+    api.getTrafficClientSessions.mockClear()
+    const overview = overviewFor(1, 'Client-A')
+    overview.retention_days = 90
+    overview.rows.push({ ...clientRow('Client-A'), protocol_type: 'wireguard' })
+    api.getTrafficOverview.mockResolvedValue(overview)
+    api.getTrafficActiveClients.mockResolvedValue({ active_clients: [], node_id: 1 })
+    render(
+      <MemoryRouter initialEntries={[`/monitoring?tab=traffic&client=client-a&node=1&protocol=wireguard&period=${period}`]}>
+        <TrafficPage />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(api.getTrafficClientSessions).toHaveBeenCalledWith('Client-A', 'wireguard'))
+    expect(api.getTrafficOverview).toHaveBeenCalledWith(false, { period: range })
+    expect(api.getTrafficChart).toHaveBeenCalledWith('Client-A', { range, protocol: 'wireguard' })
+  })
+
+  it.each([
+    'node=2&protocol=openvpn',
+    'node=1&protocol=wireguard',
+  ])('не открывает трафик тёзки на другом узле или протоколе %s', async (target) => {
+    api.getTrafficChart.mockClear()
+    api.getClientPolicies.mockClear()
+    api.getTrafficOverview.mockResolvedValue(overviewFor(1, 'client-a'))
+    api.getTrafficActiveClients.mockResolvedValue({ active_clients: [], node_id: 1 })
+
+    render(
+      <MemoryRouter initialEntries={[`/monitoring?tab=traffic&client=client-a&${target}`]}>
+        <TrafficPage />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(api.getTrafficActiveClients).toHaveBeenCalled())
+    await screen.findByDisplayValue('client-a')
+    expect(api.getTrafficChart).not.toHaveBeenCalled()
+    expect(api.getClientPolicies).not.toHaveBeenCalled()
   })
 
   it('не показывает строки прежнего узла, если его ответ пришёл после ответа нового', async () => {

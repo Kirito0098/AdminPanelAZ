@@ -146,11 +146,11 @@ export default function CustomProviderWizardDialog({
   const resolvedKey = mode === 'custom' ? CUSTOM_PROVIDER_FILENAME : providerKey
 
   return (
-    <ConfirmDialog
+    <ConfirmDialog className="rt-modal rt-confirm"
       open={open}
       onOpenChange={onOpenChange}
-      title="Свои ASN/CIDR"
-      description="Записи попадут в SQLite CIDR БД. Затем выполните сборку (этап 2) и развёртывание — и включите провайдера на вкладке «Провайдеры»."
+      title="Добавить ASN или сеть"
+      description="Сначала записи сохранятся в базе. Чтобы отправить их на узлы, соберите списки и выполните развёртывание."
       confirmLabel="Добавить в БД"
       loading={loading}
       onConfirm={async () => {
@@ -162,7 +162,7 @@ export default function CustomProviderWizardDialog({
         })
       }}
     >
-      <div className="space-y-4 py-2">
+      <div className="rt-wizard space-y-4 py-2">
         <div className="space-y-2">
           <Label>Куда добавить</Label>
           <div className="grid gap-2 sm:grid-cols-2">
@@ -226,10 +226,10 @@ export default function CustomProviderWizardDialog({
         )}
 
         <div className="space-y-2">
-          <Label htmlFor="custom-cidrs">CIDR (по одному на строку)</Label>
+          <Label htmlFor="custom-cidrs">CIDR · сети IPv4</Label>
           <Textarea
             id="custom-cidrs"
-            rows={5}
+            rows={3}
             placeholder={'203.0.113.0/24\n198.51.100.0/24'}
             value={cidrsText}
             onChange={(e) => setCidrsText(e.target.value)}
@@ -240,7 +240,7 @@ export default function CustomProviderWizardDialog({
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="custom-asns">ASN (AS12345 или 12345)</Label>
+          <Label htmlFor="custom-asns">Номера сетей (ASN)</Label>
           <Textarea
             id="custom-asns"
             rows={3}

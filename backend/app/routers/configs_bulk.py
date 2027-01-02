@@ -38,6 +38,7 @@ def bulk_config_operation(
             renew_cert_days=payload.renew_cert_days if payload.renew_cert_days is not None else 3650,
             owner_id=payload.owner_id,
             actor=admin,
+            expected=payload.expected,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

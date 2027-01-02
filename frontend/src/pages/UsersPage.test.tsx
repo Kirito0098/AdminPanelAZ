@@ -18,6 +18,7 @@ const api = vi.hoisted(() => {
 })
 
 const usersApi = vi.hoisted(() => ({
+  previewUserDelete: vi.fn(async () => ({revision:'abc',remove:2,transfer:0,nodes:1,planned:0})),
   approveRequest: vi.fn(),
   createProvisionedUser: vi.fn(),
   createUserFromExisting: vi.fn(),
@@ -274,21 +275,24 @@ describe('UsersPage: деструктив из списка подтвержда
   it('удаление спрашивает последствие и удаляет только после подтверждения', async () => {
     renderPage()
 
-    expect(await screen.findByRole('button', { name: 'Удалить andrew' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Удалить andrew' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Вид карточками' }))
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Действия andrew' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Удалить' }))
 
     const dialog = await screen.findByRole('dialog')
     expect(usersApi.deleteProvisionedUser).not.toHaveBeenCalled()
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Удалить' }))
 
-    await waitFor(() => expect(usersApi.deleteProvisionedUser).toHaveBeenCalledWith(1, true))
+    await waitFor(() => expect(usersApi.deleteProvisionedUser).toHaveBeenCalledWith(1, true,'abc'))
   })
 
   it('сброс трафика называет последствие, «Отмена» ничего не сбрасывает', async () => {
     renderPage()
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Сбросить счётчик трафика andrew' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Вид карточками' }))
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Действия andrew' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Сбросить трафик' }))
     const dialog = await screen.findByRole('dialog')
     expect(usersApi.resetUserTrafficCounter).not.toHaveBeenCalled()
 

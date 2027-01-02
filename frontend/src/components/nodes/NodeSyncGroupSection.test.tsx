@@ -146,12 +146,14 @@ describe('NodeSyncGroupSection: смена primary не оставляет ег�
       target: { value: 'ovpn.example.com' },
     })
 
+    fireEvent.click(screen.getByRole('button', { name: 'Далее' }))
     fireEvent.click(screen.getByRole('button', { name: 'replica-11' }))
     fireEvent.click(screen.getByRole('button', { name: 'replica-12' }))
 
     // primary по умолчанию 10; меняем на 11, который уже отмечен репликой.
     fireEvent.change(primarySelect(), { target: { value: '11' } })
 
+    fireEvent.click(screen.getByRole('button', { name: 'Далее' }))
     fireEvent.click(screen.getByRole('button', { name: 'Создать' }))
 
     await waitFor(() => expect(api.createNodeSyncGroup).toHaveBeenCalledTimes(1))
@@ -175,7 +177,7 @@ describe('NodeSyncGroupSection: формат домена до отправки'
     })
 
     expect(screen.getByRole('alert')).toBeTruthy()
-    expect((screen.getByRole('button', { name: 'Создать' }) as HTMLButtonElement).disabled).toBe(
+    expect((screen.getByRole('button', { name: 'Далее' }) as HTMLButtonElement).disabled).toBe(
       true,
     )
   })
@@ -192,7 +194,7 @@ describe('NodeSyncGroupSection: формат домена до отправки'
       target: { value: 'ovpn.example.com' },
     })
 
-    expect((screen.getByRole('button', { name: 'Создать' }) as HTMLButtonElement).disabled).toBe(
+    expect((screen.getByRole('button', { name: 'Далее' }) as HTMLButtonElement).disabled).toBe(
       false,
     )
   })
@@ -362,6 +364,8 @@ describe('NodeSyncGroupSection: legacy-группа с одним доменом
     expect(wireguardInput.value).toBe('')
 
     fireEvent.change(screen.getByLabelText('Название группы'), { target: { value: 'EU-HA 2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Далее' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Далее' }))
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
 
     await waitFor(() => expect(api.updateNodeSyncGroup).toHaveBeenCalledTimes(1))
@@ -457,10 +461,12 @@ describe('NodeSyncGroupSection: offline-участники в редактиро
     render(<NodeSyncGroupSection nodes={mixedNodes} groupsLoaded initialGroups={[group]} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Изменить' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Далее' }))
     const offlineReplica = await screen.findByRole('button', {
       name: /replica-11.*Не в сети/i,
     })
     fireEvent.click(offlineReplica)
+    fireEvent.click(screen.getByRole('button', { name: 'Далее' }))
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
 
     await waitFor(() =>
@@ -491,6 +497,7 @@ describe('NodeSyncGroupSection: offline-участники в редактиро
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Изменить' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Далее' }))
     const select = primarySelect()
     const option = Array.from(select.options).find((item) => item.value === '10')
 
@@ -505,7 +512,9 @@ describe('NodeSyncGroupSection: первая синхронизация ново
     fireEvent.click(screen.getByRole('button', { name: /Создать группу/ }))
     fireEvent.change(screen.getByLabelText('Название группы'), { target: { value: 'EU-HA' } })
     fireEvent.change(screen.getByLabelText('Домен OpenVPN'), { target: { value: 'ovpn.example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Далее' }))
     fireEvent.click(screen.getByRole('button', { name: 'replica-12' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Далее' }))
     fireEvent.click(screen.getByRole('button', { name: 'Создать' }))
 
     const confirm = await screen.findByRole('button', { name: 'Синхронизировать' })

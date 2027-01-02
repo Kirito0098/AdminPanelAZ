@@ -12,7 +12,7 @@ export default function MiniPageHeader({ title, subtitle, onRefresh, refreshing 
   return (
     <div className="tg-mini-dashboard-toolbar">
       <div className="min-w-0">
-        <h2 className="tg-mini-page-title">{title}</h2>
+        <h1 className="tg-mini-page-title">{title}</h1>
         {subtitle && <p className="tg-mini-muted text-xs">{subtitle}</p>}
       </div>
       {onRefresh && (
@@ -20,7 +20,7 @@ export default function MiniPageHeader({ title, subtitle, onRefresh, refreshing 
           type="button"
           variant="outline"
           size="sm"
-          className="min-w-[44px] shrink-0"
+          className="min-h-[44px] min-w-[44px] shrink-0"
           disabled={refreshing}
           onClick={onRefresh}
         >

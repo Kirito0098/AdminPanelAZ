@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from sqlalchemy.orm import Session
 
@@ -27,7 +27,8 @@ from app.services.telegram_bot_handlers.base import is_admin, resolve_user
 from app.services.telegram_bot_handlers.menu_matrix import action_available
 from app.services.telegram_widgets.access_request import widgets_enabled
 from app.services.telegram_widgets.common import apply_state, state_text
-from app.services.user_access_requests import PENDING_REQUEST_TTL_DAYS
+from app.services import telegram_bot_i18n_guest as guest_copy
+from app.services.user_access_requests import guest_request, guest_request_status, pending_guest_request, pending_requests
 from app.services.user_closed_access import access_label
 
 logger = logging.getLogger(__name__)
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 KIND_HUB = "hub"
 _VIEWS = frozenset(
     {
-        "menu", "status", "traffic", "requests", "configs",
+        "menu", "guide", "status", "traffic", "requests", "configs",
         "nodes", "more", "cidr", "warper", "awg2", "help", "link",
     }
 )
@@ -46,50 +47,60 @@ _KIND_CODES = {"new_user": "nu", "add_config": "ac", "extend_access": "ex"}
 # Снимки, которые ходят на узел/Telegram, строятся вне bot-loop в своей сессии.
 _SNAPSHOT_TIMEOUT_SECONDS = 15.0
 _SNAPSHOT_KEYS = {"status": "st", "traffic": "tr", "configs": "cf", "warper": "wp", "awg2": "aw"}
-_VIEW_FEATURE = {"nodes": "nodes", "cidr": "routing", "warper": "warper", "awg2": "awg2"}
+_VIEW_FEATURE = {
+    "nodes": "nodes",
+    "cidr": "routing",
+    "warper": "warper",
+    "awg2": "awg2",
+    "requests": "user_provisioning",
+}
 
 # HTML неизменен после отправки; всё изменяемое — в chatData. Кнопки рисуются
 # из состояния (сервер присылает готовый список), поэтому один шаблон на все роли.
 HUB_HTML = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
-body{margin:0;padding:10px 12px;font-size:15px}
+*{box-sizing:border-box}
+body{background:var(--tg-theme-bg-color,#101012);margin:0;padding:8px 10px;color:var(--tg-theme-text-color,#f4f4f5);font:14px/1.35 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 p{margin:0}
-.h{display:flex;align-items:baseline;gap:8px;margin:2px 0 8px}
+button{color:inherit;background:none;border:0;font:inherit;min-height:44px;min-width:44px}
+button:active{opacity:.7}
+button:focus-visible{outline:2px solid var(--tg-theme-button-color,#ff873e);outline-offset:-2px}
+.h,.item,.kv,.req,.nav,.kpi{display:flex;align-items:center;gap:8px}
+.h{margin-bottom:6px;min-height:32px}
 .h b{font-size:17px}
-.h span{color:var(--tg-theme-hint-color);font-size:12px;margin-left:auto}
-.list{border-radius:10px;overflow:hidden;background:var(--tg-theme-secondary-bg-color)}
-.item{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;background:transparent;border:0;border-top:1px solid var(--tg-theme-section-separator-color);color:var(--tg-theme-text-color);font:inherit;text-align:left}
-.item:first-child{border-top:0}
+.h span,.sub,.kpi span,.rt{color:var(--tg-theme-hint-color,#aaaab4);font-size:12px}
+.h span{margin-left:auto;text-align:right}
+.h button{font-size:22px;color:var(--tg-theme-link-color,#ff873e)}
+.list,.card,.nav button{background:var(--tg-theme-secondary-bg-color,#19191c);border-radius:12px;overflow:hidden}
+.list+.list,.nav{margin-top:8px}
+.item,.kv,.req{width:100%;padding:9px 12px;text-align:left}
+.list>*+*{border-top:1px solid var(--tg-theme-section-separator-color,#303034)}
 .item:active{background:rgba(127,127,127,.14)}
-.ic{width:20px;text-align:center;flex:none}
-.lb{flex:1;min-width:0;display:block}
-.nm{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sub{display:block;font-size:12px;color:var(--tg-theme-hint-color);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rt{color:var(--tg-theme-hint-color);font-size:16px;flex:none}
-.badge{background:var(--tg-theme-button-color);color:var(--tg-theme-button-text-color);border-radius:9px;padding:1px 7px;font-size:12px;font-weight:600;flex:none}
-.card{background:var(--tg-theme-secondary-bg-color);border-radius:10px;padding:12px 14px;margin-bottom:8px}
-.kpi{display:flex;gap:14px}
-.kpi div{flex:1;min-width:0}
-.kpi b{display:block;font-size:20px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.kpi span{color:var(--tg-theme-hint-color);font-size:12px}
-.kv{display:flex;gap:10px;padding:9px 12px;border-top:1px solid var(--tg-theme-section-separator-color)}
-.kv:first-child{border-top:0}
-.kv span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.kv b{font-weight:600;flex:none}
-.req{display:flex;align-items:center;gap:8px;padding:9px 12px;border-top:1px solid var(--tg-theme-section-separator-color)}
-.req:first-child{border-top:0}
-.req .lb{flex:1;min-width:0}
-.ok,.no{border:0;border-radius:8px;padding:6px 10px;font:inherit;font-weight:600;background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color);flex:none}
-.ok{background:var(--tg-theme-button-color);color:var(--tg-theme-button-text-color)}
-.no{color:var(--tg-theme-destructive-text-color)}
-.nav{display:flex;gap:8px;margin-top:8px}
-.nav button{flex:1;padding:10px;border:0;border-radius:10px;background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color);font:inherit;font-size:14px}
-.nav button:active{opacity:.7}
-.nav .primary{background:var(--tg-theme-button-color);color:var(--tg-theme-button-text-color);font-weight:600}
-.err{color:var(--tg-theme-destructive-text-color);font-size:13px;min-height:16px;margin-top:6px}
+.ic{width:20px;text-align:center;flex:none;color:var(--tg-theme-link-color,#ff873e)}
+.lb,.kv span,.kpi div,.nav button{flex:1;min-width:0}
+.nm,.sub,.h span,.kv span,.kpi b{display:block;overflow-wrap:anywhere}
+.nm,.ok,.no,.nav .primary{font-weight:600}
+.rt{font-size:18px}
+.badge,.ok,.nav .primary{background:var(--tg-theme-button-color,#ff873e);color:var(--tg-theme-button-text-color,#141415)}
+.badge{border-radius:20px;min-width:22px;padding:0 6px;font-size:12px;line-height:22px;text-align:center;font-weight:600}
+.card{padding:12px;margin-bottom:8px}
+.kpi b{font-size:18px}
+.kv b{text-align:right;max-width:65%;overflow-wrap:anywhere}
+.ok,.no{border-radius:9px;padding:6px}
+.no,.err{color:var(--tg-theme-destructive-text-color,#ff7575)}
+.err{font-size:13px;margin-top:6px}
+.err:empty{display:none}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.grid .item{border-radius:11px;background:var(--tg-theme-secondary-bg-color,#19191c);font-size:13px;padding:10px 8px;gap:6px}
+.grid .item:last-child:nth-child(odd){grid-column:span 2}
+.grid .rt{display:none}
+.grid .item:has(.badge){display:grid;grid-template-columns:1fr auto}
+.grid .item:has(.badge) .lb{grid-area:2/1/3/3}
+.item[data-a="a:connect"],.item[data-a="a:request_access"]{background:var(--tg-theme-button-color,#ff873e);color:var(--tg-theme-button-text-color,#141415)}
+.item[data-a="a:connect"] span,.item[data-a="a:request_access"] span{color:inherit}
 </style></head><body>
 <div id="v"></div>
-<p class="err" id="e"></p>
+<p class="err" id="e" role="alert"></p>
 <script>
 (function () {
   var W = window.TelegramWidget;
@@ -121,12 +132,43 @@ p{margin:0}
   function kv(l, v) {
     return '<div class="kv"><span>' + esc(l) + "</span><b>" + esc(v) + "</b></div>";
   }
+  var icons = {
+    access:"M4 10H20V22H4ZM7 10V7A5 5 0 0 1 17 7V10M12 15V17",
+    support_history:"M3 14V11A9 9 0 0 1 21 11V17Q21 21 14 21M3 11H7V17H3ZM17 11H21V17H17Z",
+    connect:"M8 3V8M16 3V8M5 8H19V12A7 7 0 0 1 5 12ZM12 19V22",
+    renew:"M20 9A9 9 0 1 0 20 16M20 3V9H14M12 7V12L15 14",
+    subscribers:"M2 21V19Q2 14 9 14T16 19V21M13 7A4 4 0 1 1 5 7A4 4 0 1 1 13 7M17 4Q23 7 17 10M18 14Q22 15 22 20",
+    summary:"M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z",
+    devices:"M13 17H2V3H20V7M6 21H11M9 17V21M15 10H22V22H15Z",
+    guide:"M12 5Q7 2 2 5V20Q7 17 12 20Q17 17 22 20V5Q17 2 12 5V20",
+    requests:"M3 4H21V20H3ZM3 13H8L10 16H14L16 13H21",
+    status:"M2 12H7L10 3L14 21L17 12H22",
+    configs:"M3 5H10L12 8H21V20H3ZM3 11H21",
+    nodes:"M3 3H21V10H3ZM3 14H21V21H3ZM7 6H8M7 17H8",
+    traffic:"M4 20V12M12 20V4M20 20V8",
+    settings:"M3 6H8M12 6H21M3 17H14M18 17H21M8 4H12V8H8ZM14 15H18V19H14Z",
+    more:"M5 12H5.1M12 12H12.1M19 12H19.1",
+    help:"M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12M9 9A3 3 0 1 1 13 12L12 14M12 17H12.1",
+    request_more_config:"M12 4V20M4 12H20",
+    request_access:"M12 4V20M4 12H20",
+    inbox:"M3 4H21V17H10L4 21V17H3ZM7 9H17M7 12H13",
+    admin_chat:"M3 4H21V17H10L4 21V17H3Z",
+    pay_request:"M2 5H22V19H2ZM2 10H22M6 15H9",
+    redeem_unlock:"M12 10A5 5 0 1 1 10 7L16 1H22V6H19V9H16L14 11Z",
+    link:"M10 14L14 10M8 11L5 14A4 4 0 0 0 11 20L14 17M10 7L13 4A4 4 0 0 1 19 10L16 13",
+    portal:"M10 4H4V20H20V14M13 3H21V11M21 3L11 13"
+  };
+  function glyph(action, fallback) {
+    var path = icons[action.slice(2)];
+    return path ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" ' +
+      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="' + esc(path) + '"/></svg>' : esc(fallback);
+  }
   function rowItem(icon, title, sub, action, right, badge) {
     return '<button class="item" data-a="' + esc(action) + '">' +
-      '<span class="ic">' + esc(icon) + "</span>" +
+      '<span class="ic" aria-hidden="true">' + glyph(action, icon) + "</span>" +
       '<span class="lb"><span class="nm">' + esc(title) + "</span>" +
       (sub ? '<span class="sub">' + esc(sub) + "</span>" : "") + "</span>" +
-      (badge ? '<span class="badge">' + esc(badge) + "</span>" : "") +
+      (badge || badge === 0 ? '<span class="badge">' + esc(badge) + "</span>" : "") +
       (right ? '<span class="rt">' + esc(right) + "</span>" : "") + "</button>";
   }
   function nav(extra) {
@@ -138,22 +180,35 @@ p{margin:0}
     if (g === "pending") { return "ожидает решения"; }
     if (g === "approved") { return "доступ выдан"; }
     if (g === "rejected") { return "заявка отклонена"; }
-    if (g === "expired") { return "заявка истекла — подайте новую"; }
+    if (g === "expired") { return "срок заявки истёк"; }
+    if (g === "cancelled") { return "заявка отменена"; }
     return "заявки нет";
   }
   function menu(d) {
-    var items = d.m || [];
-    var rows = items.map(function (it) {
-      return rowItem(it[0], it[1], "", it[2], "", it[3] || "");
-    }).join("");
-    var meta = d.r === "admin" ? "админ" : d.r === "user" ? "абонент" : "гость";
-    return head("Меню", (d.n ? d.n + " · " : "") + meta) +
-      '<div class="list">' + rows + "</div>";
+    var role = d.r === "admin" ? "Администратор" : d.r === "user" ? "Абонент" : "Добро пожаловать!";
+    var primary = "", other = "";
+    (d.m || []).forEach(function (it) {
+      var a = it[2], sub = "", count = it[3];
+      if (a === "r" || (d.g === "none" && a === "v:status")) { return; }
+      if (a === "v:traffic" && d.u) { sub = d.u.usage; }
+      if (a === "v:nodes" && d.ns) { sub = d.ns; }
+      if (a === "v:status" || a === "a:access") { sub = d.u ? d.u.until : d.g ? guestLine(d.g) : ""; }
+      if (a === "v:configs" && d.u) { count = d.u.c; }
+      var item = rowItem(it[0], it[1], sub, a, "›", count || null);
+      if (d.r === "admin") { primary += item; }
+      else if (["a:portal","a:devices","a:support_history","v:more","v:help"].indexOf(a) >= 0) { other += item; }
+      else { primary += item; }
+    });
+    return '<div class="h"><b>' + role + '</b><span>' + esc(d.n) + '</span>' +
+      '<button data-a="r" aria-label="Обновить">↻</button></div>' +
+      '<div class="' + (d.r === "admin" ? "grid" : "list") + '">' + primary + '</div>' +
+      (other ? '<div class="list">' + other + '</div>' : "");
   }
   function status(d) {
     if (d.r === "guest") {
       return head("Статус заявки", "") +
-        '<div class="list">' + kv("Заявка", guestLine(d.g)) + "</div>" + nav();
+        '<div class="list">' + kv("Заявка", d.reason || guestLine(d.g)) +
+          (d.gi ? rowItem("×", "Отменить заявку", "", "a:cancel_request:" + d.gi, "›") : "") + "</div>" + nav();
     }
     if (d.r === "user") {
       return head("Мой доступ", d.n || "") +
@@ -186,28 +241,31 @@ p{margin:0}
     var rows = q.map(function (it) {
       return '<div class="req"><span class="lb"><span class="nm">' + esc(it.n) + "</span>" +
         '<span class="sub">' + esc(CLOSE[it.k] || "") + " · " + esc(it.m) + ' мин</span></span>' +
-        '<button class="ok" data-a="q:a:' + it.i + '">' + (it.k === "ex" ? "30д" : "✓") + "</button>" +
-        '<button class="no" data-a="q:r:' + it.i + '">✕</button></div>';
+        '<button aria-label="Открыть заявку ' + esc(it.n) + '" data-a="q:view:' + it.i + '">Открыть</button></div>';
     }).join("");
-    return head("Заявки", q.length + " ждут") + '<div class="list">' + rows + "</div>" + nav();
+    return head("Заявки", "Показано · " + q.length) + '<div class="list">' + rows + "</div>" +
+      nav('<button data-a="a:requests">Все заявки</button>');
   }
   function configs(d) {
     var c = d.cf;
+    if (!c && d.u && d.u.c) {
+      return head("Конфиги", "") + '<p class="sub">Список не загрузился. Нажмите «Обновить».</p>' + nav();
+    }
     if (!c || !c.c || !c.c.length) {
-      return head("Конфиги", "") + '<p class="sub">Конфигов нет</p>' + nav();
+      return head("Конфиги", "") + '<p class="sub">У вас пока нет конфигураций VPN. Откройте «Устройства», чтобы запросить конфигурацию.</p>' + nav();
     }
     var rows = c.c.map(function (it) {
-      return '<button class="item" data-a="a:cfg:' + it.i + '">' +
+      return (d.ro ? '<div class="item">' : '<button class="item" data-a="a:cfg:' + it.i + '">') +
         '<span class="ic">📄</span>' +
         '<span class="lb"><span class="nm">' + esc(it.n) + '</span>' +
         '<span class="sub">' + esc(it.p) + " · " + esc(it.t) + '</span>' +
         '<span class="sub">' + esc(it.nd) + (it.d ? " · до " + esc(it.d) : "") + "</span></span>" +
-        '<span class="rt">›</span></button>';
+        (d.ro ? '</div>' : '<span class="rt">›</span></button>');
     }).join("");
     var more = c.n > c.c.length
       ? '<p class="sub" style="padding:6px 2px">Показаны ' + c.c.length + " из " + c.n + "</p>" : "";
     return head("Конфиги", c.n + " шт") + '<div class="list">' + rows + "</div>" + more +
-      '<div class="nav"><button data-a="a:configs">Все конфиги</button>' +
+      '<div class="nav">' + (d.ro ? '' : '<button data-a="a:configs">Все конфиги</button>') +
       '<button data-a="v:menu">← Меню</button></div>';
   }
   function cidr(d) {
@@ -244,7 +302,7 @@ p{margin:0}
     return head(title, meta) + '<div class="list">' + rows + "</div>" + nav();
   }
   function more(d) { return listView("Ещё", "админ", d.mm); }
-  function help(d) { return listView("Помощь", "команды", d.hm); }
+  function help(d) { return listView("Помощь", "/help", d.hm); }
   function link(d) {
     if (d.r !== "guest") {
       return head("Привязка Telegram", "") + '<div class="list">' +
@@ -258,8 +316,16 @@ p{margin:0}
     if (!c || !c.c || !c.c.length) {
       return head("Узлы", "") + '<p class="sub">Узлов нет</p>' + nav();
     }
-    var icons = {on: "🟢", off: "🔴", unk: "🟡"};
-    var labels = {on: "online", off: "offline", unk: "неизвестно"};
+    var icons = {
+    access:"M4 10H20V22H4ZM7 10V7A5 5 0 0 1 17 7V10M12 15V17",
+    support_history:"M3 14V11A9 9 0 0 1 21 11V17Q21 21 14 21M3 11H7V17H3ZM17 11H21V17H17Z",
+    connect:"M8 3V8M16 3V8M5 8H19V12A7 7 0 0 1 5 12ZM12 19V22",
+    renew:"M20 9A9 9 0 1 0 20 16M20 3V9H14M12 7V12L15 14",
+    subscribers:"M2 21V19Q2 14 9 14T16 19V21M13 7A4 4 0 1 1 5 7A4 4 0 1 1 13 7M17 4Q23 7 17 10M18 14Q22 15 22 20",
+    summary:"M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z",
+    devices:"M13 17H2V3H20V7M6 21H11M9 17V21M15 10H22V22H15Z",
+    guide:"M12 5Q7 2 2 5V20Q7 17 12 20Q17 17 22 20V5Q17 2 12 5V20",on: "🟢", off: "🔴", unk: "🟡"};
+    var labels = {on: "в сети", off: "не в сети", unk: "неизвестно"};
     var rows = c.c.map(function (it) {
       return rowItem(icons[it.s] || icons.unk, it.n,
         labels[it.s] || labels.unk, "a:nd:" + it.i, it.a ? "★" : "›");
@@ -274,6 +340,7 @@ p{margin:0}
     var d = state();
     var v = d.v || "menu";
     if (v === "status") { ROOT.innerHTML = status(d); }
+    else if (v === "guide") { ROOT.innerHTML = head("Как подключиться","") + '<p>' + esc(d.guide) + '</p>' + nav(); }
     else if (v === "traffic") { ROOT.innerHTML = traffic(d); }
     else if (v === "requests") { ROOT.innerHTML = requests(d); }
     else if (v === "configs") { ROOT.innerHTML = configs(d); }
@@ -319,6 +386,10 @@ p{margin:0}
 </body></html>"""
 
 
+# Keep the inline document small without compressing spaces inside labels.
+HUB_HTML = "".join(line.strip() for line in HUB_HTML.splitlines())
+
+
 def _role(user: User | None) -> str:
     if user is None:
         return "guest"
@@ -331,12 +402,12 @@ def _view_enabled(view: str) -> bool:
 
 
 def _view_allowed(role: str, view: str) -> bool:
+    if view == "guide":
+        return role == "guest"
     if view in ("menu", "status", "help", "link"):
         return True
     if view == "traffic":
         return role in ("admin", "user")
-    if view == "requests":
-        return role == "admin"
     if view == "configs":
         return role == "user"
     if view == "more":
@@ -346,42 +417,16 @@ def _view_allowed(role: str, view: str) -> bool:
     return False
 
 
-def _pending_cutoff() -> datetime:
-    return datetime.utcnow() - timedelta(days=PENDING_REQUEST_TTL_DAYS)
-
-
 def _pending_count(db: Session) -> int:
-    return (
-        db.query(UserAccessRequest)
-        .filter(
-            UserAccessRequest.status == "pending",
-            UserAccessRequest.created_at >= _pending_cutoff(),
-        )
-        .count()
-    )
+    return pending_requests(db).count()
 
 
 def _guest_status(db: Session, telegram_id: str) -> str:
-    row = (
-        db.query(UserAccessRequest)
-        .filter(UserAccessRequest.telegram_id == str(telegram_id))
-        .order_by(UserAccessRequest.id.desc())
-        .first()
-    )
-    return row.status if row is not None else "none"
+    return guest_request_status(guest_request(db, telegram_id))
 
 
 def _queue_snapshot(db: Session) -> list[dict]:
-    rows = (
-        db.query(UserAccessRequest)
-        .filter(
-            UserAccessRequest.status == "pending",
-            UserAccessRequest.created_at >= _pending_cutoff(),
-        )
-        .order_by(UserAccessRequest.created_at.asc())
-        .limit(_MAX_QUEUE)
-        .all()
-    )
+    rows = pending_requests(db).order_by(UserAccessRequest.created_at.asc()).limit(_MAX_QUEUE).all()
     now = datetime.utcnow()
     items: list[dict] = []
     for row in rows:
@@ -436,7 +481,13 @@ def _traffic_view(db: Session, user: User) -> dict | None:
 def _user_summary(db: Session, user: User) -> dict:
     from app.services.telegram_bot_data import list_user_configs
 
+    from app.services.traffic_limit import human_bytes
+    from app.services.user_traffic_limit import user_consumed_bytes
+
+    limit = getattr(user, "traffic_limit_bytes", None)
+    usage = f"{human_bytes(user_consumed_bytes(user))} из {human_bytes(limit)}" if limit else ""
     return {
+        "usage": usage,
         "c": len(list_user_configs(db, user)),
         "until": access_label(user),
     }
@@ -573,41 +624,54 @@ def _awg2_view(db: Session) -> dict | None:
     }
 
 
-def _help_items(db: Session, role: str) -> list[list[str]]:
-    if role == "admin":
-        items = [
-            ["🏠", "/start — меню", "a:home"],
-            ["📈", "/traffic — трафик", "v:traffic"],
-            ["📁", "/configs — конфиги", "a:configs"],
-            ["🖥", "/nodes — узлы", "v:nodes"],
-            ["⚙️", "/settings — настройки", "a:settings"],
-        ]
-        if not _view_enabled("nodes"):
-            items = [item for item in items if item[2] != "v:nodes"]
-        if _feature_on("client_portal"):
-            items.append(["🔗", "/portal — ссылка портала", "a:portal"])
-        if _view_enabled("cidr"):
-            items.append(["🗂", "/cidr — CIDR", "v:cidr"])
-        if _view_enabled("warper"):
-            items.append(["🌐", "/warper — WARP", "v:warper"])
-        if _view_enabled("awg2"):
-            items.append(["🛡️", "/awg2 — AWG 2.0", "v:awg2"])
-        if _feature_on("unlock_codes"):
-            items.append(["🎟", "/unlock — коды", "a:unlock"])
-        return items
-    if role == "user":
-        items = [
-            ["🏠", "/start — меню", "a:home"],
-            ["📈", "/traffic — трафик", "v:traffic"],
-            ["📁", "/myconfigs — конфиги", "v:configs"],
-        ]
-        if _feature_on("client_portal"):
-            items.insert(3, ["🔗", "/portal — ссылка портала", "a:portal"])
-        return items
-    items = [["🏠", "/start — меню", "a:home"]]
-    if _accept_requests(db):
-        items.append(["📝", "Запросить доступ", "a:request_access"])
-    items.append(["🔗", "/link <код> — привязка", "v:link"])
+def _help_items(db: Session, role: str, *, guest_status: str = "none") -> list[list[str]]:
+    from html import unescape
+
+    from app.services.telegram_bot_commands import FEATURE_BY_COMMAND
+
+    commands = {"admin": i18n.BOT_COMMANDS_ADMIN, "user": i18n.BOT_COMMANDS_USER}.get(role, i18n.BOT_COMMANDS_PUBLIC)
+    # The widget is already the help screen. /config needs an argument typed in chat.
+    destinations = {
+        "start": ("🏠", "a:home"),
+        "status": ("📊", "a:access" if role == "user" else "v:status"),
+        "requests": ("📥", "v:requests"),
+        "inbox": ("✉️", "a:inbox"),
+        "configs": ("📁", "a:configs"),
+        "myconfigs": ("📁", "v:configs"),
+        "config": ("🔍", "a:configs" if role == "admin" else "v:configs"),
+        "traffic": ("📈", "v:traffic"),
+        "nodes": ("🖥", "v:nodes"),
+        "cidr": ("🗂", "v:cidr"),
+        "warper": ("🌐", "v:warper"),
+        "awg2": ("🛡️", "v:awg2"),
+        "unlock": ("🎟", "a:unlock"),
+        "portal": ("🔗", "a:portal"),
+        "settings": ("⚙️", "a:settings"),
+        "admin": ("✉️", "a:admin_chat"),
+        "link": ("🔗", "v:link"),
+    }
+    # Keep labels short enough for chat_data, including a long username.
+    short = {
+        "start": "меню", "status": "статус" if role == "admin" else "доступ",
+        "requests": "заявки", "inbox": "обращения", "configs": "конфиги", "config": "поиск",
+        "traffic": "трафик", "nodes": "узлы", "cidr": "списки", "warper": "AZ-WARP",
+        "awg2": "AWG 2.0", "unlock": "ключи", "portal": "портал", "settings": "настройки",
+        "link": "привязка",
+    }
+    items = []
+    for command, description in commands:
+        if command == "link" and role != "guest":
+            continue
+        feature = FEATURE_BY_COMMAND.get(command)
+        if command not in destinations or (feature and not _feature_on(feature)):
+            continue
+        icon, target = destinations[command]
+        args = unescape(i18n.HELP_ARGUMENTS.get(command, ""))
+        items.append([icon, f"/{command}{args} — {short.get(command, description)}", target])
+    if role == "guest" and guest_status == "pending":
+        items.append(["📋", "Статус заявки", "v:status"])
+    elif role == "guest" and _accept_requests(db):
+        items.append(["📝", "Получить доступ", "a:request_access"])
     return items
 
 
@@ -625,43 +689,51 @@ def _more_items() -> list[list[str]]:
     return items
 
 
-def _menu_items(db: Session, role: str, pending: int) -> list[list[str]]:
+def _menu_items(
+    db: Session, role: str, pending: int, *, guest_status: str = "none"
+) -> list[list[str | int]]:
+    items: list[list[str | int]] = []
     if role == "admin":
-        items = [
-            ["📊", "Статус", "v:status"],
-            ["📈", "Трафик", "v:traffic"],
-            ["📥", "Заявки", "v:requests", pending],
-            ["📁", "Конфиги", "a:configs"],
-            ["🖥", "Узлы", "v:nodes"],
-        ]
-        if _feature_on("client_portal"):
-            items.append(["🔗", "Портал", "a:portal"])
-        items.append(["⚙️", "Настройки", "a:settings"])
-        items.append(["⋯", "Ещё", "v:more"])
-        items.append(["❓", "Помощь", "v:help"])
-        return [item for item in items if item[2] != "v:nodes" or _view_enabled("nodes")]
-    if role == "user":
-        items = [
-            ["📈", "Трафик", "v:traffic"],
-            ["📁", "Конфиги", "v:configs"],
-            ["🔐", "Мой доступ", "v:status"],
-        ]
-        if _feature_on("client_portal"):
-            items.append(["🔗", "Портал", "a:portal"])
-        if _feature_on("unlock_codes"):
-            items.append(["🎟", "Продлить по ключу", "a:redeem_unlock"])
-        items.append(["➕", "Запросить ещё конфиг", "a:request_more_config"])
-        # Оплата по чеку не зависит от приёма новых заявок.
-        items.append(["💳", "Оплатить (чек)", "a:pay_request"])
+        if _view_enabled("requests"):
+            items.append(["📥", "Заявки", "v:requests", pending])
         if _feature_on("user_messaging"):
-            items.append(["✉️", "Написать администратору", "a:admin_chat"])
-        items.append(["❓", "Помощь", "v:help"])
-        return items
-    items = []
-    if _accept_requests(db):
-        items.append(["📝", "Запросить доступ", "a:request_access"])
-    items.append(["🔗", "Привязать код", "v:link"])
-    items.append(["🔄", "Обновить статус", "r"])
+            from app.services.user_messages import unread_total
+
+            items.append(["✉️", "Обращения", "a:inbox", unread_total(db)])
+        items.append(["📊", "Сводка", "a:summary"])
+        if _feature_on("user_provisioning"):
+            items.append(["👥", "Абоненты", "a:subscribers"])
+        items.append(["📊", "Статус", "v:status"])
+        items.append(["📁", "Конфиги", "a:configs"])
+        if _view_enabled("nodes"):
+            items.append(["🖥", "Узлы", "v:nodes"])
+        items.append(["📈", "Трафик", "v:traffic"])
+        items.append(["⚙️", "Настройки", "a:settings"])
+        if _feature_on("client_portal"):
+            items.append(["🔗", "Портал", "a:portal"])
+        items.append(["⋯", "Ещё", "v:more"])
+    elif role == "user":
+        items = []
+        if _feature_on("qr_downloads"):
+            items.append(["🔌", "Подключить VPN", "a:connect"])
+        items += [
+            ["🔐", "Мой доступ", "a:access"],
+            ["📁", "Мои конфиги", "v:configs"],
+            ["📈", "Трафик", "v:traffic"],
+            ["🎟", "Продлить", "a:renew"],
+            ["📱", "Устройства", "a:devices"],
+        ]
+        if _feature_on("client_portal"):
+            items.append(["🔗", "Портал", "a:portal"])
+        if _feature_on("user_messaging"):
+            items.append(["✉️", "Поддержка", "a:support_history"])
+    else:
+        if guest_status != "pending" and _accept_requests(db):
+            items.append(["📝", "Получить доступ", "a:request_access"])
+        items.append(["📋", "Статус заявки", "v:status"])
+        items.append(["🔗", "Привязать Telegram", "v:link"])
+        items.append(["ℹ️", guest_copy.BTN_HOW, "v:guide"])
+        items.append(["🔄", "Обновить статус", "r"])
     items.append(["❓", "Помощь", "v:help"])
     return items
 
@@ -710,12 +782,23 @@ def _network_builder(role: str, view: str) -> Callable[[Session, User | None], d
 async def build_state(db: Session, *, telegram_id: str, view: str = "menu") -> dict:
     user = resolve_user(db, str(telegram_id))
     role = _role(user)
+    # A refresh can refer to a view opened before a role or module changed.
+    if not _view_allowed(role, view):
+        view = "menu"
     state: dict = {"v": view, "r": role}
     if user is not None:
         state["n"] = user.username
     pending = 0
     if role == "admin":
-        pending = _pending_count(db)
+        if view == "menu" and _view_enabled("nodes"):
+            from app.models import Node
+
+            statuses = db.query(Node.status).all()
+            if statuses:
+                online = sum(row[0] == NodeStatus.online for row in statuses)
+                state["ns"] = f"В сети {online} из {len(statuses)}"
+        if view == "menu" and _view_enabled("requests"):
+            pending = _pending_count(db)
         if view == "requests":
             state["q"] = _queue_snapshot(db)
         if view == "nodes":
@@ -731,12 +814,26 @@ async def build_state(db: Session, *, telegram_id: str, view: str = "menu") -> d
     elif role == "user":
         if user is not None:
             state["u"] = _user_summary(db, user)
+            if view == "configs" and not _feature_on("qr_downloads"):
+                state["ro"] = 1
     else:
         state["g"] = _guest_status(db, telegram_id)
+        if view == "guide":
+            intro = guest_copy.STATUS["pending"] if state["g"] == "pending" else (
+                guest_copy.OPEN if _accept_requests(db) else guest_copy.CLOSED
+            )
+            state["guide"] = " ".join((intro, guest_copy.LINK, guest_copy.HOW))
+        if view == "status" and state["g"] == "rejected":
+            if reason := guest_copy.rejection_reason(guest_request(db, telegram_id)):
+                state["reason"] = reason
+        if view == "status" and state["g"] == "pending":
+            pending_item = pending_guest_request(db, telegram_id)
+            if pending_item:
+                state["gi"] = pending_item.id
     if view == "menu":
-        state["m"] = _menu_items(db, role, pending)
+        state["m"] = _menu_items(db, role, pending, guest_status=state.get("g", "none"))
     if view == "help":
-        state["hm"] = _help_items(db, role)
+        state["hm"] = _help_items(db, role, guest_status=state.get("g", "none"))
 
     builder = _network_builder(role, view)
     if builder is not None and user is not None:
@@ -848,6 +945,10 @@ def _allowed_actions(db: Session, _user: User | None, role: str) -> set[str]:
     if role == "admin":
         candidates = {
             "configs",
+            "requests",
+            "summary",
+            "subscribers",
+            "inbox",
             "settings",
             "more",
             "help",
@@ -865,7 +966,9 @@ def _allowed_actions(db: Session, _user: User | None, role: str) -> set[str]:
             if action_available(action, is_admin=True, feature_on=_feature_on)
         }
     candidates = {
-        "configs",
+        "access",
+        "renew",
+        "devices",
         "help",
         "home",
         "request_more_config",
@@ -874,6 +977,10 @@ def _allowed_actions(db: Session, _user: User | None, role: str) -> set[str]:
         "redeem_unlock",
         "admin_chat",
     }
+    if _feature_on("qr_downloads"):
+        candidates.update(("connect", "configs"))
+    if _feature_on("user_messaging"):
+        candidates.add("support_history")
     return {
         action
         for action in candidates
@@ -898,6 +1005,7 @@ async def _run_action(
     action: str,
     *,
     mini_app_url: str,
+    request_id: int | None = None,
 ) -> None:
     from app.services.telegram_bot import _build_context
     from app.services.telegram_bot_handlers.menu import _dispatch_action
@@ -912,6 +1020,16 @@ async def _run_action(
         telegram_username=username,
         telegram_name=name,
     )
+    if action.startswith("cancel_request:"):
+        await _dispatch_action(ctx, "cancel_request", argument=int(action.split(":")[1]))
+        return
+    if action == "request_card" and request_id is not None:
+        await _dispatch_action(ctx, "request_card", argument=request_id)
+        return
+    if action == "requests":
+        # Explicit page 0 opens the complete queue instead of reopening this widget.
+        await _dispatch_action(ctx, action, argument=0)
+        return
     if action == "portal":
         from app.services.telegram_bot_handlers.portal import handle_portal
 
@@ -928,42 +1046,6 @@ async def _run_action(
         await handle_node_detail(ctx, int(action[3:]))
         return
     await _dispatch_action(ctx, action)
-
-
-def _decide(db: Session, request_id: int, *, approve: bool, admin: User) -> str:
-    """Решение по заявке через общий сервис; наружу — только код для UI."""
-    from app.services.user_access_requests import (
-        AlreadyDecided,
-        PresetRequired,
-        TelegramAlreadyBound,
-        decide_access_request,
-    )
-
-    request = db.get(UserAccessRequest, request_id)
-    if request is None or request.status != "pending":
-        return "decided"
-    if approve and request.request_type not in ("new_user", "add_config", "extend_access"):
-        return "unsupported"
-    try:
-        decide_access_request(
-            db,
-            request_id=request_id,
-            admin=admin,
-            approve=approve,
-            days=30 if approve and request.request_type == "extend_access" else None,
-        )
-    except AlreadyDecided:
-        return "decided"
-    except PresetRequired:
-        return "preset"
-    except TelegramAlreadyBound:
-        return "already_bound"
-    except ValueError:
-        return "invalid"
-    except Exception:  # noqa: BLE001 — решение не должно ронять виджет
-        logger.exception("telegram hub: decide request %s failed", request_id)
-        return "error"
-    return "ok"
 
 
 async def handle_query(
@@ -1004,8 +1086,11 @@ async def handle_query(
         action = data[2:]
         role = _role(user)
         prefixed_ok = (
-            action.startswith("cfg:") and role in ("admin", "user")
-        ) or (action.startswith("nd:") and role == "admin")
+            action.startswith("cfg:") and (role == "admin" or (role == "user" and _feature_on("qr_downloads")))
+        ) or (action.startswith("nd:") and role == "admin" and _feature_on("nodes"))
+        if role == "guest" and action.startswith("cancel_request:"):
+            ref = action.removeprefix("cancel_request:")
+            prefixed_ok = len(ref) <= 18 and ref.isascii() and ref.isdecimal()
         if not prefixed_ok and action not in _allowed_actions(db, user, role):
             await answer(json.dumps({"e": "forbidden"}, separators=(",", ":")))
             return
@@ -1028,16 +1113,22 @@ async def handle_query(
 
     if data.startswith("q:"):
         parts = data.split(":", 2)
-        if len(parts) != 3 or not parts[2].isdigit():
+        # Даже кнопки старого виджета ведут только в карточку. Проверку срока
+        # и состояния заявки выполняет handle_request_card по актуальной БД.
+        if (len(parts) != 3 or parts[1] not in ("view", "a", "r")
+                or not parts[2].isascii() or not parts[2].isdecimal() or len(parts[2]) > 18):
             await answer(json.dumps({"e": "unknown"}, separators=(",", ":")))
             return
-        if _role(user) != "admin" or user is None:
+        if user is None or not _view_allowed(_role(user), "requests"):
             await answer(json.dumps({"e": "forbidden"}, separators=(",", ":")))
             return
-        code = _decide(db, int(parts[2]), approve=parts[1] == "a", admin=user)
-        await answer(json.dumps({"ok": 1} if code == "ok" else {"e": code}, separators=(",", ":")))
-        if code == "ok":
-            await _set_view(db, row, view="requests", bot_token=bot_token)
+        try:
+            await _run_action(db, row, query, "request_card", mini_app_url=mini_app_url, request_id=int(parts[2]))
+        except Exception:  # noqa: BLE001 — ошибка доставки карточки не должна ломать меню
+            logger.exception("telegram hub: request card failed")
+            await answer('{"e":"error"}')
+            return
+        await answer('{"ok":1}')
         return
 
     await answer(json.dumps({"e": "unknown"}, separators=(",", ":")))

@@ -1,0 +1,21 @@
+@import './relay-theme.css';
+
+main h1 {
+  font-size: clamp(1.45rem, 3vw, 1.75rem);
+  font-weight: 620;
+  letter-spacing: -.03em;
+}
+
+.dark .orientation-compact-header {
+  background: hsl(var(--background) / .96);
+  backdrop-filter: blur(14px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  main button:active:not(:disabled) { scale: .975; }
+  main button { transition: color .18s, background-color .18s, border-color .18s, scale .15s; }
+}
+
+@media (max-width: 640px) {
+  main input, main textarea, .relay-login input { font-size: 16px; }
+}

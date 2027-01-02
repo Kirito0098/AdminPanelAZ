@@ -39,6 +39,10 @@ class SendConfigResponse(BaseModel):
     sent: bool = True
 
 
+class TelegramInitDataExpired(ValueError):
+    """The WebApp must be reopened to provide a fresh initialization timestamp."""
+
+
 def _verify_telegram_init_data(init_data: str, bot_token: str, *, max_age: int = 300) -> dict:
     parsed = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
     received_hash = parsed.pop("hash", None)
@@ -48,7 +52,7 @@ def _verify_telegram_init_data(init_data: str, bot_token: str, *, max_age: int =
     if not auth_date_raw.isdigit():
         raise ValueError("auth_date отсутствует или некорректен")
     if abs(int(time.time()) - int(auth_date_raw)) > max(30, min(max_age, 86400)):
-        raise ValueError("init_data устарел")
+        raise TelegramInitDataExpired("init_data устарел")
     data_check = "\n".join(f"{k}={v}" for k, v in sorted(parsed.items()))
     secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
     computed = hmac.new(secret, data_check.encode(), hashlib.sha256).hexdigest()

@@ -11,7 +11,7 @@ import { DOCS } from '@/lib/docsUrls'
 import type { WarperHealthResponse } from '@/types'
 import { cn } from '@/lib/utils'
 import { useState } from 'react'
-import { warperSwitchOffDialog, warperToggleLabel } from './utils'
+import { hasPartialInstallation, warperSwitchOffDialog, warperToggleLabel } from './utils'
 
 interface WarperHeroProps {
   health: WarperHealthResponse | null
@@ -29,7 +29,11 @@ function statusMeta(health: WarperHealthResponse | null) {
     return { label: 'Конфликт WARP', variant: 'destructive' as const, dot: 'bg-destructive' }
   }
   if (!health.installed) {
-    return { label: 'Не установлен', variant: 'warning' as const, dot: 'bg-amber-500' }
+    return {
+      label: hasPartialInstallation(health) ? 'Неполная установка' : 'Не установлен',
+      variant: 'warning' as const,
+      dot: 'bg-amber-500',
+    }
   }
   if (health.active) {
     return { label: 'Активен', variant: 'success' as const, dot: 'bg-emerald-500' }
@@ -51,7 +55,7 @@ export default function WarperHero({ health, loading, nodeLabel, onRefresh, onTo
     if (toggling || !health) return
     setToggling(true)
     try {
-      const result = await postWarperToggle(!health.active)
+      const result = await postWarperToggle(!health.active && !health.dns_patch_orphaned)
       success(result.message ?? 'AZ-WARP переключён')
       onToggled()
     } catch (err) {
@@ -62,58 +66,57 @@ export default function WarperHero({ health, loading, nodeLabel, onRefresh, onTo
   }
 
   function handleClick() {
-    if (!health?.active) return void handleToggle()
+    if (!health?.active && !health?.dns_patch_orphaned) return void handleToggle()
     confirm({ ...warperSwitchOffDialog(nodeLabel), onConfirm: handleToggle })
   }
 
   return (
     <>
-    <ConfirmDialogHost dialogProps={dialogProps} />
-    <PageSectionHeader
-      card
-      icon={Cloud}
-      title="AZ-WARP"
-      titleAddon={
-        loading ? (
-          <Skeleton className="h-6 w-24 rounded-full" />
-        ) : (
-          <Badge variant={status.variant} className="gap-1.5">
-            <span className={cn('h-2 w-2 rounded-full', status.dot, health?.active && 'animate-pulse')} />
-            {status.label}
-          </Badge>
-        )
-      }
-      description={
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <Server className="h-3.5 w-3.5 shrink-0" />
-          <span>{nodeLabel}</span>
-          {health?.version && (
-            <>
-              <span className="text-muted-foreground/50">·</span>
-              <span className="font-mono text-xs">v{health.version}</span>
-            </>
-          )}
-        </span>
-      }
-      docsHref={DOCS.warper}
-      actions={
-        <>
-          <Button variant="outline" size="sm" onClick={onRefresh} disabled={loading}>
-            <RefreshCw className={cn('mr-1.5 h-4 w-4', loading && 'animate-spin')} />
-            Обновить данные
-          </Button>
-          <Button
-            size="sm"
-            variant={health?.active ? 'secondary' : 'default'}
-            disabled={loading || toggling || !canToggle}
-            onClick={handleClick}
-          >
-            <Power className="mr-1.5 h-4 w-4" />
-            {warperToggleLabel(health)}
-          </Button>
-        </>
-      }
-    />
+      <ConfirmDialogHost dialogProps={dialogProps} />
+      <PageSectionHeader
+        icon={Cloud}
+        title="AZ-WARP"
+        titleAddon={
+          loading ? (
+            <Skeleton className="h-6 w-24 rounded-full" />
+          ) : (
+            <Badge variant={status.variant} className="gap-1.5">
+              <span className={cn('h-2 w-2 rounded-full', status.dot, health?.active && 'animate-pulse')} />
+              {status.label}
+            </Badge>
+          )
+        }
+        description={
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <Server className="h-3.5 w-3.5 shrink-0" />
+            <span>{nodeLabel}</span>
+            {health?.version && (
+              <>
+                <span className="text-muted-foreground/50">·</span>
+                <span className="font-mono text-xs">v{health.version}</span>
+              </>
+            )}
+          </span>
+        }
+        docsHref={DOCS.warper}
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={onRefresh} disabled={loading}>
+              <RefreshCw className={cn('mr-1.5 h-4 w-4', loading && 'animate-spin')} />
+              Обновить данные
+            </Button>
+            <Button
+              size="sm"
+              variant={health?.active || health?.dns_patch_orphaned ? 'outline' : 'default'}
+              disabled={loading || toggling || !canToggle}
+              onClick={handleClick}
+            >
+              <Power className="mr-1.5 h-4 w-4" />
+              {warperToggleLabel(health)}
+            </Button>
+          </>
+        }
+      />
     </>
   )
 }

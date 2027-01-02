@@ -57,8 +57,8 @@ export default function NodeSelector({ compact = false }: { compact?: boolean })
   const handleActivate = (id: number, label: string) => {
     if (id === activeNode?.id) return
     void activate(id)
-      .then(() => success(`Активный узел: ${label}`))
-      .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Ошибка активации узла'))
+      .then(() => success(`Открыт узел: ${label}`))
+      .catch((err) => notifyError(err instanceof ApiError ? err.message : 'Не удалось открыть узел'))
   }
 
   // Ширина не фиксируется: иначе бейдж «локальный» вытесняет имя узла до «G…».

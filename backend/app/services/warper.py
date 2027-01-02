@@ -24,6 +24,8 @@ from fastapi import HTTPException, status
 from app.config import get_settings
 from app.services.antizapret_settings import read_antizapret_settings
 from app.services.chart_timezone import naive_utc_to_local
+from app.services.service_failure import service_failure
+from app.services.warper_exits import exits_action as _exits_action
 
 WARPER_BIN = Path("/usr/local/bin/warper")
 WARPER_SCRIPT = Path("/root/warper/warper.sh")
@@ -705,6 +707,17 @@ class WarperService:
         return method
 
 
+    def exits_action(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # Serialize panel writers on the target host across workers. A bulk append
+        # must see the latest file and keep its lock until WARPER saves it.
+        if isinstance(action, str) and action.startswith(("add_", "remove_", "save_", "append_", "bind_", "unbind_")):
+            handle = self._acquire_update_lock()
+            if handle is None:
+                raise HTTPException(409, "Узел занят изменением AZ-WARP. Повторите попытку.")
+            with handle:
+                return _exits_action(self._api_client(), action, payload, _validate_warper_config_path)
+        return _exits_action(self._api_client(), action, payload, _validate_warper_config_path)
+
     def get_health(self) -> dict[str, Any]:
         detection = detect_warper_installation()
         installed = bool(detection["installed"])
@@ -742,6 +755,8 @@ class WarperService:
         payload = _result_or_raise(api.get_status(), default={})
         if isinstance(payload, dict) and isinstance(payload.get("slave"), dict):
             payload["slave"] = {k: v for k, v in payload["slave"].items() if k != "password"}
+        if isinstance(payload, dict):
+            payload = {**payload, "resolve_failure": service_failure("warper-resolve.service")}
         return payload
 
     def doctor(self) -> list[dict[str, Any]]:
@@ -1619,6 +1634,7 @@ def run_warper_action(operation: str, **kwargs: Any) -> Any:
     service = WarperService()
     actions = {
         "health": lambda: service.get_health(),
+        "exits_action": lambda: service.exits_action(kwargs.get("action", ""), kwargs.get("payload", {})),
         "status": lambda: service.get_status(),
         "doctor": lambda: service.doctor(),
         "toggle": lambda: service.toggle(),

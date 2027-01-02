@@ -137,6 +137,8 @@ def _format_ingest_partial_details(result: dict[str, Any]) -> str:
 
 
 def _format_ingest_failure_details(result: dict[str, Any]) -> str:
+    if result.get("source") == "github":
+        return f"Загрузка снимка GitHub · {result.get('message') or 'ошибка загрузки'}"
     details = _format_ingest_partial_details(result)
     return f"Все провайдеры недоступны · {details}"
 

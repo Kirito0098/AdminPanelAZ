@@ -1,18 +1,28 @@
+import DeleteImpact from '@/components/users/DeleteImpact'
+import { SettingsDesk, SettingsTitle } from '@/components/settings/SettingsDesk'
 import { FormEvent, useEffect, useMemo, useState } from 'react'
-import { Lock, Save, Settings, User as UserIcon } from 'lucide-react'
-import { Navigate, NavLink, useParams } from 'react-router-dom'
-import { ApiError, changePassword, createUser, getSettings, getUsers } from '@/api/client'
-import { deleteProvisionedUser } from '@/api/users'
-import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
+import { Lock, Settings } from 'lucide-react'
+import { Navigate, NavLink, useParams, useSearchParams } from 'react-router-dom'
+import {
+  ApiError,
+  changePassword,
+  createUser,
+  previewUserDelete,
+  type UserDeletePreview,
+  deleteProvisionedUser,
+  getSettings,
+  getUsers,
+} from '@/api/client'
+import ConfirmDialog from '@/components/shared/ConfirmDialog'
 import EmptyState from '@/components/ui/EmptyState'
 import { Button } from '@/components/ui/button'
 import HaReplicaBanner from '@/components/dashboard/HaReplicaBanner'
-import MobileSettingsSectionPicker from '@/components/settings/MobileSettingsSectionPicker'
 import PageSectionHeader from '@/components/shared/PageSectionHeader'
 import { DOCS } from '@/lib/docsUrls'
 import { PANEL_USER_DELETE_CONFIG_WARNING, panelUserDeleteResultMessage } from '@/lib/panelUserDelete'
 import { newPasswordError } from '@/lib/passwordPolicy'
 import BackupTab from '@/components/settings/BackupTab'
+import AlertHub from '@/components/settings/AlertHub'
 import BellNotifyMatrix from '@/components/settings/BellNotifyMatrix'
 import ConfigDeliveryTab from '@/components/settings/ConfigDeliveryTab'
 import FeatureTogglesTab from '@/components/settings/FeatureTogglesTab'
@@ -21,14 +31,11 @@ import MonitoringTab from '@/components/settings/MonitoringTab'
 import PersonalTab from '@/components/settings/PersonalTab'
 import SecurityTab from '@/components/settings/SecurityTab'
 import {
-  getSectionIcon,
   getVisibleNavGroups,
   isSectionAvailable,
   isValidSettingsSection,
   type SettingsSection,
 } from '@/components/settings/SettingsNav'
-import { SettingsSectionHeader } from '@/components/settings/SettingsChrome'
-import SettingsSectionBrowser from '@/components/settings/SettingsSectionBrowser'
 import { getSectionMeta } from '@/components/settings/settingsLabels'
 import PanelOpsTab from '@/components/settings/PanelOpsTab'
 import DiagnosticsTabs from '@/components/settings/DiagnosticsTabs'
@@ -36,25 +43,28 @@ import SupportTab from '@/components/settings/SupportTab'
 import UpdatesTab from '@/components/settings/UpdatesTab'
 import UsersTab from '@/components/settings/UsersTab'
 import VpnNetworkTab from '@/components/settings/VpnNetworkTab'
-import { NodeBadge } from '@/components/NodeSelector'
 import { useAuth } from '@/context/AuthContext'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNode } from '@/context/NodeContext'
 import { useNotifications } from '@/context/NotificationContext'
 import { useProgress } from '@/context/ProgressContext'
-import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import { useTheme } from '@/context/ThemeContext'
 import type { AppSettings, User, UserRole } from '@/types'
 
 export default function SettingsPage() {
   const { section: sectionParam } = useParams<{ section?: string }>()
+  const [query] = useSearchParams()
+  const part = query.get('part')
   const { user } = useAuth()
   const { isSettingsTabEnabled, isEnabled } = useFeatureModules()
   const { activeNode, loading: nodeLoading } = useNode()
   const { theme, setTheme } = useTheme()
   const { success, error: notifyError } = useNotifications()
-  const { startGlobal, doneGlobal } = useProgress()
-  const { confirm, dialogProps } = useConfirmDialog()
+  const { startGlobal, doneGlobal, trackBackgroundTask } = useProgress()
+  const [deletion, setDeletion] = useState<{
+    id: number; name: string; plan: UserDeletePreview; keep: boolean; submitting?: boolean
+  } | null>(null)
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [users, setUsers] = useState<User[]>([])
   const [usersLoading, setUsersLoading] = useState(true)
@@ -74,6 +84,11 @@ export default function SettingsPage() {
     return sectionParam
   }, [sectionParam, isAdmin, isSettingsTabEnabled, isEnabled])
 
+  const previewRequests = useLatestRequest(`${activeSection}:${user?.id}`)
+  useEffect(() => {
+    setDeletion(null)
+  }, [activeSection, user?.id])
+
   const visibleGroups = useMemo(
     () => getVisibleNavGroups(isAdmin, isSettingsTabEnabled, isEnabled),
     [isAdmin, isSettingsTabEnabled, isEnabled],
@@ -82,8 +97,9 @@ export default function SettingsPage() {
   // GET /settings reads active-node config files — only maintenance uses the parent payload.
   // Users are panel-wide. Personal and other tabs self-fetch; skip reloads on node switch.
   useEffect(() => {
-    if (activeSection !== 'maintenance' || nodeLoading) return
+    if (activeSection !== 'maintenance' || part === 'storage' || nodeLoading) return
     let cancelled = false
+    setSettings(null)
     const loadNodeSettings = async () => {
       startGlobal()
       try {
@@ -101,7 +117,7 @@ export default function SettingsPage() {
     return () => {
       cancelled = true
     }
-  }, [activeSection, nodeLoading, activeNode?.id, user?.role, startGlobal, doneGlobal, notifyError])
+  }, [activeSection, part, nodeLoading, activeNode?.id, user?.role, startGlobal, doneGlobal, notifyError])
 
   useEffect(() => {
     if (!isAdmin || activeSection !== 'users') return
@@ -151,27 +167,47 @@ export default function SettingsPage() {
     }
   }
 
-  const handleDeleteUser = (id: number, name: string) => {
-    confirm({
-      title: 'Удалить пользователя?',
-      description: (
-        <>
-          Учётная запись «<strong>{name}</strong>» будет удалена без возможности восстановления.{' '}
-          {PANEL_USER_DELETE_CONFIG_WARNING}
-        </>
-      ),
-      confirmLabel: 'Удалить',
-      destructive: true,
-      onConfirm: async () => {
-        try {
-          const result = await deleteProvisionedUser(id)
-          setUsers(await getUsers())
-          success(panelUserDeleteResultMessage(result?.message, name))
-        } catch (err) {
-          notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления')
-        }
-      },
-    })
+  const handleDeleteUser = async (id: number, name: string) => {
+    const current = previewRequests.begin()
+    try {
+      const plan = await previewUserDelete([id])
+      if (!current()) return
+      if (!plan.revision) {
+        notifyError('Обновите панель и повторите проверку профилей.')
+        return
+      }
+      setDeletion({ id, name, plan, keep: false })
+    } catch (error) {
+      if (current()) notifyError(error instanceof Error ? error.message : 'Не удалось проверить профили')
+    }
+  }
+
+  const confirmDelete = async () => {
+    if (!deletion || deletion.submitting) return
+    const { id, name, plan, keep } = deletion
+    const submitted = { ...deletion, submitting: true }
+    setDeletion(submitted)
+    const reload = () => setUsersReload((n) => n + 1)
+    try {
+      const result = await deleteProvisionedUser(id, !keep, plan.revision)
+      reload()
+      if (result.task_id) {
+        success(`Удаление «${name}» запущено`)
+        trackBackgroundTask(result.task_id, {
+          onComplete: reload,
+          onError: (_task, message) => {
+            reload()
+            notifyError(message)
+          },
+        })
+      } else {
+        success(panelUserDeleteResultMessage(result.message, name))
+      }
+    } catch (err) {
+      notifyError(err instanceof ApiError ? err.message : 'Ошибка удаления пользователя')
+    } finally {
+      setDeletion((current) => current === submitted ? null : current)
+    }
   }
 
   const handleChangePassword = async (e: FormEvent) => {
@@ -244,18 +280,12 @@ export default function SettingsPage() {
     return (
       <div className="flex flex-col gap-6 orientation-compact-settings-page">
         <HaReplicaBanner />
-        <PageSectionHeader
-          icon={isAdmin ? Settings : UserIcon}
-          title={isAdmin ? 'Настройки' : 'Мой профиль'}
-          titleAddon={<NodeBadge name={activeNode?.name ?? settings?.node_name} status={activeNode?.status} />}
-          description={
-            isAdmin
-              ? 'Профиль, доступ, VPN и работа панели — выберите раздел'
-              : 'Тема, пароль, Telegram и дополнительная защита при входе'
-          }
-          docsHref={isAdmin ? DOCS.settings : DOCS.profile}
+        <SettingsDesk
+          key={user?.id}
+          groups={visibleGroups}
+          admin={isAdmin}
+          docs={isAdmin ? DOCS.settings : DOCS.profile}
         />
-        <SettingsSectionBrowser groups={visibleGroups} variant="hub" />
       </div>
     )
   }
@@ -296,17 +326,22 @@ export default function SettingsPage() {
           />
         )
       case 'security':
-        return <SecurityTab />
+        return <SecurityTab part={part} publicAccessAvailable={isEnabled('qr_downloads') && isEnabled('openvpn')} />
       case 'config_delivery':
-        return <ConfigDeliveryTab />
+        return (
+          <ConfigDeliveryTab
+            key={part === "routes" ? activeNode?.id : part}
+            part={isEnabled('openvpn') && (part === 'public' || part === 'routes') ? part : 'apps'}
+          />
+        )
       case 'maintenance':
         return <MaintenanceTab settings={settings} />
       case 'backup':
         return <BackupTab />
       case 'monitoring':
-        return <MonitoringTab />
+        return <AlertHub><MonitoringTab /></AlertHub>
       case 'panel_notify':
-        return <BellNotifyMatrix />
+        return <AlertHub><BellNotifyMatrix /></AlertHub>
       case 'modules':
         return <FeatureTogglesTab />
       case 'updates':
@@ -323,42 +358,41 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="flex flex-col gap-6 orientation-compact-settings-page">
-      <ConfirmDialogHost dialogProps={dialogProps} />
-      <HaReplicaBanner />
-
-      <div className="flex items-center justify-between gap-3 lg:hidden">
-        <div className="min-w-0 flex-1">
-          <MobileSettingsSectionPicker value={section} />
-        </div>
-        <NavLink
-          to="/settings"
-          className="shrink-0 text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+    <div className="sh-detail">
+      {section === 'users' && deletion && (
+        <ConfirmDialog
+          open
+          title="Удалить пользователя?"
+          description={<>Учётная запись «<strong>{deletion.name}</strong>» будет удалена без возможности восстановления.</>}
+          confirmLabel="Удалить"
+          destructive
+          loading={deletion.submitting}
+          onConfirm={confirmDelete}
+          onOpenChange={(open) => { if (!open) setDeletion(null) }}
         >
-          Все настройки
-        </NavLink>
-      </div>
-
-      <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
-        <aside className="hidden w-56 shrink-0 lg:sticky lg:top-[4.5rem] lg:block">
-          <SettingsSectionBrowser groups={visibleGroups} variant="nav" activeSection={section} />
-        </aside>
-
-        <div className="min-w-0 flex-1 space-y-4 orientation-compact-settings-section">
-          <SettingsSectionHeader
-            icon={getSectionIcon(section)}
-            title={sectionMeta.title}
-            description={sectionMeta.description}
-            hint={sectionMeta.hint}
-            docsHref={sectionMeta.docsHref}
-          />
-          <p className="flex items-start gap-1.5 px-1 text-[11px] text-muted-foreground">
-            <Save size={12} className="mt-0.5 shrink-0" aria-hidden />
-            <span>{sectionMeta.saveModeHint}</span>
-          </p>
-          {renderSection()}
-        </div>
-      </div>
+          {deletion.plan.planned === 0 && deletion.plan.remove > 0 && (
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={deletion.keep}
+                disabled={deletion.submitting}
+                onChange={(event) => setDeletion({ ...deletion, keep: event.target.checked })}
+              />
+              Передать VPN-профили мне вместо удаления
+            </label>
+          )}
+          {deletion.plan.remove + deletion.plan.transfer > 0 && (
+            <p className="text-sm">{deletion.keep
+              ? 'Действующие профили сохранят доступ. Если нужно отключить устройства, заблокируйте профили.'
+              : PANEL_USER_DELETE_CONFIG_WARNING}</p>
+          )}
+          <DeleteImpact plan={deletion.plan} keep={deletion.keep} />
+        </ConfirmDialog>
+      )}
+      <HaReplicaBanner />
+      <SettingsTitle groups={visibleGroups} section={section} meta={sectionMeta} />
+      <div className="min-w-0 space-y-4">{renderSection()}</div>
     </div>
   )
 }

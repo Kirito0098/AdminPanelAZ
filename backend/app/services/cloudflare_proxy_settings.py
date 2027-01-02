@@ -191,6 +191,13 @@ def _mark_failure(db: Session, error: str) -> None:
 
 
 def refresh_cloudflare_ips(db: Session, *, force: bool = False) -> dict:
+    from app.services.task_conflicts import exclude_publication
+
+    with exclude_publication(db):
+        return _refresh_cloudflare_ips(db, force=force)
+
+
+def _refresh_cloudflare_ips(db: Session, *, force: bool) -> dict:
     try:
         realip_body, allow_body, content_hash = fetch_cloudflare_proxy_snippets()
         # Compared with the file, not with the stored hash: nginx repair puts the repository lists back.

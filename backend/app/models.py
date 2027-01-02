@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -246,6 +247,8 @@ class VpnConfig(Base):
     cert_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    device: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    os: Mapped[str | None] = mapped_column(String(32), nullable=True)
     sync_group_id: Mapped[int | None] = mapped_column(ForeignKey("node_sync_groups.id"), nullable=True, index=True)
     ha_primary_config_id: Mapped[int | None] = mapped_column(ForeignKey("vpn_configs.id"), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -417,6 +420,24 @@ class Node(Base):
     api_key_rotated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class WarperDoctorRun(Base):
+    """Only numeric outcomes, never raw doctor output or proxy configuration."""
+
+    __tablename__ = "warper_doctor_runs"
+    __table_args__ = (Index("ix_warper_doctor_node_time", "node_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"))
+    node_created_at: Mapped[datetime] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    version: Mapped[str | None] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(16))
+    ok: Mapped[int] = mapped_column(Integer)
+    warn: Mapped[int] = mapped_column(Integer)
+    error: Mapped[int] = mapped_column(Integer)
+    info: Mapped[int] = mapped_column(Integer)
 
 
 class AppSetting(Base):
@@ -959,6 +980,13 @@ class AlertRuleMetric(str, enum.Enum):
     nodes_offline = "nodes_offline"
     node_offline_seconds = "node_offline_seconds"
     traffic_collector_lag_seconds = "traffic_collector_lag_seconds"
+    cpu_sustained = "cpu_sustained"
+    disk_free = "disk_free"
+    connections_drop = "connections_drop"
+    ha_error = "ha_error"
+    proxy_offline = "proxy_offline"
+    cert_days = "cert_days"
+    backup_age = "backup_age"
 
 
 class AlertRule(Base):
@@ -1170,6 +1198,23 @@ class UserAccessRequest(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
 
 
+class MessageThreadState(Base):
+    __tablename__ = "message_thread_state"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class MessageThreadNote(Base):
+    __tablename__ = "message_thread_notes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    author: Mapped[str] = mapped_column(String(128))
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+
+
 class UserMessage(Base):
     """Сообщение чата абонент ↔ администратор.
 
@@ -1178,6 +1223,7 @@ class UserMessage(Base):
     """
 
     __tablename__ = "user_messages"
+    reply_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     __table_args__ = (
         Index("ix_user_messages_user_created", "user_id", "created_at"),
         Index(
@@ -1215,6 +1261,35 @@ class UserMessage(Base):
     read_by_admin_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Абонент прочитал ответ администратора в Mini App.
     read_by_user_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    attachment: Mapped["UserMessageAttachment | None"] = relationship(
+        cascade="all, delete-orphan", passive_deletes=True, uselist=False
+    )
+
+
+class MessageSendReceipt(Base):
+    """Одна попытка доставки на сохранённый ответ. Срок жизни — как у сообщения."""
+
+    __tablename__ = "message_send_receipts"
+
+    admin_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    message_id: Mapped[int] = mapped_column(ForeignKey("user_messages.id", ondelete="CASCADE"), unique=True)
+    delivered: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    warning: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class UserMessageAttachment(Base):
+    """Файл ответа. Лента загружает метаданные, содержимое только при скачивании."""
+
+    __tablename__ = "user_message_attachments"
+
+    message_id: Mapped[int] = mapped_column(ForeignKey("user_messages.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    mime: Mapped[str] = mapped_column(String(80))
+    content: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
 
 
 class UserMessageCard(Base):

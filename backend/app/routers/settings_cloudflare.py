@@ -12,6 +12,7 @@ from app.schemas import (
 )
 from app.services import cloudflare_proxy_settings as cloudflare_proxy_settings_service
 from app.services.feature_guards import get_feature_service, module_disabled_message
+from app.services.task_conflicts import exclude_publication
 
 router = APIRouter(tags=["maintenance"])
 
@@ -38,6 +39,11 @@ def update_cloudflare_proxy_settings(
     _: User = Depends(require_admin),
 ):
     _require_vpn_network_feature()
+    with exclude_publication(db):
+        return _change_cloudflare(payload, request, db)
+
+
+def _change_cloudflare(payload: CloudflareProxySettingsUpdate, request: Request, db: Session):
     before = cloudflare_proxy_settings_service.get_cloudflare_proxy_state(db)
     next_enabled = before["enabled"] if payload.enabled is None else payload.enabled
     next_origin_lock = before["origin_lock_enabled"]

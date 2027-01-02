@@ -70,7 +70,7 @@ export default function HaVerifyResultDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[min(90dvh,40rem)] max-w-2xl flex-col gap-0 overflow-hidden p-0">
+      <DialogContent className="nx-result flex max-h-[min(90dvh,40rem)] max-w-2xl flex-col gap-0 overflow-hidden p-0">
         <DialogHeader className="shrink-0 space-y-3 border-b px-6 py-5 text-left">
           <DialogTitle className="flex items-start gap-3 pr-8 text-left text-lg leading-snug">
             <HeaderIcon className={cn('mt-0.5 h-5 w-5 shrink-0', iconClass)} />

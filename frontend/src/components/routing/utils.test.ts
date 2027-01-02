@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import {
   getIngestKind,
+  findIpv4Entries,
+  parseIpv4,
   getPipelineStage,
   isReplicaTaskTerminal,
   parseProviderGeoSource,
@@ -185,4 +187,15 @@ describe('replica task helpers', () => {
       expect(warning).toContain(expected.reason)
     },
   )
+})
+
+describe('Поиск IPv4 по содержимому списков', () => {
+  it.each([
+    ['255.255.255.255', '0.0.0.0/0', ['0.0.0.0/0'], false],
+    ['203.0.113.8', '203.0.113.8/32 # comment\n203.0.113.8/32', ['203.0.113.8/32'], false],
+    ['192.0.2.128', '192.0.2.0/25', [], false],
+    ['192.0.2.1', '!192.0.2.1\nAS64500\n192.0.2.1/33', [], true],
+  ] as const)('проверяет %s в %s', (ip, content, rows, incomplete) => {
+    expect(findIpv4Entries(content, parseIpv4(ip)!)).toEqual({ rows, incomplete })
+  })
 })

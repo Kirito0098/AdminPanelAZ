@@ -3,8 +3,8 @@
 import asyncio
 import fcntl
 import functools
-import ipaddress
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -25,41 +25,21 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app.config import DEFAULT_NODE_AGENT_KEY
 from app.models import VpnType
 from app.paths import get_cidr_list_dir
-from app.services.antizapret import AntiZapretService
-from app.services.atomic_file import atomic_write_text
-from app.services.antizapret_backup import resolve_backup_archive
-from app.services.async_iter import iterate_in_thread
-from app.services.antizapret_settings import build_schema, filter_known_keys, read_antizapret_settings, update_antizapret_settings
-from app.services.cidr.service import CidrRoutingService
-from app.services.file_editor import KRESD_CUSTOM_UNITS
-from app.services.node_health import NODE_AGENT_VERSION, build_health_payload
-from app.services.node_agent_provision import disable_mtls_provision, provision_mtls
-from app.services.node_agent_env import node_agent_env_lock, resolve_node_agent_env_file
-from app.services import node_update
-from app.services.node_update import (
-    apply_node_update,
-    check_agent_updates,
-    remember_running_commit,
-    resolve_repo_root,
-    schedule_agent_restart,
-)
-from app.services.openvpn_management import KILL_CLIENT_NAME_PATTERN, openvpn_management_service
-from app.services.openvpn_ban_hook import ensure_openvpn_ban_check
-from app.services.profile_files import profile_files_batch_key
-from app.services.runtime_peer_batch import CLIENTS_PER_REQUEST
-from app.services.server_monitor import ServerMonitorService
-from app.services.wg_runtime import block_client_runtime, unblock_client_runtime
-from app.services.wg_runtime import block_clients_runtime as wg_block_clients_runtime
-from app.services.awg2_runtime import (
-    block_client_runtime as awg2_block_client_runtime,
-    block_clients_runtime as awg2_block_clients_runtime,
-    unblock_client_runtime as awg2_unblock_client_runtime,
-)
-from app.services.warper import WarperService, is_update_pending, run_warper_action
 from app.services import awg2 as awg2_lib
-from app.services import awg2_routes
+from app.services import awg2_routes, node_update
+from app.services.antizapret import AntiZapretService
+from app.services.antizapret_backup import resolve_backup_archive
+from app.services.antizapret_settings import (
+    build_schema,
+    filter_known_keys,
+    read_antizapret_settings,
+    update_antizapret_settings,
+)
+from app.services.async_iter import iterate_in_thread
+from app.services.atomic_file import atomic_write_text
 from app.services.awg2 import (
     Awg2ClientNotFoundError,
     Awg2NotInstalledError,
@@ -67,8 +47,32 @@ from app.services.awg2 import (
     is_awg2_installed,
     is_awg2_profile_path,
 )
-from app.config import DEFAULT_NODE_AGENT_KEY
+from app.services.awg2_runtime import block_client_runtime as awg2_block_client_runtime
+from app.services.awg2_runtime import block_clients_runtime as awg2_block_clients_runtime
+from app.services.awg2_runtime import unblock_client_runtime as awg2_unblock_client_runtime
+from app.services.cidr.service import CidrRoutingService
+from app.services.file_editor import KRESD_CUSTOM_UNITS
+from app.services.kresd_dns_choice import ResolverChoice
+from app.services.node_agent_env import node_agent_env_lock, resolve_node_agent_env_file
+from app.services.node_agent_provision import disable_mtls_provision, provision_mtls
+from app.services.node_health import NODE_AGENT_VERSION, build_health_payload
+from app.services.node_update import (
+    apply_node_update,
+    check_agent_updates,
+    remember_running_commit,
+    resolve_repo_root,
+    schedule_agent_restart,
+)
+from app.services.openvpn_ban_hook import ensure_openvpn_ban_check
 from app.services.openvpn_buffer_guard import fetch_unit_journal, normalize_watch_unit
+from app.services.openvpn_management import KILL_CLIENT_NAME_PATTERN, openvpn_management_service
+from app.services.profile_files import profile_files_batch_key
+from app.services.runtime_peer_batch import CLIENTS_PER_REQUEST
+from app.services.server_monitor import ServerMonitorService
+from app.services.warper import WarperService, is_update_pending, run_warper_action
+from app.services.warper_requests import check_exit_request
+from app.services.wg_runtime import block_client_runtime, unblock_client_runtime
+from app.services.wg_runtime import block_clients_runtime as wg_block_clients_runtime
 from node_agent import archive_import as archive_import_lib
 
 NODE_AGENT_API_KEY = os.environ.get("NODE_AGENT_API_KEY", DEFAULT_NODE_AGENT_KEY)
@@ -473,9 +477,8 @@ class ConfigContent(BaseModel):
     content: str = ""
 
 
-class DnsServersPayload(BaseModel):
-    antizapret: int = Field(ge=1, le=7)
-    vpn: int = Field(ge=1, le=2)
+class DnsServersPayload(ResolverChoice):
+    expected_revision: str | None = None
 
 
 class ClientSubnetsPayload(BaseModel):
@@ -1104,7 +1107,7 @@ def get_dns_servers(_: None = Depends(verify_api_key)):
 @app.put("/configs/dns-servers")
 @_serialized_mutation
 def apply_dns_servers(payload: DnsServersPayload, _: None = Depends(verify_api_key)):
-    return service.apply_dns_servers(antizapret=payload.antizapret, vpn=payload.vpn)
+    return service.apply_dns_servers(**payload.model_dump(exclude_none=True))
 
 
 @app.put("/configs/client-subnets")
@@ -1431,6 +1434,13 @@ def routing_result_content(key: str, _: None = Depends(verify_api_key)):
     return cidr_service.get_result_content(key)
 
 
+@app.get("/routing/antizapret-settings/updates")
+def antizapret_timer_status(_: None = Depends(verify_api_key)):
+    from app.services.antizapret_updates import timer_status
+
+    return timer_status()
+
+
 @app.get("/routing/antizapret-settings")
 def routing_antizapret_settings_get(_: None = Depends(verify_api_key)):
     settings_data = read_antizapret_settings(ANTIZAPRET_PATH / "setup")
@@ -1740,6 +1750,8 @@ async def awg2_install_stream(
     template: str | None = Query(None),
     mtu: int | None = Query(None),
     _: None = Depends(verify_api_key),
+    az_port: int | None = None,
+    vpn_port: int | None = None,
 ):
     timeout_detail = (
         f"Операция AZ-AWG2 превысила лимит {int(SSE_STREAM_DEADLINE_SECONDS)} с — процесс остановлен"
@@ -1749,6 +1761,8 @@ async def awg2_install_stream(
         events = iterate_in_thread(
             awg2_lib.iter_install_stream_events(
                 mode,
+                az_port=az_port,
+                vpn_port=vpn_port,
                 preset=preset,
                 template=template,
                 mtu=mtu,
@@ -1767,6 +1781,13 @@ async def awg2_install_stream(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/warper/exits/{action}")
+@_serialized_mutation
+def warper_exits(action: str, payload: dict, _: None = Depends(verify_api_key)):
+    check_exit_request(action, payload)
+    return run_warper_action("exits_action", action=action, payload=payload)
 
 
 @app.get("/warper/status")

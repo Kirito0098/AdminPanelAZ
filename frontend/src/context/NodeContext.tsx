@@ -1,19 +1,39 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as api from '@/api/client'
 import { useAuth } from '@/context/AuthContext'
+import { useNotifications } from '@/context/NotificationContext'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
-import { createActiveNodeTracker, deleteNodeInTab, onActiveNodeChanged, refreshActiveNode } from '@/lib/expectedNode'
+import {
+  createActiveNodeTracker,
+  deleteNodeInTab,
+  onActiveNodeChanged,
+  readNodeChoice,
+  refreshActiveNode,
+  rememberLastNode,
+  rememberTabNode,
+  setChoosesOwnNode,
+} from '@/lib/expectedNode'
 import { sameSyncGroups } from '@/lib/nodeHa'
-import type { Node, NodeHaContext, NodeSyncGroup } from '@/types'
+import type { ActiveNode, Node, NodeHaContext, NodeSyncGroup } from '@/types'
 
 interface ActiveNodeState {
   node: Node | null
   ha: NodeHaContext | null
+  defaultNodeId: number | null
+}
+
+const NO_NODE: ActiveNodeState = { node: null, ha: null, defaultNodeId: null }
+
+function toState(active: ActiveNode | null): ActiveNodeState {
+  if (!active) return NO_NODE
+  return { node: active.node, ha: active.ha ?? null, defaultNodeId: active.default_node_id ?? null }
 }
 
 interface NodeContextValue {
   activeNode: Node | null
   activeNodeHa: NodeHaContext | null
+  /** Node of regular users, the bot and the Mini App; null for non-admins. */
+  defaultNodeId: number | null
   /** Active node switched elsewhere (other tab, admin, bot) while this tab still shows ``activeNode``. */
   activeNodeChangedElsewhere: Node | null
   adoptActiveNodeChangedElsewhere: () => void
@@ -28,8 +48,11 @@ interface NodeContextValue {
   refreshNodes: () => Promise<void>
   refreshSyncGroups: () => Promise<void>
   applySyncGroups: (groups: NodeSyncGroup[]) => void
+  /** Opens the node in this tab only. */
   activate: (id: number) => Promise<void>
-  /** Deleting the node this tab shows moves the tab to the node the server made active. */
+  /** Changes the node for regular users, the bot and the Mini App; this tab keeps its own. */
+  makeDefault: (id: number) => Promise<void>
+  /** Deleting the node this tab shows moves the tab to the main node. */
   deleteNode: (id: number) => Promise<{ message: string }>
 }
 
@@ -45,11 +68,13 @@ const NodeContext = createContext<NodeContextValue | null>(null)
 
 export function NodeProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth()
+  const { warning } = useNotifications()
   // Тема, пояс и другие поля пользователя к узлам не относятся.
   const userId = user?.id ?? null
   const isAdmin = user?.role === 'admin'
   const [activeNode, setActiveNode] = useState<Node | null>(null)
   const [activeNodeHa, setActiveNodeHa] = useState<NodeHaContext | null>(null)
+  const [defaultNodeId, setDefaultNodeId] = useState<number | null>(null)
   const [changedElsewhere, setChangedElsewhere] = useState<ActiveNodeState | null>(null)
   const trackerRef = useRef(createActiveNodeTracker())
   const [nodes, setNodes] = useState<Node[]>([])
@@ -57,6 +82,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const [syncGroupsLoaded, setSyncGroupsLoaded] = useState(false)
   const [syncGroupsError, setSyncGroupsError] = useState<string | null>(null)
   const syncGroupsRef = useRef<NodeSyncGroup[]>([])
+  const activateRequestRef = useRef(0)
   const nodesRequestRef = useRef(0)
   const nodesRequestedAtRef = useRef(0)
   const syncGroupsRequestRef = useRef(0)
@@ -69,31 +95,54 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const currentUserIdRef = useRef<number | null>(null)
   currentUserIdRef.current = userId
 
-  const showActiveNode = useCallback((state: ActiveNodeState) => {
-    trackerRef.current.show(state.node?.id ?? null)
-    setActiveNode((prev) => keepIfSame(prev, state.node))
-    setActiveNodeHa((prev) => keepIfSame(prev, state.ha))
-    setChangedElsewhere(null)
-  }, [])
+  // Layout effect: pages send their first requests from effects, which run after it.
+  useLayoutEffect(() => {
+    setChoosesOwnNode(isAdmin)
+    trackerRef.current.show(isAdmin && userId != null ? readNodeChoice(userId) : null)
+  }, [userId, isAdmin])
+
+  const showActiveNode = useCallback(
+    (state: ActiveNodeState) => {
+      trackerRef.current.show(state.node?.id ?? null)
+      if (isAdmin && userId != null && state.node) rememberTabNode(userId, state.node.id)
+      setActiveNode((prev) => keepIfSame(prev, state.node))
+      setActiveNodeHa((prev) => keepIfSame(prev, state.ha))
+      setDefaultNodeId(state.defaultNodeId)
+      setChangedElsewhere(null)
+    },
+    [userId, isAdmin],
+  )
 
   const refresh = useCallback(async () => {
     if (userId == null) {
-      showActiveNode({ node: null, ha: null })
+      showActiveNode(NO_NODE)
       setResolvedForUserId(null)
       return
     }
     const isCurrentUser = () => currentUserIdRef.current === userId
     try {
-      const result = await refreshActiveNode(trackerRef.current, api.getActiveNode)
+      const tracker = trackerRef.current
+      const result = await refreshActiveNode(tracker, () => api.getActiveNode())
       if (!isCurrentUser()) return
+      if (result.outcome === 'unavailable') {
+        const lostId = tracker.shownId()
+        // Until the main node answers the tab keeps naming the lost one: nothing may land on another server silently.
+        const main = await refreshActiveNode(tracker, () => api.getActiveNode(null))
+        if (!isCurrentUser() || !('active' in main)) return
+        if (tracker.shownId() !== lostId || main.active.node.id === lostId) return
+        rememberLastNode(userId, null)
+        showActiveNode(toState(main.active))
+        warning(`Выбранный узел больше недоступен, открыт основной для пользователей: «${main.active.node.name}»`)
+        return
+      }
       if (result.outcome !== 'show' && result.outcome !== 'changed-elsewhere') return
-      const state = { node: result.active.node, ha: result.active.ha ?? null }
+      const state = toState(result.active)
       if (result.outcome === 'changed-elsewhere') setChangedElsewhere((prev) => keepIfSame(prev, state))
       else showActiveNode(state)
     } finally {
       if (isCurrentUser()) setResolvedForUserId(userId)
     }
-  }, [userId, showActiveNode])
+  }, [userId, showActiveNode, warning])
 
   const refreshNodes = useCallback(async () => {
     if (!isAdmin) {
@@ -165,32 +214,43 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const activate = useCallback(
     async (id: number) => {
       trackerRef.current.beginActivation()
-      const data = await api.activateNode(id)
-      trackerRef.current.finishActivation(data.node?.id ?? null)
-      showActiveNode({ node: data.node, ha: data.ha ?? null })
+      const requestId = ++activateRequestRef.current
+      const data = await api.getActiveNode(id)
+      if (requestId !== activateRequestRef.current || currentUserIdRef.current !== userId || userId == null) return
+      trackerRef.current.finishActivation(data.node.id)
+      showActiveNode(toState(data))
+      rememberLastNode(userId, data.node.id)
       await Promise.all([
         refreshNodes().catch(() => {}),
         refreshSyncGroups().catch(() => {}),
       ])
     },
-    [refreshNodes, refreshSyncGroups, showActiveNode],
+    [userId, refreshNodes, refreshSyncGroups, showActiveNode],
   )
+
+  const makeDefault = useCallback(async (id: number) => {
+    const data = await api.activateNode(id)
+    // Polls answered around this call still report the previous main node.
+    trackerRef.current.beginActivation()
+    setDefaultNodeId(data.default_node_id ?? id)
+  }, [])
 
   const deleteNode = useCallback(
     async (id: number) => {
       const outcome = await deleteNodeInTab(trackerRef.current, id, {
         deleteNode: api.deleteNode,
-        getActiveNode: api.getActiveNode,
+        getActiveNode: () => api.getActiveNode(null),
       })
       setNodes((prev) => prev.filter((node) => node.id !== id))
       if (outcome.moved) {
-        showActiveNode({ node: outcome.active?.node ?? null, ha: outcome.active?.ha ?? null })
+        if (userId != null) rememberLastNode(userId, null)
+        showActiveNode(toState(outcome.active))
       } else {
         setChangedElsewhere((prev) => (prev?.node?.id === id ? null : prev))
       }
       return outcome.result
     },
-    [showActiveNode],
+    [userId, showActiveNode],
   )
 
   const adoptActiveNodeChangedElsewhere = useCallback(() => {
@@ -239,6 +299,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     () => ({
       activeNode,
       activeNodeHa,
+      defaultNodeId,
       activeNodeChangedElsewhere: changedElsewhere?.node ?? null,
       adoptActiveNodeChangedElsewhere,
       nodes,
@@ -252,11 +313,13 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       refreshSyncGroups,
       applySyncGroups,
       activate,
+      makeDefault,
       deleteNode,
     }),
     [
       activeNode,
       activeNodeHa,
+      defaultNodeId,
       changedElsewhere,
       adoptActiveNodeChangedElsewhere,
       nodes,
@@ -270,6 +333,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
       refreshSyncGroups,
       applySyncGroups,
       activate,
+      makeDefault,
       deleteNode,
     ],
   )

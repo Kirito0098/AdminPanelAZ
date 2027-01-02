@@ -83,6 +83,17 @@ afterEach(() => {
 })
 
 describe('SecurityTab IP allowlist', () => {
+  it('updates comments without rewriting access rules', async () => {
+    const ip = '192.0.2.1'
+    const initial = { ...baseSettings, allowed_ips: [ip], allowed_ip_notes: { [ip]: 'old' } }
+    api.getSecuritySettings.mockResolvedValue(initial)
+    api.updateSecuritySettings.mockResolvedValue({ ...initial, allowed_ip_notes: { [ip]: 'new' } })
+    render(<SecurityTab />)
+    fireEvent.change(await screen.findByDisplayValue('old'), { target: { value: 'new' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => expect(api.updateSecuritySettings).toHaveBeenCalledWith({ allowed_ip_notes: { [ip]: 'new' } }))
+  })
+
   it('blocks saving when an entry is not an IP or subnet', async () => {
     api.getSecuritySettings.mockResolvedValue({
       ...baseSettings,
@@ -107,10 +118,11 @@ describe('SecurityTab IP allowlist', () => {
       ip_restriction_enabled: true,
       allowed_ips: ['10.0.0.0/8'],
     })
-    render(<SecurityTab />)
+    const { rerender } = render(<SecurityTab />)
 
     const input = await screen.findByLabelText('Разрешённые адреса')
     fireEvent.change(input, { target: { value: '10.0.0.0/8, мусор' } })
+    rerender(<SecurityTab part="protection" />)
     fireEvent.click(screen.getByLabelText('Блокировать адреса, которые продолжают обращаться к закрытой панели'))
 
     expect(api.updateSecuritySettings).not.toHaveBeenCalled()
@@ -196,11 +208,31 @@ describe('SecurityTab IP allowlist', () => {
 })
 
 describe('SecurityTab toggle rollback and audit stream test', () => {
+  it('сохраняет лимиты без отправки черновика адресов с другой вкладки', async () => {
+    const settings = {
+      ...baseSettings,
+      block_scanners: true,
+      ip_restriction_enabled: true,
+      allowed_ips: ['10.0.0.0/8'],
+    }
+    api.getSecuritySettings.mockResolvedValue(settings)
+    api.updateSecuritySettings.mockResolvedValue({ ...settings, scanner_max_attempts: 9 })
+    const { rerender } = render(<SecurityTab />)
+    const input = await screen.findByLabelText('Разрешённые адреса')
+    fireEvent.change(input, { target: { value: '192.0.2.0/24' } })
+    rerender(<SecurityTab part="protection" />)
+    fireEvent.change(await screen.findByDisplayValue('5'), { target: { value: '9' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
+    await waitFor(() => expect(api.updateSecuritySettings).toHaveBeenCalledWith({ scanner_max_attempts: 9 }))
+    rerender(<SecurityTab />)
+    expect(await screen.findByDisplayValue('192.0.2.0/24')).toBeTruthy()
+  })
+
   it('keeps typed scanner limits when a toggle next to them is saved', async () => {
     const enabled = { ...baseSettings, block_scanners: true, ip_restriction_enabled: true, allowed_ips: ['10.0.0.0/8'] }
     api.getSecuritySettings.mockResolvedValue(enabled)
     api.updateSecuritySettings.mockResolvedValue({ ...enabled, block_ip_blocked_dwell: true })
-    render(<SecurityTab />)
+    render(<SecurityTab part="protection" />)
 
     fireEvent.change(await screen.findByLabelText('Отклонённых обращений'), { target: { value: '9' } })
     fireEvent.click(screen.getByLabelText('Блокировать «зависших» на странице отказа'))
@@ -212,7 +244,7 @@ describe('SecurityTab toggle rollback and audit stream test', () => {
 
   it('rolls an optimistic toggle back when the server rejects the patch', async () => {
     api.updateSecuritySettings.mockRejectedValue(new api.ApiError('403 Forbidden'))
-    render(<SecurityTab />)
+    render(<SecurityTab part="protection" />)
 
     const toggle = await screen.findByLabelText('Блокировать адреса, которые продолжают обращаться к закрытой панели')
     fireEvent.click(toggle)
@@ -225,14 +257,16 @@ describe('SecurityTab toggle rollback and audit stream test', () => {
     api.getScannerBans.mockResolvedValue({
       active_bans: [{ ip: '198.51.100.7', remaining_seconds: 120, long_term: false, strikes: 2 }],
     } as never)
-    render(<SecurityTab />)
+    const { rerender } = render(<SecurityTab />)
 
     const input = await screen.findByLabelText('Разрешённые адреса')
     fireEvent.change(input, { target: { value: '10.9.8.0/24' } })
+    rerender(<SecurityTab part="activity" />)
     fireEvent.click(await screen.findByRole('button', { name: /Разблок/ }))
 
     await waitFor(() => expect(api.unbanScannerIp).toHaveBeenCalledWith('198.51.100.7'))
-    expect((input as HTMLInputElement).value).toBe('10.9.8.0/24')
+    rerender(<SecurityTab />)
+    expect((screen.getByLabelText('Разрешённые адреса') as HTMLInputElement).value).toBe('10.9.8.0/24')
   })
 
   it('saves the audit stream form before sending a test event and does not print raw JSON', async () => {
@@ -257,9 +291,8 @@ describe('SecurityTab toggle rollback and audit stream test', () => {
       format: 'json',
     })
     api.testAuditStream.mockResolvedValue({ results: { http: 'ok' } })
-    render(<SecurityTab />)
+    render(<SecurityTab part="integrations" />)
 
-    fireEvent.click(await screen.findByText('Интеграции'))
     const url = await screen.findByLabelText('HTTP URL')
     fireEvent.change(url, { target: { value: 'https://new.example.com/ingest' } })
     fireEvent.click(screen.getByRole('button', { name: 'Тестовое событие' }))
@@ -307,7 +340,7 @@ const activeBan = {
 describe('SecurityTab partial block failures', () => {
   it('shows the reason and a retry instead of an empty session list when the request fails', async () => {
     api.getActiveWebSessions.mockRejectedValueOnce(new api.ApiError('Сессии недоступны'))
-    render(<SecurityTab />)
+    render(<SecurityTab part="activity" />)
 
     expect(await screen.findByText('Не удалось загрузить активные сессии')).toBeTruthy()
     expect(screen.getByText('Сессии недоступны')).toBeTruthy()
@@ -323,9 +356,7 @@ describe('SecurityTab partial block failures', () => {
   it('shows load errors for integrations instead of disabled-looking toggles', async () => {
     api.getEventWebhookSettings.mockRejectedValueOnce(new api.ApiError('Webhook недоступен'))
     api.getAuditStreamSettings.mockRejectedValueOnce(new api.ApiError('Журнал недоступен'))
-    render(<SecurityTab />)
-
-    fireEvent.click(await screen.findByText('Интеграции'))
+    render(<SecurityTab part="integrations" />)
 
     expect(await screen.findByText('Не удалось загрузить настройки уведомлений')).toBeTruthy()
     expect(screen.getByText('Webhook недоступен')).toBeTruthy()
@@ -350,7 +381,7 @@ describe('SecurityTab reload failures', () => {
     api.getScannerBans
       .mockResolvedValueOnce({ active_bans: [activeBan] } as never)
       .mockRejectedValueOnce(new api.ApiError('Баны недоступны'))
-    render(<SecurityTab />)
+    render(<SecurityTab part="activity" />)
 
     fireEvent.click(await screen.findByRole('button', { name: /Разблок/ }))
 
@@ -361,13 +392,14 @@ describe('SecurityTab reload failures', () => {
 
   it('reports a failed session refresh after revoke instead of swallowing it', async () => {
     api.getActiveWebSessions
-      .mockResolvedValueOnce([activeSession] as never)
+      .mockResolvedValueOnce([activeSession, { ...activeSession, session_id: 'sess-2', is_current: false }] as never)
       .mockRejectedValueOnce(new api.ApiError('Сессии недоступны'))
     api.revokeActiveWebSession.mockResolvedValueOnce({ message: 'Сессия отозвана' })
-    render(<SecurityTab />)
+    render(<SecurityTab part="activity" />)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Отозвать' }))
 
+    expect(api.revokeActiveWebSession).toHaveBeenCalledWith('sess-2')
     await waitFor(() => expect(notif.error).toHaveBeenCalledWith('Сессии недоступны'))
     expect(await screen.findByText('Не удалось загрузить активные сессии')).toBeTruthy()
   })
@@ -383,7 +415,7 @@ describe('SecurityTab scanner bans', () => {
     api.getScannerBans.mockResolvedValue({
       active_bans: [{ ip: '198.51.100.7', ban_until: 0, remaining_seconds: 900, strikes: 3, long_term: false }],
     })
-    render(<SecurityTab />)
+    render(<SecurityTab part="activity" />)
     expect(await screen.findByText('15 мин')).toBeTruthy()
 
     await act(async () => {

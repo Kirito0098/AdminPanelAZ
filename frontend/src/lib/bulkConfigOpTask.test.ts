@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeBulkConfigOpTask } from '@/lib/bulkConfigOpTask'
+import { bulkRetryIds, describeBulkConfigOpTask } from '@/lib/bulkConfigOpTask'
 import type { BackgroundTask } from '@/types'
 
 function task(partial: Partial<BackgroundTask>): BackgroundTask {
@@ -15,6 +15,32 @@ function task(partial: Partial<BackgroundTask>): BackgroundTask {
 }
 
 describe('describeBulkConfigOpTask', () => {
+  it.each([
+    [{}, [2]],
+    [{ succeeded: [], truncated: { succeeded: 1 } }, [2]],
+    [{ failed: [{ config_id: 2, ok: false, retryable: false }] }, []],
+    [{ failed: [], truncated: { failed: 1 } }, null],
+    [{ failed: [null] }, null],
+    [{ failed: [{ config_id: 1, ok: false }] }, null],
+    [{ failed: [{ config_id: 3, ok: false }] }, null],
+    [{ failed: [{ config_id: 2, ok: true }] }, null],
+    [{ node_id: 8 }, null],
+    [{ operation: 'delete' }, null],
+    [{ total: 3 }, null],
+  ] as const)('checks retry identity and completeness: %j', (patch, expected) => {
+    const result = {
+      operation: 'unblock', node_id: 7, total: 2,
+      succeeded: [{ config_id: 1, ok: true }], failed: [{ config_id: 2, ok: false }],
+      ...patch,
+    }
+    const current = task({ output: JSON.stringify(result) })
+    expect(bulkRetryIds(current, {
+      taskId: 't1', action: 'unblock', nodeId: 7,
+      targets: [{ id: 1, client_name: 'alice' }, { id: 2, client_name: 'alice' }],
+    })).toEqual(expected === null ? null : new Set(expected))
+    expect(describeBulkConfigOpTask(current).type).not.toBe('success')
+  })
+
   it('warns with failed clients on a partial bulk operation', () => {
     const notice = describeBulkConfigOpTask(
       task({

@@ -3,11 +3,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import RoutingOverviewTab from './RoutingOverviewTab'
+import RouteDesk from './RouteDesk'
 import type { RoutingWorkflowState } from './routingWorkflow'
 import type { RouteBudgetInfo, RoutingOverview } from '@/types'
 
 const api = vi.hoisted(() => ({
   getRouteBudget: vi.fn<() => Promise<unknown>>(),
+  getRoutingOverview: vi.fn(),
+  getRoutingResultContent: vi.fn(),
+  getRoutingProviderContent: vi.fn(),
 }))
 
 vi.mock('@/api/client', () => api)
@@ -169,4 +173,25 @@ describe('RoutingOverviewTab бюджет маршрутов', () => {
     expect(await screen.findByText(/на узле 10 из 300/)).toBeTruthy()
     expect(api.getRouteBudget).toHaveBeenCalledTimes(2)
   })
+})
+
+it('сбой одного файла не скрывает совпадения в других и не считается отсутствием адреса', async () => {
+  const overview: RoutingOverview = {
+    ...data,
+    node_id: 7,
+    providers: ['a', 'b'].map((name) => ({
+      name, filename: name + '.txt', description: '', category: '', enabled: true, has_source: true, cidr_count: 1,
+    })),
+  }
+  api.getRoutingOverview.mockResolvedValue(overview)
+  api.getRoutingResultContent.mockResolvedValue({ content: '192.0.2.0/24' })
+  api.getRoutingProviderContent.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ content: '192.0.2.0/25' })
+  const view = render(<RouteDesk data={overview} onManage={vi.fn()} onToggle={vi.fn()} locked />)
+  const input = screen.getByRole('textbox')
+  fireEvent.change(input, { target: { value: '192.0.2.1' } })
+  fireEvent.submit(input.closest('form')!)
+  expect(await screen.findByText('192.0.2.0/25')).toBeTruthy()
+  expect(screen.getByText('192.0.2.0/24')).toBeTruthy()
+  expect(view.container.querySelectorAll('[data-incomplete="true"]')).toHaveLength(1)
+  expect(view.container.querySelector('[data-incomplete="true"] strong')?.textContent).toBe('a')
 })

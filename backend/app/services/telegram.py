@@ -130,6 +130,7 @@ def _send_message_outcome(
     text: str,
     *,
     node_ids: list[int] | None = None,
+    single_attempt: bool = False,
 ) -> _DeliveryOutcome:
     safe_text = _truncate_html_message(text)
     try:
@@ -144,14 +145,13 @@ def _send_message_outcome(
             },
             timeout=10,
             node_ids=node_ids,
+            single_attempt=single_attempt,
         )
     except Exception as exc:  # noqa: BLE001 - сбой доставки уведомления не должен ломать вызывающего
-        from app.services.telegram_api import redact_bot_token
-
-        logger.warning("TG notify failed chat_id=%s: %s", chat_id, redact_bot_token(str(exc)))
+        logger.warning("TG notify failed: %s", type(exc).__name__)
         return _DeliveryOutcome(False, None, None, retriable=True)
     if not body.get("ok"):
-        logger.warning("TG notify failed chat_id=%s: %s", chat_id, body.get("description"))
+        logger.warning("Telegram declined notification")
         try:
             code = int(body.get("error_code") or 0)
         except (TypeError, ValueError):
@@ -297,6 +297,8 @@ def reset_relay_sample_cache_for_tests() -> None:
 
 def _deliver(job: tuple, node_ids: list[int] | None) -> _DeliveryOutcome:
     kind = job[0]
+    if kind == "message_once":
+        return _send_message_outcome(*job[1:4], node_ids=node_ids, single_attempt=True)
     if kind in ("message", "message_cb"):
         _, bot_token, chat_id, text = job[:4]
         _reset_send_meta()
@@ -362,7 +364,7 @@ def _deliver_with_retries(job: tuple, node_ids: list[int] | None) -> bool:
         except Exception:  # noqa: BLE001 - один сбойный job не должен убивать воркер
             logger.warning("Telegram outbound job failed: %s", job[0], exc_info=True)
             outcome = _DeliveryOutcome(False, None, None, retriable=True)
-        if outcome.ok or not outcome.retriable or attempt >= _MAX_DELIVERY_ATTEMPTS:
+        if job[0] == "message_once" or outcome.ok or not outcome.retriable or attempt >= _MAX_DELIVERY_ATTEMPTS:
             break
         delay = (
             outcome.retry_after
@@ -380,7 +382,7 @@ def _deliver_with_retries(job: tuple, node_ids: list[int] | None) -> bool:
         )
         if delay:
             _sleep(delay)
-    if job[0] == "message_cb" and callable(job[4]):
+    if job[0] in ("message_cb", "message_once") and callable(job[4]):
         try:
             job[4](outcome.ok, outcome.error_code, outcome.message_id)
         except Exception:  # noqa: BLE001 - callback failure must not kill the worker
@@ -415,13 +417,11 @@ def _enqueue(job: tuple) -> bool:
         with _stats_lock:
             _overflow_drops += 1
             drops = _overflow_drops
-        chat_id = job[2] if len(job) > 2 else ""
         logger.warning(
-            "Telegram outbound queue is full (max=%s, drops=%s), dropping %s chat_id=%s",
+            "Telegram outbound queue is full (max=%s, drops=%s), dropping %s",
             _OUTBOUND_QUEUE_MAX,
             drops,
             job[0],
-            chat_id,
         )
         return False
 
@@ -505,7 +505,9 @@ def _drain_on_exit() -> None:
 atexit.register(_drain_on_exit)
 
 
-def send_tg_message_result(bot_token: str, chat_id: str, text: str) -> tuple[bool, int | None]:
+def send_tg_message_result(
+    bot_token: str, chat_id: str, text: str, *, single_attempt: bool = False
+) -> tuple[bool, int | None]:
     """Отправить сообщение и вернуть результат доставки.
 
     403 от Telegram — пользователь заблокировал бота: сообщение не доставлено
@@ -513,6 +515,9 @@ def send_tg_message_result(bot_token: str, chat_id: str, text: str) -> tuple[boo
     """
     if not _outbound_enabled():
         return False, None
+    if single_attempt:
+        result = _send_message_outcome(bot_token, chat_id, text, single_attempt=True)
+        return result.ok, result.error_code
     return _send_message_sync(bot_token, chat_id, text)
 
 
@@ -523,6 +528,7 @@ def send_tg_message(
     *,
     run_async: bool = True,
     on_result: Callable[[bool, int | None, int | None], None] | None = None,
+    single_attempt: bool = False,
 ) -> bool | None:
     """Фоновая (run_async=True) отправка ставится в очередь и возвращает None.
 
@@ -534,7 +540,7 @@ def send_tg_message(
         return False
     if run_async:
         if on_result is not None:
-            job: tuple = ("message_cb", bot_token, chat_id, text, on_result)
+            job: tuple = ("message_once" if single_attempt else "message_cb", bot_token, chat_id, text, on_result)
         else:
             job = ("message", bot_token, chat_id, text)
         return None if _enqueue(job) else False

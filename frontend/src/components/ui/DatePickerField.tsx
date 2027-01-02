@@ -37,6 +37,9 @@ export default function DatePickerField({
   const selected = useMemo(() => (value ? parseLocalDate(value) ?? undefined : undefined), [value])
   const display = value ? formatDisplayDate(value) : ''
 
+  const earliest = fromDate ? formatLocalDate(fromDate) : ''
+  const today = formatLocalDate(new Date())
+
   const choose = (next: string) => {
     onChange(next)
     setOpen(false)
@@ -64,7 +67,7 @@ export default function DatePickerField({
       <PopoverContent
         align="start"
         aria-label="Выбор даты"
-        className="w-[300px] p-2"
+        className="rx-calendar w-[300px] p-2"
         onOpenAutoFocus={(event) => {
           const day = (event.currentTarget as HTMLElement).querySelector<HTMLElement>('[data-calendar-focus]')
           if (!day) return
@@ -72,6 +75,26 @@ export default function DatePickerField({
           day.focus()
         }}
       >
+        {open && document.body.hasAttribute('data-clients') && (
+          <div className="rx-days" role="group" aria-label="Быстрый выбор даты">
+            {[7, 30, 90].map(days => {
+              const day = new Date()
+              day.setDate(day.getDate() + days)
+              const next = formatLocalDate(day)
+              return (
+                <button
+                  key={days}
+                  type="button"
+                  disabled={next < earliest}
+                  aria-pressed={value === next}
+                  onClick={() => choose(next)}
+                >
+                  +{days} дн.
+                </button>
+              )
+            })}
+          </div>
+        )}
         <Calendar
           mode="single"
           selected={selected}
@@ -93,7 +116,8 @@ export default function DatePickerField({
             variant="ghost"
             size="sm"
             className="h-8 px-2 text-xs"
-            onClick={() => choose(formatLocalDate(new Date()))}
+            disabled={today < earliest}
+            onClick={() => choose(today)}
           >
             Сегодня
           </Button>

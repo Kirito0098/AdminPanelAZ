@@ -328,6 +328,7 @@ def make_shared_domain_callable(group_id: int) -> Callable[..., dict[str, Any]]:
                 with fail_group_on_error(db, captured_group_id):
                     verify_result = verify_sync_group(db, group)
                 ready = bool(verify_result.get("ready"))
+                result["verify_ready"] = ready
                 group.sync_status = SyncStatus.synced if ready else SyncStatus.failed
                 group.last_sync_error = None if ready else str(verify_result.get("summary") or "")
             else:

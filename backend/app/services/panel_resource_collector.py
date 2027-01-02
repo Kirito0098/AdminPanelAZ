@@ -79,14 +79,13 @@ def _is_excluded_path(text: str) -> bool:
 def _repo_root_hints() -> list[str]:
     from app.services.node_update import resolve_repo_root
 
-    hints: list[str] = []
-    root = resolve_repo_root()
-    if root is not None:
-        try:
-            hints.append(str(root.resolve()).lower())
-        except OSError:
-            hints.append(str(root).lower())
-    return hints
+    # Архивные установки и Git worktree могут не иметь каталога .git.
+    # Ограничиваем поиск текущей установкой, даже если на хосте есть другие uvicorn.
+    root = resolve_repo_root() or Path(__file__).absolute().parents[3]
+    try:
+        return [str(root.resolve()).lower()]
+    except OSError:
+        return [str(root).lower()]
 
 
 def _antizapret_path_hints() -> list[str]:
@@ -116,7 +115,7 @@ def _classify_stack_process(name: str, blob: str, cwd: str) -> StackRole | None:
     if "uvicorn" in blob and "node_agent" in blob:
         return "node_agent"
 
-    if _path_contains_any(blob, repo_hints):
+    if any(f"{root}/" in blob or cwd in (root, f"{root}/backend") for root in repo_hints):
         if "uvicorn" in blob and "app.main" in blob:
             return "panel"
         if "systemd-exec-panel" in blob:

@@ -1,202 +1,176 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Download, Loader2, RotateCcw, Smartphone } from 'lucide-react'
-import { ApiError } from '@/api/client'
-import { getPortalAppLinks, updatePortalAppLinks } from '@/api/portal'
-import {
-  PORTAL_APP_PROTOCOLS,
-  PORTAL_OS_OPTIONS,
-  type PortalAppLinks,
-} from '@/lib/portalAppDownloads'
-import {
-  SettingsCard as Card,
-  SettingsCardContent as CardContent,
-  SettingsCardDescription as CardDescription,
-  SettingsCardHeader as CardHeader,
-  SettingsCardTitle as CardTitle,
-} from '@/components/settings/SettingsCard'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { ArrowRight, Smartphone, Undo2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import SettingsAlert from '@/components/settings/SettingsAlert'
+import './storage.css'
+import './delivery.css'
+import { getPortalAppLinks, updatePortalAppLinks } from '@/api/portal'
+import {
+  PORTAL_APP_PROTOCOLS as protocols,
+  PORTAL_OS_OPTIONS as systems,
+  type PortalAppLinks,
+} from '@/lib/portalAppDownloads'
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
+
+import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useNotifications } from '@/context/NotificationContext'
 
-/** Короткая подпись по умолчанию — полный адрес уходит в title. */
-function shortUrl(url: string): string {
-  return url.replace(/^https?:\/\//, '').replace(/\/$/, '')
-}
-
-export default function PortalAppLinksCard() {
-  const { success, error: notifyError, warning: notifyWarning } = useNotifications()
-  const [links, setLinks] = useState<PortalAppLinks>({})
-  const [saved, setSaved] = useState<PortalAppLinks | null>(null)
-  const [defaults, setDefaults] = useState<PortalAppLinks>({})
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-
-  const load = useCallback(() => {
-    setLoading(true)
-    setLoadError(null)
-    return getPortalAppLinks()
-      .then((data) => {
-        setLinks(data.links ?? {})
-        setSaved(data.links ?? {})
-        setDefaults(data.defaults ?? {})
-      })
-      .catch((err) => setLoadError(err instanceof ApiError ? err.message : 'Ошибка загрузки ссылок'))
-      .finally(() => setLoading(false))
-  }, [])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  const dirty = useMemo(
-    () => saved != null && JSON.stringify(links) !== JSON.stringify(saved),
-    [links, saved],
+function Retry({ retry }: { retry: () => void }) {
+  return (
+    <section>
+      <span role="alert">Не удалось загрузить ссылки</span>
+      <Button variant="outline" onClick={retry}>
+        Повторить
+      </Button>
+    </section>
   )
-
-  const setCell = (protocol: string, platform: string, value: string) => {
-    setLinks((prev) => {
-      const next: PortalAppLinks = { ...prev, [protocol]: { ...(prev[protocol] ?? {}) } }
-      const trimmed = value.trim()
-      if (trimmed) next[protocol][platform as keyof PortalAppLinks[string]] = trimmed
-      else delete next[protocol][platform as keyof PortalAppLinks[string]]
-      if (Object.keys(next[protocol]).length === 0) delete next[protocol]
-      return next
-    })
+}
+export default function PortalAppLinksCard() {
+  const { isEnabled } = useFeatureModules()
+  const [active, pick] = useState(protocols[0])
+  const [saved, setSaved] = useState<PortalAppLinks>({}),
+    [draft, setDraft] = useState<PortalAppLinks>({})
+  const [defaults, setDefaults] = useState<PortalAppLinks>({})
+  const [state, set] = useState('loading')
+  const [savedNow, mark] = useState(false)
+  const { error, warning } = useNotifications()
+  function apply(data: Awaited<ReturnType<typeof getPortalAppLinks>>) {
+    setSaved(data.links || {})
+    setDraft(data.links || {})
+    setDefaults(data.defaults || {})
+    set('ready')
   }
-
-  const resetProtocol = (protocol: string) => {
-    setLinks((prev) => {
-      const next = { ...prev }
-      delete next[protocol]
-      return next
-    })
+  function load() {
+    set('loading')
+    getPortalAppLinks()
+      .then(apply)
+      .catch(() => set('failed'))
   }
-
-  const save = async () => {
-    setSaving(true)
+  useEffect(load, [])
+  const cells = protocols.flatMap((p) =>
+    systems.map((os) => {
+      const value = draft[p.id]?.[os.id] || ''
+      const changed = value !== (saved[p.id]?.[os.id] || '')
+      const invalid = value && (value.length > 500 || !/^https?:\/\/[^\s]+$/.test(value) || !URL.canParse(value))
+      return { p, os, value, changed, invalid }
+    }),
+  )
+  const changes = cells.filter((c) => c.changed)
+  const invalid = cells.filter((c) => c.invalid)
+  useUnsavedGuard(changes.length > 0)
+  const busy = state === 'saving'
+  async function save() {
+    set('saving')
+    const links: PortalAppLinks = {}
+    for (const { p, os, value } of cells) if (value) (links[p.id] ??= {})[os.id] = value
     try {
       const data = await updatePortalAppLinks(links)
-      setLinks(data.links ?? {})
-      setSaved(data.links ?? {})
-      setDefaults(data.defaults ?? {})
-      if (data.warnings?.length) {
-        notifyWarning(`Часть ссылок не сохранена: ${data.warnings.join('; ')}`)
-      } else {
-        success('Ссылки на приложения сохранены — портал уже отдаёт новые адреса')
-      }
-    } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка сохранения')
-    } finally {
-      setSaving(false)
+      apply(data)
+      if (data.warnings?.length) warning(data.warnings.join('; '))
+      else mark(true)
+    } catch {
+      set('ready')
+      error('Не удалось сохранить ссылки')
     }
   }
-
+  if (state === 'failed') return <Retry retry={load} />
+  if (state === 'loading') return <p>Загрузка ссылок…</p>
   return (
-    <Card>
-      <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-            <Smartphone size={16} aria-hidden />
-          </span>
+    <section>
+      <div className="st-line">
+        <h2>
+          <Smartphone />
           Ссылки на приложения
-        </CardTitle>
-        <CardDescription>
-          Куда ведут кнопки «Скачать приложение» в клиентском портале. Пустое поле — официальная
-          ссылка проекта, такие значения в базу не пишутся.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {loading ? (
-          <p className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Loader2 size={16} className="animate-spin" /> Загрузка…
-          </p>
-        ) : loadError ? (
-          <div className="space-y-3">
-            <SettingsAlert variant="danger" title="Не удалось загрузить ссылки">
-              {loadError}
-            </SettingsAlert>
-            <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
-              Повторить
-            </Button>
-          </div>
-        ) : (
-          <>
-            {PORTAL_APP_PROTOCOLS.map((protocol) => {
-              const hasOverrides = Object.keys(links[protocol.id] ?? {}).length > 0
-              return (
-                <div key={protocol.id} className="space-y-2 rounded-lg border p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium">{protocol.label}</p>
-                      <p className="text-xs text-muted-foreground">{protocol.hint}</p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="gap-1.5"
-                      disabled={!hasOverrides}
-                      onClick={() => resetProtocol(protocol.id)}
-                    >
-                      <RotateCcw size={13} />
-                      Сбросить
-                    </Button>
-                  </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-                    {PORTAL_OS_OPTIONS.map((os) => {
-                      const fallback = defaults[protocol.id]?.[os.id] ?? ''
-                      const value = links[protocol.id]?.[os.id] ?? ''
-                      const id = `portal-app-${protocol.id}-${os.id}`
-                      return (
-                        <div key={os.id} className="space-y-1">
-                          <Label htmlFor={id} className="text-[11px] text-muted-foreground">
-                            {os.label}
-                          </Label>
-                          <Input
-                            id={id}
-                            value={value}
-                            onChange={(e) => setCell(protocol.id, os.id, e.target.value)}
-                            placeholder={fallback ? shortUrl(fallback) : 'https://…'}
-                            title={fallback ? `По умолчанию: ${fallback}` : undefined}
-                            inputMode="url"
-                            autoComplete="off"
-                            spellCheck={false}
-                            className="h-9 font-mono text-xs"
-                          />
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )
-            })}
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Download size={13} aria-hidden />
-                Изменения применяются сразу, перезапуск панели не нужен
-              </p>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!dirty || saving}
-                  onClick={() => setLinks(saved ?? {})}
-                >
-                  Отменить
-                </Button>
-                <Button type="button" size="sm" disabled={!dirty || saving} onClick={() => void save()}>
-                  {saving ? 'Сохранение…' : 'Сохранить'}
-                </Button>
-              </div>
-            </div>
-          </>
+        </h2>
+        {isEnabled('client_portal') && (
+          <Link to="/users?tab=portal">
+            Портал и коды <ArrowRight />
+          </Link>
         )}
-      </CardContent>
-    </Card>
+      </div>
+      <small>
+        Эти ссылки видят все абоненты на портале. Оставьте поле пустым, чтобы использовать официальный адрес.
+      </small>
+      <div className="st-picks" role="group" aria-label="Протокол">
+        {protocols.map((p) => (
+          <button key={p.id} aria-pressed={p === active} onClick={() => pick(p)}>
+            {p.label}
+            {invalid.some((c) => c.p === p) ? ' !' : changes.some((c) => c.p === p) ? ' •' : ''}
+          </button>
+        ))}
+      </div>
+      <div className="st-line">
+        <b>{active.hint}</b>
+        <Button
+          variant="ghost"
+          disabled={busy || !cells.some((c) => c.p === active && c.value)}
+          onClick={() => setDraft({ ...draft, [active.id]: {} })}
+        >
+          <Undo2 size={15} />
+          Сбросить для {active.label}
+        </Button>
+      </div>
+      <div>
+        {cells
+          .filter((c) => c.p === active)
+          .map(({ os, value, changed, invalid }) => (
+            <label key={active.id + os.id} className="vd-cell">
+              <span>
+                <b>{os.label}</b>
+                <small>{changed ? 'Изменено' : value ? 'Своя ссылка' : 'Официальная'}</small>
+              </span>
+              <div>
+                <Input
+                  type="url"
+                  disabled={busy}
+                  placeholder={defaults[active.id]?.[os.id]}
+                  value={value}
+                  aria-invalid={!!invalid}
+                  onChange={(e) => {
+                    mark(false)
+                    setDraft({ ...draft, [active.id]: { ...draft[active.id], [os.id]: e.target.value.trim() } })
+                  }}
+                />
+                {invalid && (
+                  <small role="alert">
+                    {value.length > 500 ? 'Допустимо до 500 символов' : 'Укажите полный адрес с https:// или http://'}
+                  </small>
+                )}
+              </div>
+            </label>
+          ))}
+      </div>
+      <details key={active.id}>
+        <summary>Какие ссылки увидят абоненты после сохранения</summary>
+        {cells
+          .filter((c) => c.p === active)
+          .map(({ os, invalid, value }) => (
+            <div key={os.id} className="vd-cell">
+              <b>{os.label}</b>
+              <small>{invalid ? 'Исправьте адрес' : value || defaults[active.id]?.[os.id]}</small>
+            </div>
+          ))}
+      </details>
+      <div className="st-line">
+        <small aria-live="polite">
+          {invalid.length
+            ? 'Проверьте адреса · ' + invalid.map((c) => c.p.label + ' / ' + c.os.label).join(', ')
+            : changes.length
+              ? 'Изменено ссылок · ' + changes.length
+              : savedNow
+                ? 'Ссылки сохранены'
+                : 'Нет изменений'}
+        </small>
+        <div className="vd-buttons">
+          <Button variant="outline" disabled={!changes.length || busy} onClick={() => setDraft(saved)}>
+            Отменить
+          </Button>
+          <Button disabled={!changes.length || busy || !!invalid.length} onClick={save}>
+            {busy ? 'Сохранение…' : 'Сохранить ссылки'}
+          </Button>
+        </div>
+      </div>
+    </section>
   )
 }

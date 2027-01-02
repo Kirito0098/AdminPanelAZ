@@ -18,6 +18,7 @@ import { createLatestRequest } from '@/lib/latestRequest'
 const READONLY_HINT = 'HA-реплика: файл провайдера можно изменить только на главном узле.'
 
 interface ProviderEditorDialogProps {
+  onSaved?: () => void
   filename: string | null
   providerName?: string
   open: boolean
@@ -25,6 +26,7 @@ interface ProviderEditorDialogProps {
 }
 
 export default function ProviderEditorDialog({
+  onSaved,
   filename,
   providerName,
   open,
@@ -72,11 +74,12 @@ export default function ProviderEditorDialog({
   }, [open, filename, notifyError, latestLoad, reloadKey])
 
   const handleSave = async () => {
-    if (!filename || loadedFilename !== filename) return
+    if (readonly || saving || !filename || loadedFilename !== filename) return
     setSaving(true)
     try {
       const result = await saveRoutingProviderContent(filename, content)
       setCidrCount(result.cidr_count)
+      onSaved?.()
       success(`Файл ${providerName || filename} сохранён`)
       if (result.warnings?.length) {
         notifyWarning(result.warnings.join('; '))
@@ -90,7 +93,7 @@ export default function ProviderEditorDialog({
   }
 
   const requestSave = () => {
-    if (!filename || loadedFilename !== filename) return
+    if (readonly || saving || !filename || loadedFilename !== filename) return
     if (!content.trim()) {
       setConfirmEmpty(true)
       return
@@ -100,7 +103,7 @@ export default function ProviderEditorDialog({
 
   return (
     <>
-      <AppDialog
+      <AppDialog className="rt-modal rt-editor"
         open={open}
         onOpenChange={onOpenChange}
         title={
@@ -111,7 +114,7 @@ export default function ProviderEditorDialog({
         }
         description={
           filename
-            ? `Редактирование ${filename}${cidrCount != null ? ` · ${cidrCount} CIDR` : ''}`
+            ? `Файл на узле · ${filename}${cidrCount != null ? ` · ${cidrCount} CIDR` : ''}`
             : undefined
         }
         footer={
@@ -150,16 +153,18 @@ export default function ProviderEditorDialog({
                 Файл пуст — сохранение очистит список провайдера на узле.
               </p>
             )}
+            <div className="rt-editor-label"><strong>Сети IPv4</strong><span>По одной сети в строке</span></div>
             <Textarea
+              disabled={readonly || saving}
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              className="min-h-[24rem] font-mono text-xs"
+              aria-label="Сети провайдера" className="rounded-xl font-mono text-xs leading-6"
               spellCheck={false}
             />
           </>
         )}
       </AppDialog>
-      <ConfirmDialog
+      <ConfirmDialog className="rt-modal rt-confirm"
         open={confirmEmpty}
         onOpenChange={setConfirmEmpty}
         title="Очистить файл провайдера?"

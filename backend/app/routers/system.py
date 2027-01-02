@@ -25,28 +25,37 @@ from app.services.changelog_remote import (
     installed_version,
 )
 from app.services.feature_guards import get_feature_service, module_disabled_message
-from app.services.system_update import schedule_controller_restart
+from app.services.system_update import (
+    UPDATE_INCOMPLETE_ERROR,
+    cached_update_status,
+    schedule_controller_restart,
+    update_incomplete,
+)
 from app.services.task_conflicts import conflict_response, panel_ops_lock
 
 router = APIRouter(prefix="/system", tags=["system"])
 APP_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = APP_ROOT.parent
 _CHANGELOG_CACHE: dict = {"content": None, "source": None, "expires": 0.0}
-# git fetch идёт до 30 с и на вкладке обновлений делался на каждый запрос.
+# Archive installs have no Git state directory and never run fetch.
 _UPDATE_STATUS_CACHE: dict = {"payload": None, "expires": 0.0}
 _UPDATE_STATUS_TTL_SECONDS = 600.0
 _UPDATE_STATUS_ERROR_TTL_SECONDS = 60.0
 
 
 def _cached_git_update_status(repo_root: Path, *, force: bool = False) -> dict:
+    if (repo_root / ".git").is_dir():
+        return cached_update_status(repo_root, _git_update_status, force=force)
     now = time.monotonic()
     if (
         not force
+        and _UPDATE_STATUS_CACHE.get("root") == repo_root
         and _UPDATE_STATUS_CACHE["payload"] is not None
         and now < _UPDATE_STATUS_CACHE["expires"]
     ):
         return _UPDATE_STATUS_CACHE["payload"]
     payload = _git_update_status(repo_root)
+    _UPDATE_STATUS_CACHE["root"] = repo_root
     _UPDATE_STATUS_CACHE["payload"] = payload
     ttl = _UPDATE_STATUS_ERROR_TTL_SECONDS if payload.get("error") else _UPDATE_STATUS_TTL_SECONDS
     _UPDATE_STATUS_CACHE["expires"] = time.monotonic() + ttl
@@ -61,7 +70,7 @@ def _repo_root() -> Path:
 
 def _git_update_status(repo_root: Path) -> dict:
     from app.services.node_update import check_git_updates, return_command
-    from app.services.system_update import update_frontend_preflight, update_incomplete
+    from app.services.system_update import update_frontend_preflight
 
     payload = check_git_updates(repo_root)
     payload.pop("path", None)
@@ -89,24 +98,26 @@ def check_updates(force: bool = False, _: User = Depends(require_admin)):
 
 @router.get("/latest-changelog", response_model=LatestChangelogResponse)
 def latest_changelog(_: User = Depends(require_admin)):
-    now = time.monotonic()
     repo_root = _repo_root()
     status_payload = _cached_git_update_status(repo_root)
+    local_version = installed_version(repo_root)
     updates_available = bool(status_payload.get("updates_available"))
 
-    content = _CHANGELOG_CACHE["content"]
-    source = _CHANGELOG_CACHE["source"]
-    if content is None or now >= _CHANGELOG_CACHE["expires"]:
+    key = (repo_root, status_payload.get("remote_hash"))
+    cached = _CHANGELOG_CACHE.copy()
+    content = cached["content"]
+    source = cached["source"]
+    if content is None or cached.get("key") != key or time.monotonic() >= cached["expires"]:
         try:
             content, source = fetch_remote_changelog_content(repo_root)
-            _CHANGELOG_CACHE["content"] = content
-            _CHANGELOG_CACHE["source"] = source
-            _CHANGELOG_CACHE["expires"] = now + 600
-        except Exception as exc:
-            return LatestChangelogResponse(success=False, message=f"Не удалось загрузить CHANGELOG: {exc}")
+            _CHANGELOG_CACHE.update(key=key, content=content, source=source, expires=time.monotonic() + 600)
+        except Exception as exc:  # noqa: BLE001 - unavailable changelog must not hide the installed version
+            return LatestChangelogResponse(
+                success=False, installed_version=local_version, message=f"Не удалось загрузить CHANGELOG: {exc}"
+            )
 
     payload = build_changelog_response(content, updates_available=updates_available, source=source or "")
-    return LatestChangelogResponse(**payload, installed_version=installed_version())
+    return LatestChangelogResponse(**payload, installed_version=local_version)
 
 
 # Update and rebuild restart the panel and with it the server-config script mid-write, so none of them overlap.
@@ -205,6 +216,14 @@ def server_config_apply(
     return background_task_service.build_accepted_payload(task, "Настройки сервера обновляются в фоне.")
 
 
+def _restart_conflict(repo_root: Path) -> JSONResponse | None:
+    if conflict := _busy_conflict():
+        return conflict
+    if update_incomplete(repo_root):
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": UPDATE_INCOMPLETE_ERROR})
+    return None
+
+
 @router.get("/rebuild/preflight")
 def rebuild_preflight(_: User = Depends(require_admin)):
     from app.services.system_update import local_build_memory
@@ -241,7 +260,7 @@ def rebuild_panel(
         )
 
     with panel_ops_lock(db):
-        if conflict := _busy_conflict():
+        if conflict := _restart_conflict(_repo_root()):
             return conflict
         task = background_task_service.enqueue_background_task(
             "rebuild_frontend",
@@ -264,9 +283,10 @@ def rebuild_panel(
 @router.post("/restart", response_model=MessageResponse)
 def restart_panel(db: Session = Depends(get_db), user: User = Depends(require_admin)):
     with panel_ops_lock(db):
-        if conflict := _busy_conflict():
+        repo_root = _repo_root()
+        if conflict := _restart_conflict(repo_root):
             return conflict
-        schedule_controller_restart(_repo_root())
+        schedule_controller_restart(repo_root)
     log_action(
         db,
         action="system_restart",

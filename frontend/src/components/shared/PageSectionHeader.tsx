@@ -14,13 +14,13 @@ interface PageSectionHeaderProps {
   /** GitHub docs URL — shows «Инструкция» next to actions. */
   docsHref?: string
   docsLabel?: string
-  /** Wrap the header in the standard gradient hero card (off inside a custom card). */
+  /** Шапка страницы: крупный заголовок без иконки. `false` — заголовок внутри своей карточки. */
   card?: boolean
   iconClassName?: string
 }
 
 /**
- * Standard page hero: icon, title block, and a flex-wrapping action toolbar.
+ * Standard page header: title block and a flex-wrapping action toolbar.
  * Uses column layout on mobile and row layout from the `sm` breakpoint.
  */
 export default function PageSectionHeader({
@@ -52,20 +52,20 @@ export default function PageSectionHeader({
       className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between"
     >
       <div className="flex items-start gap-3">
-        <div
+        {!card && <div
           className={cn(
             'flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary',
             iconClassName,
           )}
         >
           <Icon size={22} />
-        </div>
+        </div>}
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
+            <h1 className={cn('font-semibold tracking-tight', card ? 'text-[1.75rem] leading-tight' : 'text-2xl')}>{title}</h1>
             {titleAddon}
           </div>
-          {description ? <div className="text-sm text-muted-foreground">{description}</div> : null}
+          {description ? <div className="mt-1.5 max-w-3xl text-sm text-muted-foreground">{description}</div> : null}
         </div>
       </div>
       {actions || docsControl ? (
@@ -77,12 +77,5 @@ export default function PageSectionHeader({
     </div>
   )
 
-  if (!card) return content
-
-  return (
-    <div className="relative overflow-hidden rounded-2xl border border-border/80 bg-gradient-to-br from-primary/5 via-card to-card p-5 shadow-sm">
-      <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-primary/10 blur-3xl" />
-      <div className="relative">{content}</div>
-    </div>
-  )
+  return card ? <div className="pb-1 pt-1">{content}</div> : content
 }

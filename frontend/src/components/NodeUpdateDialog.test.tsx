@@ -55,7 +55,7 @@ describe('NodeUpdateDialog: перезапуск агента', () => {
   it('успешное обновление с перезапуском не показывается красной ошибкой', async () => {
     render(<NodeUpdateDialog node={node} open onOpenChange={vi.fn()} />)
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Применить' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Обновить' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Подтвердить' }))
 
     await waitFor(() => expect(api.applyNodeUpdate).toHaveBeenCalledWith(1))
@@ -63,23 +63,23 @@ describe('NodeUpdateDialog: перезапуск агента', () => {
     expect(notif.error).not.toHaveBeenCalled()
   })
 
-  it('ошибка повторной проверки сбрасывает старый результат и блокирует «Применить»', async () => {
+  it('ошибка повторной проверки сбрасывает старый результат и блокирует «Обновить»', async () => {
     render(<NodeUpdateDialog node={node} open onOpenChange={vi.fn()} />)
 
-    const applyButton = await screen.findByRole('button', { name: 'Применить' })
+    const applyButton = await screen.findByRole('button', { name: 'Обновить' })
     await waitFor(() => expect((applyButton as HTMLButtonElement).disabled).toBe(false))
-    expect(screen.getByText('есть обновление')).toBeTruthy()
+    expect(screen.getByText('Обновление')).toBeTruthy()
 
     api.checkNodeUpdates.mockRejectedValueOnce(new api.ApiError('Узел недоступен'))
     fireEvent.click(screen.getByRole('button', { name: /Проверить/ }))
 
     await waitFor(() => expect(notif.error).toHaveBeenCalledWith('Узел недоступен'))
     await waitFor(() =>
-      expect((screen.getByRole('button', { name: 'Применить' }) as HTMLButtonElement).disabled).toBe(
+      expect((screen.getByRole('button', { name: 'Обновить' }) as HTMLButtonElement).disabled).toBe(
         true,
       ),
     )
-    expect(screen.queryByText('есть обновление')).toBeNull()
+    expect(screen.queryByText('Обновление')).toBeNull()
     expect(screen.getByText('Узел недоступен')).toBeTruthy()
   })
 })

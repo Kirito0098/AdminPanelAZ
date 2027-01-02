@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.database import SessionLocal
 from app.services.app_setting_store import _get_setting, _set_setting
+from app.services.cidr import snapshot_status
 from app.services.cidr.cidr_tasks import run_cidr_task_inline, start_pipeline_task
 from app.services.cidr.pipeline.db_pipeline import update_cidr_files_from_db
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
@@ -178,7 +179,16 @@ def _run_pipeline_stages(
     db: Session, svc: CidrDbUpdaterService, settings: Settings, summary: dict[str, Any], progress_callback
 ) -> None:
     logger.info("CIDR DB scheduler: starting scheduled refresh")
-    refresh_result = run_ingest(db, triggered_by="cron", progress_callback=progress_callback)
+    if getattr(settings, "cidr_db_refresh_source", "server") == "github":
+        refresh_result = snapshot_status.fetch_snapshot(
+            db, triggered_by="snapshot:cron", progress_callback=progress_callback
+        )
+        if getattr(settings, "cidr_db_refresh_notify", False):
+            from app.services.cidr.cidr_notify import maybe_notify_ingest_partial
+
+            maybe_notify_ingest_partial(db, refresh_result, triggered_by="snapshot:cron")
+    else:
+        refresh_result = run_ingest(db, triggered_by="cron", progress_callback=progress_callback)
     summary["refresh"] = refresh_result
     log_id = refresh_result.get("log_id")
 
@@ -308,10 +318,34 @@ def _scheduler_may_run(settings: Settings) -> bool:
     return bool(settings.cidr_db_refresh_enabled) and _is_routing_module_enabled()
 
 
-def _run_scheduled_refresh(settings: Settings) -> None:
+def retry_time(db: Session, settings: Settings) -> datetime | None:
+    if not (getattr(settings, "cidr_db_refresh_retry", False)
+            and settings.cidr_db_refresh_enabled and settings.cidr_db_refresh_source == "github"):
+        return None
+    try:
+        retry = datetime.fromisoformat(_get_setting(db, snapshot_status.RETRY) or "")
+    except ValueError:
+        return None
+    if retry.tzinfo and retry > datetime.now(timezone.utc) - timedelta(days=1):
+        return retry
+    return None
+
+
+def _retry_due(settings: Settings) -> bool:
+    with SessionLocal() as db:
+        retry = retry_time(db, settings)
+    return bool(retry and retry <= datetime.now(timezone.utc))
+
+
+def _run_scheduled_refresh(settings: Settings, retry: bool = False) -> None:
     db = SessionLocal()
     try:
         interval_days = max(1, int(settings.cidr_db_refresh_interval_days or 1))
+        if retry:
+            due = retry_time(db, settings)
+            if not due or due > datetime.now(timezone.utc):
+                return
+            _set_setting(db, snapshot_status.RETRY, "", commit=True)
         if not _should_run_interval(db, interval_days):
             last = get_last_cron_run_at(db)
             logger.info(
@@ -321,6 +355,7 @@ def _run_scheduled_refresh(settings: Settings) -> None:
             )
             return
         started_at = datetime.now(timezone.utc)
+        db.commit()
         summary = run_nightly_cidr_pipeline(db, settings)
         if summary.get("skipped"):
             logger.info("CIDR DB scheduler: run skipped (%s)", summary["skipped"])
@@ -330,6 +365,10 @@ def _run_scheduled_refresh(settings: Settings) -> None:
             mark_cron_run(db, started_at)
             db.commit()
         else:
+            if (not retry and getattr(settings, "cidr_db_refresh_retry", False)
+                    and settings.cidr_db_refresh_source == "github"):
+                when = datetime.now(timezone.utc) + timedelta(hours=1)
+                _set_setting(db, snapshot_status.RETRY, when.isoformat(), commit=True)
             logger.warning(
                 "CIDR DB scheduler: refresh status=%s — last_run not updated, will retry next slot",
                 refresh_status or "empty",
@@ -351,6 +390,8 @@ async def run_cidr_db_scheduler_loop() -> None:
             minute = max(0, min(59, int(settings.cidr_db_refresh_minute)))
             delay = _seconds_until_next_run(hour, minute)
             if delay > 60:
+                if getattr(settings, "cidr_db_refresh_retry", False) and await asyncio.to_thread(_retry_due, settings):
+                    await run_long_background_step(_run_scheduled_refresh, settings, True)
                 # Short naps: a new time or switch must work at once, not after the old slot.
                 await asyncio.sleep(60)
                 continue

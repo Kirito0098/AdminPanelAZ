@@ -98,6 +98,33 @@ def _ban_event(db, node: Node, client: str, expires_at: datetime) -> OpenVpnBuff
     return ev
 
 
+def test_manual_scan_keeps_per_node_settings_and_never_enforces(db, monkeypatch):
+    primary = _node(db)
+    peer = Node(name="node-b", host="10.0.0.3", is_local=False)
+    db.add(peer)
+    db.commit()
+    guard.upsert_settings(db, primary.id, {"mode": "notify", "threshold_count": 40})
+    guard.upsert_settings(db, peer.id, {
+        "enabled": True, "mode": "kill_restart_temp_ban", "threshold_count": 10,
+        "watch_units": ["vpn-udp", "vpn-tcp"],
+    })
+    monkeypatch.setattr(guard.admin_notify_service, "send", lambda *a, **k: None)
+    adapter = NodeFilesAdapter()
+    adapter.sample_openvpn_journal = lambda unit, window: (
+        {"ok": True, "text": _enobufs("noisy", 20)} if unit == "vpn-udp" else {"ok": False, "error": "offline"}
+    )
+    adapter.kill_openvpn_client = lambda *a, **k: pytest.fail("manual kill")
+    adapter.restart_service = lambda *a, **k: pytest.fail("manual restart")
+    rows = {r["unit"]: r for r in guard.run_guard_pass(db, adapter, peer.id, manual=True)}
+    assert rows["vpn-udp"]["threshold_exceeded"]
+    assert rows["vpn-tcp"]["result"] == "failed"
+    assert all(r["manual"] and not r["actions"] for r in rows.values())
+    assert not adapter.banned()
+    assert guard.get_settings(db, primary.id).threshold_count == 40
+    assert not guard.list_events(db, node_id=primary.id, limit=20)
+    assert len(guard.list_events(db, node_id=peer.id, limit=20)) == 2
+
+
 def test_temp_ban_survives_traffic_limit_reconcile(db, monkeypatch):
     node = _node(db)
     db.add(OpenVpnAccessPolicy(node_id=node.id, client_name="noisy"))

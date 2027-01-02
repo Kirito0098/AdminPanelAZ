@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Layers, ShieldCheck } from 'lucide-react'
+import { Bell, Layers, ShieldCheck } from 'lucide-react'
 import { ApiError, updateUser } from '@/api/client'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -107,6 +107,50 @@ function MiniAppRightsSection({
   )
 }
 
+function RemindersSection({ user, onRefresh }: UserRightsSectionProps) {
+  const { success, error: notifyError } = useNotifications()
+  const [enabled, setEnabled] = useState(user.tg_reminders_enabled !== false)
+  const [saving, setSaving] = useState(false)
+
+  const toggle = async (next: boolean) => {
+    setEnabled(next)
+    setSaving(true)
+    try {
+      await updateUser(user.id, { tg_reminders_enabled: next })
+      success(next ? 'Напоминания включены' : 'Напоминания выключены')
+      onRefresh()
+    } catch (err) {
+      setEnabled(!next)
+      notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить напоминания')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <UserSection
+      icon={Bell}
+      title="Напоминания в Telegram"
+      description="Срок доступа и сертификата, лимит трафика, временная блокировка."
+    >
+      <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/20 px-3 py-2.5">
+        <div className="space-y-0.5">
+          <Label htmlFor="accountReminders">Присылать напоминания</Label>
+          <p className="text-xs text-muted-foreground">
+            Переключает все четыре вида сразу. Абонент может изменить их сам в Mini App.
+          </p>
+        </div>
+        <Switch
+          id="accountReminders"
+          checked={enabled}
+          disabled={saving}
+          onCheckedChange={(next) => void toggle(next)}
+        />
+      </div>
+    </UserSection>
+  )
+}
+
 /** Права и лимиты абонента: квота имён, права в Mini App, видимость VPN-профилей. */
 export default function UserRightsSection({ user, onRefresh }: UserRightsSectionProps) {
   const { success, error: notifyError } = useNotifications()
@@ -143,7 +187,7 @@ export default function UserRightsSection({ user, onRefresh }: UserRightsSection
   }
 
   return (
-    <div className="space-y-4">
+    <div className="rp-layout rp-rights">
       <UserSection
         icon={Layers}
         title="Квота конфигов"
@@ -205,6 +249,7 @@ export default function UserRightsSection({ user, onRefresh }: UserRightsSection
       </UserSection>
 
       <MiniAppRightsSection user={user} onRefresh={onRefresh} />
+      <RemindersSection user={user} onRefresh={onRefresh} />
       <UserVisibilitySection user={user} onRefresh={onRefresh} />
       <UserGrantsSection userId={user.id} />
     </div>

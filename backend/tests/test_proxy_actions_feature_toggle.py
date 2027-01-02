@@ -72,6 +72,9 @@ def test_refresh_proxy_status_works_when_nodes_module_off(db, monkeypatch):
 
 def test_put_proxy_destination_works_when_nodes_module_off(db, monkeypatch):
     proxy = _add_node(db, name="proxy-dest", kind="proxy", port=9101)
+    vpn = _add_node(db, name="observed")
+    proxy.linked_vpn_node_id = vpn.id
+    db.commit()
     _proxy_only_toggles(monkeypatch)
     adapter = SimpleNamespace(
         set_destination=lambda ip: {
@@ -94,6 +97,7 @@ def test_put_proxy_destination_works_when_nodes_module_off(db, monkeypatch):
     assert response.destination_ip == "3.3.3.3"
     db.refresh(proxy)
     assert proxy.destination_ip == "3.3.3.3"
+    assert proxy.linked_vpn_node_id == vpn.id
 
 
 def test_update_proxy_link_works_when_nodes_module_off(db, monkeypatch):

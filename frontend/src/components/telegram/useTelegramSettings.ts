@@ -8,8 +8,6 @@ import {
   registerTelegramWebhook,
   testAdminNotify,
   testAdminNotifyEvent,
-  testNocReportPreview,
-  testNocWeeklyImagePreview,
   testTelegram,
   updateAdminNotifySettings,
   updateTelegramSettings,
@@ -19,7 +17,7 @@ import { useNotifications } from '@/context/NotificationContext'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { copyText } from '@/lib/clipboard'
 import { notifyRecipientsSummary } from './notifyRecipients'
-import type { AdminNotifySettings, TelegramLinkedUser, TelegramSettings } from '@/types'
+import type { AdminNotifySettings, ReminderSettings, TelegramLinkedUser, TelegramSettings } from '@/types'
 
 export type TelegramAuthMethod = 'oidc' | 'legacy' | 'none'
 
@@ -44,6 +42,33 @@ function graceSecondsToMinutes(seconds: number | null | undefined): string {
   return String(Math.max(1, Math.round((seconds ?? 180) / 60)))
 }
 
+export const REMINDER_LIMITS: Record<keyof ReminderSettings, { min: number; max: number }> = {
+  access_days: { min: 1, max: 90 },
+  cert_days: { min: 1, max: 90 },
+  repeat_days: { min: 1, max: 30 },
+  traffic_percent: { min: 50, max: 99 },
+}
+
+const REMINDER_KEYS = Object.keys(REMINDER_LIMITS) as (keyof ReminderSettings)[]
+
+export type ReminderForm = Record<keyof ReminderSettings, string>
+
+function reminderForm(saved: ReminderSettings | null | undefined): ReminderForm | null {
+  if (!saved) return null
+  return Object.fromEntries(REMINDER_KEYS.map((key) => [key, String(saved[key])])) as ReminderForm
+}
+
+/** Пустое или нечисловое поле остаётся прежним, число вне границ — ближайшая граница. */
+function parseReminderForm(form: ReminderForm, saved: ReminderSettings): ReminderSettings {
+  const next = { ...saved }
+  for (const key of REMINDER_KEYS) {
+    const parsed = Number.parseInt(form[key], 10)
+    const { min, max } = REMINDER_LIMITS[key]
+    if (Number.isFinite(parsed)) next[key] = Math.max(min, Math.min(max, parsed))
+  }
+  return next
+}
+
 export function useTelegramSettings() {
   const { success, error: notifyError } = useNotifications()
   const [settings, setSettings] = useState<TelegramSettings | null>(null)
@@ -64,6 +89,7 @@ export function useTelegramSettings() {
   const [acceptAccessRequests, setAcceptAccessRequests] = useState(false)
   const [pendingRequestCap, setPendingRequestCap] = useState(50)
   const [nodeOfflineGraceMinutes, setNodeOfflineGraceMinutes] = useState('3')
+  const [userReminders, setUserReminders] = useState<ReminderForm | null>(null)
   const [saving, setSaving] = useState(false)
   const [savingInteractive, setSavingInteractive] = useState(false)
   const [savingAccessRequests, setSavingAccessRequests] = useState(false)
@@ -73,7 +99,6 @@ export function useTelegramSettings() {
   const [testing, setTesting] = useState(false)
   const [testingNotify, setTestingNotify] = useState(false)
   const [testingNotifyEvent, setTestingNotifyEvent] = useState<string | null>(null)
-  const [testingNocReport, setTestingNocReport] = useState<'daily' | 'weekly' | 'image' | null>(null)
   const [registeringWebhook, setRegisteringWebhook] = useState(false)
   const [deletingWebhook, setDeletingWebhook] = useState(false)
   const [linkedAdmins, setLinkedAdmins] = useState<TelegramLinkedUser[]>([])
@@ -110,6 +135,7 @@ export function useTelegramSettings() {
     setNotifyRecipientIdsState(notify.recipient_user_ids ?? [])
     setEventToggles(Object.fromEntries(notify.events.map((e) => [e.key, e.enabled])))
     setNodeOfflineGraceMinutes(graceSecondsToMinutes(notify.node_offline_grace_seconds))
+    setUserReminders(reminderForm(notify.user_reminders))
   }, [])
 
   /** Только список администраторов: набранные настройки не трогаются. */
@@ -125,6 +151,9 @@ export function useTelegramSettings() {
     }
   }, [applyUsers])
 
+  const [revision, reset] = useState(0)
+  const [relayDraft, setRelayDraft] = useState(false)
+  const [limitDraft, setLimitDraft] = useState(false)
   const loadSettings = useCallback(
     async (options: { keepBotForm?: boolean } = {}) => {
       const [tgResult, notifyResult] = await Promise.allSettled([
@@ -133,7 +162,14 @@ export function useTelegramSettings() {
       ])
       if (tgResult.status === 'fulfilled') {
         setSettings(tgResult.value)
-        if (!options.keepBotForm) applyBotForm(tgResult.value)
+        if (!options.keepBotForm) {
+          applyBotForm(tgResult.value)
+          setBotToken('')
+          setOidcClientSecret('')
+          setRelayDraft(false)
+          setLimitDraft(false)
+          reset((r) => r + 1)
+        }
         applyDeliveryForm(tgResult.value)
       }
       if (notifyResult.status === 'fulfilled') applyNotifyForm(notifyResult.value)
@@ -188,25 +224,24 @@ export function useTelegramSettings() {
     [linkedAdmins, linkedUsersLoaded],
   )
   const recipientsAll = notifyRecipientsAll
-  const notifyRecipients = notifyRecipientsSummary(
-    notifyRecipientIds,
-    linkedAdminIds,
-    notifyRecipientsAll,
-  )
+  const notifyRecipients = notifyRecipientsSummary(notifyRecipientIds, linkedAdminIds, notifyRecipientsAll)
   const hasNotifyRecipients = notifyRecipients.hasRecipients
   const notifyAllAdmins = notifyRecipients.usesAllAdmins
   const hasBackupRecipients = chatIds.length > 0
-  const setNotifyRecipientIds = useCallback(
-    (ids: number[] | ((prev: number[]) => number[])) => {
-      setNotifyRecipientsAll(false)
-      setNotifyRecipientIdsState(ids)
-    },
-    [],
-  )
+  const setNotifyRecipientIds = useCallback((ids: number[] | ((prev: number[]) => number[])) => {
+    setNotifyRecipientsAll(false)
+    setNotifyRecipientIdsState(ids)
+  }, [])
   const selectAllNotifyRecipients = useCallback(() => {
     setNotifyRecipientIdsState([])
     setNotifyRecipientsAll(true)
   }, [])
+  const savedReminders = adminNotify?.user_reminders
+  const remindersChanged = Boolean(
+    savedReminders &&
+      userReminders &&
+      REMINDER_KEYS.some((key) => userReminders[key].trim() !== String(savedReminders[key])),
+  )
   const notifySettingsDirty = useMemo(() => {
     if (!adminNotify) return false
     const savedAll = Boolean(adminNotify.recipient_user_ids_all)
@@ -216,46 +251,41 @@ export function useTelegramSettings() {
     for (const [key, saved] of savedEvents) {
       if (Boolean(eventToggles[key]) !== saved) return true
     }
+    if (remindersChanged) return true
     return nodeOfflineGraceMinutes.trim() !== graceSecondsToMinutes(adminNotify.node_offline_grace_seconds)
-  }, [adminNotify, notifyRecipientsAll, notifyRecipientIds, eventToggles, nodeOfflineGraceMinutes])
-  const hasUnsavedChanges = useMemo(() => {
-    if (notifySettingsDirty || botToken || oidcClientSecret) return true
-    if (!settings) return false
-    const savedIds = savedChatIds(settings)
-    return (
-      botUsername !== settings.bot_username ||
-      authMaxAge !== String(settings.auth_max_age_seconds || 300) ||
-      authMethod !== normalizeAuthMethod(settings.auth_method) ||
-      oidcClientId !== (settings.oidc_client_id || '') ||
-      pendingRequestCap !== (settings.pending_request_cap ?? 50) ||
-      notifyEnabled !== settings.notify_enabled ||
-      notifyOnBackup !== settings.notify_on_backup ||
-      savedIds.length !== chatIds.length ||
-      savedIds.some((id, index) => id !== chatIds[index])
-    )
-  }, [
-    notifySettingsDirty,
-    botToken,
-    oidcClientSecret,
-    settings,
-    botUsername,
-    authMaxAge,
-    authMethod,
-    oidcClientId,
-    pendingRequestCap,
-    notifyEnabled,
-    notifyOnBackup,
-    chatIds,
-  ])
+  }, [adminNotify, notifyRecipientsAll, notifyRecipientIds, eventToggles, nodeOfflineGraceMinutes, remindersChanged])
+  const dirty = {
+    miniapp: false,
+    relay: relayDraft,
+    interactive:
+      relayDraft || limitDraft || !!(settings && pendingRequestCap !== (settings.pending_request_cap ?? 50)),
+    bot: !!(
+      settings &&
+      (botToken ||
+        oidcClientSecret ||
+        botUsername !== settings.bot_username ||
+        authMethod !== normalizeAuthMethod(settings.auth_method) ||
+        oidcClientId !== (settings.oidc_client_id || '') ||
+        authMaxAge !== String(settings.auth_max_age_seconds || 300))
+    ),
+    notify: !!(
+      settings &&
+      (notifySettingsDirty ||
+        notifyEnabled !== settings.notify_enabled ||
+        notifyOnBackup !== settings.notify_on_backup ||
+        JSON.stringify(chatIds) !== JSON.stringify(savedChatIds(settings)))
+    ),
+  }
+  const hasUnsavedChanges = dirty.bot || dirty.interactive || dirty.notify
   // Карточки и предупреждения показывают то, что уже действует, а не выбранное в форме.
   const savedNotifyEnabled = Boolean(settings?.notify_enabled)
   const savedNotifyOnBackup = Boolean(settings?.notify_on_backup)
   useUnsavedGuard(hasUnsavedChanges)
   const notifyTestBlocked = useCallback(() => {
-    if (!notifySettingsDirty) return false
+    if (!dirty.notify) return false
     notifyError('Сначала сохраните настройки уведомлений — тест отправится сохранённым получателям')
     return true
-  }, [notifySettingsDirty, notifyError])
+  }, [dirty.notify, notifyError])
 
   const handleSaveBot = async (e: FormEvent) => {
     e.preventDefault()
@@ -269,8 +299,6 @@ export function useTelegramSettings() {
         auth_max_age_seconds: authMethod === 'legacy' && Number.isFinite(maxAge) ? maxAge : undefined,
         oidc_client_id: authMethod === 'oidc' ? oidcClientId.trim() || undefined : undefined,
         oidc_client_secret: authMethod === 'oidc' && oidcClientSecret ? oidcClientSecret : undefined,
-        accept_access_requests: acceptAccessRequests,
-        pending_request_cap: pendingRequestCap,
       })
       setSettings(updated)
       setBotUsername(updated.bot_username)
@@ -279,8 +307,6 @@ export function useTelegramSettings() {
       setOidcClientId(updated.oidc_client_id || '')
       setOidcClientSecret('')
       setBotToken('')
-      setAcceptAccessRequests(Boolean(updated.accept_access_requests))
-      setPendingRequestCap(updated.pending_request_cap ?? 50)
       if (updated.webhook_error) notifyError(updated.webhook_error)
       else success('Настройки бота сохранены')
     } catch (err) {
@@ -308,7 +334,8 @@ export function useTelegramSettings() {
     try {
       const graceMinutes = Math.max(1, Math.min(1440, Number.parseInt(nodeOfflineGraceMinutes, 10) || 3))
       const graceChanged =
-        !adminNotify || nodeOfflineGraceMinutes.trim() !== graceSecondsToMinutes(adminNotify.node_offline_grace_seconds)
+        !adminNotify ||
+        nodeOfflineGraceMinutes.trim() !== graceSecondsToMinutes(adminNotify.node_offline_grace_seconds)
       const serverChatIds = settings ? savedChatIds(settings) : []
       const tgPatch: Parameters<typeof updateTelegramSettings>[0] = {}
       if (!settings || notifyEnabled !== settings.notify_enabled) {
@@ -330,6 +357,9 @@ export function useTelegramSettings() {
           recipient_user_ids_all: notifyRecipientsAll,
           events: eventToggles,
           ...(graceChanged ? { node_offline_grace_seconds: graceMinutes * 60 } : {}),
+          ...(remindersChanged && userReminders && savedReminders
+            ? { user_reminders: parseReminderForm(userReminders, savedReminders) }
+            : {}),
         }),
         tgChanged ? updateTelegramSettings(tgPatch) : Promise.resolve(settings),
       ])
@@ -480,32 +510,6 @@ export function useTelegramSettings() {
     }
   }
 
-  const handleTestNocReport = async (period: 'daily' | 'weekly') => {
-    if (notifyTestBlocked()) return
-    setTestingNocReport(period)
-    try {
-      const result = await testNocReportPreview(period)
-      success(result.message || 'NOC сводка отправлена выбранным получателям')
-    } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка отправки')
-    } finally {
-      setTestingNocReport(null)
-    }
-  }
-
-  const handleTestNocWeeklyImage = async () => {
-    if (notifyTestBlocked()) return
-    setTestingNocReport('image')
-    try {
-      const result = await testNocWeeklyImagePreview()
-      success(result.message || 'NOC weekly изображение отправлено выбранным получателям')
-    } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка отправки изображения')
-    } finally {
-      setTestingNocReport(null)
-    }
-  }
-
   return {
     settings,
     setSettings,
@@ -541,6 +545,8 @@ export function useTelegramSettings() {
     eventToggles,
     setEventToggles,
     nodeOfflineGraceMinutes,
+    userReminders,
+    setUserReminders,
     setNodeOfflineGraceMinutes,
     saving,
     savingInteractive,
@@ -549,7 +555,6 @@ export function useTelegramSettings() {
     testing,
     testingNotify,
     testingNotifyEvent,
-    testingNocReport,
     registeringWebhook,
     deletingWebhook,
     linkedAdmins,
@@ -567,6 +572,14 @@ export function useTelegramSettings() {
     load,
     loadUsers,
     hasUnsavedChanges,
+    dirty,
+    resetDelivery: () => {
+      if (settings) applyDeliveryForm(settings)
+      if (adminNotify) applyNotifyForm(adminNotify)
+    },
+    revision,
+    setRelayDraft,
+    setLimitDraft,
     savedNotifyEnabled,
     savedNotifyOnBackup,
     loginConfigured,
@@ -590,8 +603,6 @@ export function useTelegramSettings() {
     handleTest,
     handleTestAdminNotify,
     handleTestNotifyEvent,
-    handleTestNocReport,
-    handleTestNocWeeklyImage,
   }
 }
 

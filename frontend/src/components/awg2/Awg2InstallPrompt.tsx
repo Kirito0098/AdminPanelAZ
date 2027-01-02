@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
-import { CloudOff, Server } from 'lucide-react'
-import EmptyState from '@/components/ui/EmptyState'
+import { Server } from 'lucide-react'
+
 import { Button } from '@/components/ui/button'
 import type { Awg2HealthResponse, Node } from '@/types'
 import Awg2InstallDialog from './Awg2InstallDialog'
@@ -14,36 +14,46 @@ interface Awg2InstallPromptProps {
   onInstalled?: () => void
 }
 
-export default function Awg2InstallPrompt({ health, activeNode, readonly = false, onInstalled }: Awg2InstallPromptProps) {
+export default function Awg2InstallPrompt({
+  health,
+  activeNode,
+  readonly = false,
+  onInstalled,
+}: Awg2InstallPromptProps) {
   const nodeLabel = formatAwg2NodeLabel(health, activeNode)
   const installCmd = health?.install_command?.trim() || AWG2_INSTALL_CMD
 
   return (
-    <div className="rounded-xl border bg-card/50 p-6">
-      <EmptyState
-        icon={CloudOff}
-        title="Слой не установлен"
-        description={`На узле ${nodeLabel} AWG 2.0 (az-awg2) не обнаружен. Управление клиентами появится после установки слоя на сервере.`}
-      />
-      <div className="mx-auto mt-2 max-w-xl space-y-3">
-        <div className="flex items-start gap-2 rounded-lg border bg-muted/30 p-3 text-sm">
-          <Server className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-          <p className="text-muted-foreground">
-            Уже установили на другом VPN-сервере? Выберите его в селекторе узла справа вверху. Базовую установку и
-            возможную перезагрузку выполните по SSH.
-          </p>
-        </div>
-        <div>
-          <p className="mb-2 text-xs font-medium text-muted-foreground">Установка на текущем узле (root):</p>
-          <pre className="overflow-x-auto rounded-lg border bg-muted/50 p-3 font-mono text-xs">{installCmd}</pre>
-        </div>
-        <div className="flex flex-wrap justify-center gap-2 pt-1">
-          <Awg2InstallDialog mode="install" triggerLabel="Установить из панели" disabled={readonly} onCompleted={onInstalled} />
-          <Button variant="outline" size="sm" asChild>
-            <Link to="/nodes">Перейти к узлам</Link>
-          </Button>
-        </div>
+    <section className="aw-install">
+      <strong>
+        <Server size={16} />
+        AWG 2.0 не установлен
+      </strong>
+      <p>
+        Узел · {nodeLabel}. Для установки нужна работающая база AntiZapret. Базовую установку и перезагрузку выполняйте
+        по SSH.
+      </p>
+      {!!health?.missing_components?.length && <p>Отсутствуют {health.missing_components.join(', ')}</p>}
+      {health?.ports_pinned && <p>На узле уже есть services.env. Проверьте неполную установку по SSH.</p>}
+      <div className="aw-buttons">
+        <Awg2InstallDialog
+          key={health?.node_id}
+          nodeLabel={nodeLabel}
+          nodeId={health?.node_id}
+          portsSupported={health?.install_ports_supported}
+          mode="install"
+          triggerLabel="Установить из панели"
+          disabled={readonly || health?.ports_pinned}
+          onCompleted={onInstalled}
+        />
+        <Button variant="outline" size="sm" asChild>
+          <Link to="/nodes">Перейти к узлам</Link>
+        </Button>
       </div>
-    </div>
+      <details>
+        <summary>Установка через SSH от имени root</summary>
+        <pre className="mt-2 rounded-lg bg-muted p-3 text-xs">{installCmd}</pre>
+      </details>
+    </section>
   )
 }

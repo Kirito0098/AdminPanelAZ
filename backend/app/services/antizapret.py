@@ -86,6 +86,18 @@ _NO_CERTIFICATE_MARKERS = (
 _WIREGUARD_CLIENT_MISSING_MARKERS = ("please check if client exists",)
 
 
+def checked_client_list(names: object) -> list[str]:
+    """Never treat an incomplete inventory as an empty one during HA sync."""
+    if not isinstance(names, list) or any(
+        not isinstance(name, str) or not CLIENT_NAME_RE.fullmatch(name) for name in names
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Узел вернул некорректный список VPN-клиентов. Проверьте конфигурацию VPN на узле.",
+        )
+    return names
+
+
 def apply_timeout_seconds() -> int:
     """doall.sh budget from ``ANTIZAPRET_APPLY_TIMEOUT_SECONDS`` (default 300)."""
     try:
@@ -269,6 +281,15 @@ class AntiZapretService:
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Ошибка AntiZapret: {output.strip() or 'неизвестная ошибка'}",
             )
+        # client.sh can exit 0 even if ls/grep failed inside a pipeline.
+        if args[0] in _CLIENT_SCRIPT_READ_COMMANDS:
+            if (result.stderr or "").strip():
+                logger.warning("client.sh %s failed to read VPN client inventory", args[0])
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Не удалось прочитать список VPN-клиентов. Проверьте установку AntiZapret на узле.",
+                )
+            return (result.stdout or "").strip()
         return output.strip()
 
     def validate_client_name(self, name: str) -> str:
@@ -459,7 +480,7 @@ class AntiZapretService:
             # The header has spaces; a client may be named OpenVPN-something.
             if line and not (line.startswith("OpenVPN") and " " in line) and line != "client names:":
                 clients.append(line)
-        return clients
+        return checked_client_list(clients)
 
     def add_wireguard_client(self, client_name: str) -> str:
         self.validate_client_name(client_name)
@@ -500,7 +521,7 @@ class AntiZapretService:
             # The header has spaces; a client may be named WireGuard-something.
             if line and not (line.startswith("WireGuard") and " " in line) and line != "client names:":
                 clients.append(line)
-        return clients
+        return checked_client_list(clients)
 
     def recreate_profiles(self) -> str:
         return self._run_client_script("7", timeout=300)
@@ -893,6 +914,8 @@ class AntiZapretService:
             allowed_antizapret_dns,
             allowed_dns_hint,
             antizapret_dns_options,
+            custom_dns_state,
+            dns_revision,
             read_dns_choice,
             vpn_option_for_choice,
             with_dns_choice,
@@ -925,24 +948,56 @@ class AntiZapretService:
                     f"поддерживает {allowed_dns_hint(allowed)} — выберите DNS заново"
                 )
 
+        extra = custom_dns_state(content)
+        inherited = extra.pop("inherited")
+        custom = extra["custom"]
+        setup = setup_path.read_text(encoding="utf-8") if setup_path.is_file() else ""
+        setup_date = read_setup_env_value(setup_path, "SETUP_DATE", "")
+        # Older bases may omit SETUP_DATE. Do not treat edits to setup or kresd.conf alone
+        # as a reinstall: only a replaced installation script is a second independent signal.
+        client = self.base_path / "client.sh"
+        if not setup_date and client.is_file():
+            info = client.stat()
+            setup_date = f"client:{info.st_ino}:{info.st_mtime_ns}"
         return {
+            **extra,
+            "setup_date": setup_date,
+            "dns_revision": dns_revision(content, setup),
+            "stock_dns": "-- AdminPanelAZ:" not in content and extra["custom_supported"],
             "supported": applied is not None,
-            "antizapret": str(antizapret),
-            "vpn": str(vpn),
-            "applied_antizapret": None if applied is None else str(applied[0]),
-            "applied_vpn_dns": None if applied is None else str(applied[1]),
+            "antizapret": "custom" if "antizapret" in custom else str(antizapret),
+            "vpn": "custom" if "vpn" in custom else "1" if inherited else str(vpn),
+            "applied_antizapret": "custom" if "antizapret" in custom else None if applied is None else str(applied[0]),
+            "applied_vpn_dns": (
+                "custom" if "vpn" in custom or inherited else None if applied is None else str(applied[1])
+            ),
             "antizapret_options": [{"value": value, "label": label} for value, label in options],
             "vpn_options": [{"value": value, "label": label} for value, label in VPN_DNS_OPTIONS],
             "warnings": warnings,
         }
 
-    def apply_dns_servers(self, *, antizapret: int, vpn: int) -> dict[str, Any]:
+    def apply_dns_servers(
+        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None,
+        expected_revision: str | None = None,
+    ) -> dict[str, Any]:
         """Пропатчить kresd.conf, перезапустить резолверы и записать выбор в setup."""
-        from app.services.antizapret_settings import read_setup_env_value, setup_file_lock
+        from app.services.antizapret_settings import setup_file_lock
+
+        with setup_file_lock(self.base_path / "setup"):
+            return self._apply_dns_locked(antizapret, vpn, custom, expected_revision)
+
+    def _apply_dns_locked(self, antizapret, vpn, custom, expected_revision) -> dict[str, Any]:
+        from app.services.antizapret_settings import read_setup_env_value
         from app.services.atomic_file import atomic_write_text
         from app.services.kresd_dns_choice import (
             KresdDnsChoiceError,
+            ResolverChoice,
+            custom_dns_state,
+            dns_revision,
+            probe_resolver,
             read_dns_choice,
+            replace_kresd,
+            with_custom_dns,
             with_dns_choice,
             with_setup_dns_keys,
         )
@@ -953,47 +1008,59 @@ class AntiZapretService:
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="На узле нет /etc/knot-resolver/kresd.conf — Knot Resolver не установлен",
             )
-        previous = conf_path.read_text(encoding="utf-8", errors="replace")
+        previous = conf_path.read_text(encoding="utf-8")
+        setup_path = self.base_path / "setup"
+        setup = setup_path.read_text(encoding="utf-8") if setup_path.is_file() else ""
+        if expected_revision and dns_revision(previous, setup) != expected_revision:
+            raise HTTPException(status_code=409, detail="После проверки файлы DNS изменились. Обновите страницу.")
         try:
+            choice = ResolverChoice(antizapret=antizapret, vpn=vpn, custom=custom)
+            # setup.sh only understands numeric presets. VPN_DNS=1 keeps DNS directed to kresd@2.
+            antizapret = 2 if choice.antizapret == "custom" else choice.antizapret
+            vpn = 1 if choice.vpn == "custom" else choice.vpn
             updated = with_dns_choice(previous, antizapret=antizapret, vpn=vpn)
+            updated = with_custom_dns(updated, choice.custom, vpn)
         except KresdDnsChoiceError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
         before, after = read_dns_choice(previous), read_dns_choice(updated)
         restarted: list[str] = []
         warnings: list[str] = []
+        units: list[str] = []
+
+        def rollback(reason: str) -> None:
+            replace_kresd(conf_path, previous)
+            failed = [unit for unit in units if self._restart_kresd(unit)]
+            detail = f"Прежний kresd.conf восстановлен. Ошибка: {reason}"
+            if failed:
+                detail += f". Не запустились после отката: {', '.join(failed)}"
+            raise HTTPException(status_code=400, detail=detail)
+
         if updated != previous:
             units = ["kresd@1"]
-            if before is None or after is None or after[1] != before[1]:
+            old_custom, new_custom = custom_dns_state(previous), custom_dns_state(updated)
+            if (before is None or after is None or after[1] != before[1]
+                    or old_custom["custom"].get("vpn") != new_custom["custom"].get("vpn")
+                    or old_custom["inherited"] or new_custom["inherited"]):
                 units.append("kresd@2")
-            conf_path.write_text(updated, encoding="utf-8")
+            replace_kresd(conf_path, updated)
             error: str | None = None
             for unit in units:
                 error = self._restart_kresd(unit)
+                if error is None and choice.custom:
+                    error = probe_resolver(unit)
                 if error is not None:
-                    break
+                    rollback(f"{unit}: {error}")
                 restarted.append(unit)
-            if error is not None:
-                conf_path.write_text(previous, encoding="utf-8")
-                for unit in units:
-                    self._restart_kresd(unit)
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        f"{units[-1]} не запустился с новым выбором DNS, прежний kresd.conf восстановлен. "
-                        f"Ошибка: {error}"
-                    ),
-                )
 
-        setup_path = self.base_path / "setup"
         vpn_option_before = read_setup_env_value(setup_path, "VPN_DNS", "")
         try:
-            with setup_file_lock(setup_path):
-                updated_setup = with_setup_dns_keys(
-                    setup_path.read_text(encoding="utf-8"), antizapret=antizapret, vpn=vpn
-                )
+            updated_setup = with_setup_dns_keys(setup_path.read_text(encoding="utf-8"), antizapret=antizapret, vpn=vpn)
+            if updated_setup != setup:
                 atomic_write_text(setup_path, updated_setup)
         except OSError as exc:
+            if choice.custom:
+                rollback(f"setup: {exc}")
             warnings.append(f"setup не обновлён ({exc}): следующий setup.sh спросит DNS заново")
 
         # up.sh строит DNAT/DoT-правила по VPN_DNS — их применяет перезапуск antizapret.
@@ -1001,6 +1068,10 @@ class AntiZapretService:
             error = self._restart_antizapret()
             if error is None:
                 restarted.append("antizapret")
+            elif choice.custom:
+                atomic_write_text(setup_path, setup)
+                retry_error = self._restart_antizapret()
+                rollback(f"antizapret: {error}" + (f"; откат: {retry_error}" if retry_error else ""))
             else:
                 warnings.append(f"antizapret не перезапустился, правила DNAT/DoT могли остаться прежними: {error}")
 
@@ -1289,6 +1360,7 @@ class AntiZapretService:
 
     def get_openvpn_tuning(self) -> dict[str, Any]:
         """Состояние того, что setup.sh настраивает в server conf: duplicate-cn, логи, MTU, DCO, патч."""
+        from app.services.openvpn_install import read_install
         from app.services.openvpn_tuning import (
             dco_mode,
             duplicate_cn_enabled,
@@ -1330,6 +1402,7 @@ class AntiZapretService:
             )
 
         return {
+            "openvpn_install": read_install(),
             "duplicate_cn": duplicate_state,
             "logs": logs_state,
             "mtu_openvpn": self._int_state({name: tun_mtu(text) for name, text in confs.items()}),

@@ -1,44 +1,38 @@
+import { Link } from 'react-router-dom'
+import { useNode } from '@/context/NodeContext'
+import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
+import { DOCS } from '@/lib/docsUrls'
 import {
-  ApiError,
-  getNodeOpenVpnMultihome,
-  putNodeOpenVpnMultihome,
-} from '@/api/client'
+  Globe,
+  BookOpen,
+  Network,
+  FileText as OvFile,
+  ShieldCheck as OvShield,
+  SlidersHorizontal as OvSliders,
+  Server,
+  Layers,
+} from 'lucide-react'
+import { useFeatureModules } from '@/context/FeatureModulesContext'
+
+import { ApiError, getNodeOpenVpnMultihome, putNodeOpenVpnMultihome } from '@/api/client'
 import RemoteHostsCard from '@/components/proxy/RemoteHostsCard'
-import DnsAaaaCard from '@/components/protocols/openvpn/DnsAaaaCard'
-import DnsServersCard from '@/components/protocols/openvpn/DnsServersCard'
 import OpenVpnTuningCard from '@/components/protocols/openvpn/OpenVpnTuningCard'
 import OpenVpnBufferGuardCard from '@/components/protocols/openvpn/OpenVpnBufferGuardCard'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { cn } from '@/lib/utils'
-import { Cable, RefreshCw } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 
-function SectionHeading({ title, hint }: { title: string; hint: string }) {
-  return (
-    <div className="flex flex-col gap-0.5 border-b pb-2">
-      <h3 className="text-sm font-semibold tracking-tight">{title}</h3>
-      <p className="text-xs text-muted-foreground">{hint}</p>
-    </div>
-  )
-}
-
-function OpenVpnMultihomeToggle({
-  nodeId,
-  disabled,
-}: {
-  nodeId: number | null
-  disabled: boolean
-}) {
+function OpenVpnMultihomeToggle({ nodeId, disabled }: { nodeId: number | null; disabled: boolean }) {
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
-  const [enabled, setEnabled] = useState(false)
+  const [enabled, setEnabled] = useState<boolean | null>(null)
   const [onDisk, setOnDisk] = useState<boolean | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -64,7 +58,7 @@ function OpenVpnMultihomeToggle({
       const data = await putNodeOpenVpnMultihome(nodeId, true)
       applyState(data)
       if (!data.warnings?.length) {
-        success('OpenVPN multihome восстановлен на диске после setup.sh')
+        success('OpenVPN multihome восстановлен активно после setup.sh')
       }
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось восстановить multihome')
@@ -74,9 +68,9 @@ function OpenVpnMultihomeToggle({
   }
 
   const load = useCallback(async () => {
+    setEnabled(null)
+    setOnDisk(null)
     if (nodeId == null) {
-      setEnabled(false)
-      setOnDisk(null)
       setLoadError(null)
       return
     }
@@ -137,9 +131,7 @@ function OpenVpnMultihomeToggle({
     })
 
   if (nodeId == null) {
-    return (
-      <p className="text-xs text-muted-foreground">Выберите VPN-узел, чтобы настроить multihome.</p>
-    )
+    return <p className="text-xs text-muted-foreground">Выберите VPN-узел, чтобы настроить multihome.</p>
   }
 
   const busy = disabled || loading || saving || restoring
@@ -150,11 +142,11 @@ function OpenVpnMultihomeToggle({
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <Label htmlFor="openvpn-multihome" className="font-medium leading-snug">
-              OpenVPN multihome (несколько IP на сервере)
+              Ответ с адреса подключения
             </Label>
             {onDisk === true && (
               <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-                на диске
+                активно
               </Badge>
             )}
             {onDisk === false && enabled && (
@@ -162,39 +154,35 @@ function OpenVpnMultihomeToggle({
                 variant="outline"
                 className="border-amber-500/40 px-1.5 py-0 text-[10px] text-amber-700 dark:text-amber-300"
               >
-                не на диске
+                нужна настройка
               </Badge>
             )}
           </div>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Нужно при нескольких публичных IPv4. Флаг в БД панели. После{' '}
-            <span className="font-mono">setup.sh</span> AntiZapret конфиги на диске снова без{' '}
-            <span className="font-mono">multihome</span> — нажмите «Восстановить».
+            Если у узла несколько публичных IP, ответ придёт с того же адреса, к которому подключился клиент.
           </p>
         </div>
-        <Switch
-          id="openvpn-multihome"
-          checked={enabled}
-          disabled={busy || loadError != null}
-          className="mt-0.5"
-          aria-label={`OpenVPN multihome: ${enabled ? 'включено' : 'выключено'}`}
-          onCheckedChange={(checked) => {
-            askToggle(checked)
-          }}
-        />
+        {enabled === null ? (
+          <span role="status" className="text-xs text-muted-foreground">
+            {loadError ? 'Состояние неизвестно' : 'Проверяем…'}
+          </span>
+        ) : (
+          <Switch
+            id="openvpn-multihome"
+            checked={enabled}
+            disabled={busy}
+            className="mt-0.5"
+            aria-label={`OpenVPN multihome: ${enabled ? 'включено' : 'выключено'}`}
+            onCheckedChange={askToggle}
+          />
+        )}
       </div>
       {enabled && onDisk === false && !loadError && (
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-xs text-amber-700 dark:text-amber-300">
-            После setup.sh директива пропала с диска.
+            После переустановки настройка есть в панели, но отсутствует на узле.
           </p>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={askRestore}
-          >
+          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={askRestore}>
             <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', restoring && 'animate-spin')} />
             Восстановить
           </Button>
@@ -218,91 +206,128 @@ type OpenVpnPanelTabProps = {
   activeNodeId: number | null
   nodeName?: string | null
   disabled?: boolean
-  onDirtyChange?: (dirty: boolean) => void
 }
-
-/** Доработки панели: список remote OpenVPN, multihome, DNS и установка (не из AntiZapret setup). */
-export default function OpenVpnPanelTab({
-  activeNodeId,
-  nodeName,
-  disabled = false,
-  onDirtyChange,
-}: OpenVpnPanelTabProps) {
+export default function OpenVpnPanelTab({ activeNodeId, nodeName, disabled = false }: OpenVpnPanelTabProps) {
+  const { activeNodeHa: ha, activeNode, syncGroups } = useNode()
+  const { isEnabled } = useFeatureModules()
+  const [tab, setTab] = useState(0)
+  const [remote, setRemote] = useState(false)
+  const [changes, setChanges] = useState<[boolean, boolean]>([false, false])
+  const group = syncGroups.find((g) => g.primary_node_id === activeNodeId)
+  const [memberId, setMember] = useState(activeNodeId)
+  const member = group?.members?.find((m) => m.node_id === memberId)
+  const [guard, setGuard] = useState(false)
+  const dirty = [remote, ...changes, guard]
+  useUnsavedGuard(dirty.some(Boolean))
+  const sections = [
+    ['Подключение', Network],
+    ['Профили и логи', OvFile],
+    ['Сервер', OvSliders],
+    ['Buffer Guard', OvShield],
+  ] as const
+  if (!activeNodeId || activeNode?.node_kind === 'proxy')
+    return <p>Выберите VPN-узел для управления OpenVPN.</p>
   return (
-    <div className="space-y-6">
-      <section className="space-y-3">
-        <SectionHeading
-          title="Подключение"
-          hint="Что клиент видит в профилях: адреса входа и multihome"
-        />
-        <div className="grid gap-4 xl:grid-cols-3">
-          <div className="min-w-0 xl:col-span-2">
-            <Card className="overflow-hidden">
-              <CardHeader className="pb-3">
-                <div className="flex gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                    <Cable className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <CardTitle className="text-base">Список remote OpenVPN</CardTitle>
-                    <CardDescription className="mt-1">
-                      Упорядоченный список адресов в клиентских .ovpn. Хранится в БД панели на
-                      активном узле. Первый адрес — слот входа (прокси, если он есть): при
-                      сохранении пишется в OPENVPN_HOST.
-                    </CardDescription>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent className="border-t px-4 py-4 sm:px-5">
-                <RemoteHostsCard
-                  key={`remotes-${activeNodeId ?? 'none'}`}
-                  nodeId={activeNodeId}
-                  disabled={disabled}
-                  variant="embedded"
-                  onDirtyChange={onDirtyChange}
-                />
-              </CardContent>
-            </Card>
+    <div className="ov-page">
+      <div className="ov-head">
+        <div>
+          <h1>OpenVPN</h1>
+          <p className="ov-intro">Настройки подключения, профилей и служб AntiZapret-VPN.</p>
+          <div className="ov-summary">
+            {ha && <span>HA-группа «{ha.group_name}»</span>}
+            <span className="ov-node">
+              <Server size={14} />
+              {ha ? (ha.role === 'primary' ? 'Основной · ' : 'Реплика · ') : ''}
+              {nodeName}
+            </span>
           </div>
-
-          <Card className="overflow-hidden">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">OpenVPN multihome</CardTitle>
-              <CardDescription className="mt-1">
-                Директива <code>multihome</code> в server conf: сервер отвечает клиенту с того же
-                IP, к которому тот подключился, поэтому несколько публичных адресов работают без
-                «прыжков» соединения. Флаг хранится в панели — после setup.sh конфиги становятся
-                стоковыми, и директиву нужно вернуть кнопкой «Восстановить».
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="border-t px-4 py-4 sm:px-5">
-              <OpenVpnMultihomeToggle
-                key={`multihome-${activeNodeId ?? 'none'}`}
+        </div>
+        <div className="ov-tools">
+          <Link to="/dns">
+            <Globe size={15} />
+            DNS
+          </Link>
+          <a href={DOCS.antizapretConfig} target="_blank" rel="noreferrer">
+            <BookOpen size={15} />
+            Инструкция
+          </a>
+        </div>
+      </div>
+      <div className="ov-bar">
+        <div className="ov-nav">
+          {sections.map(([name, Icon], i) => (
+            <button type="button" aria-pressed={tab === i} key={name} onClick={() => setTab(i)}>
+              <Icon size={15} />
+              {name}
+              {dirty[i] && <span> •</span>}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div hidden={tab !== 0}>
+        <div className="ov-grid ov-connect">
+          <section className="ov-card">
+            <header>
+              <Network />
+              <div>
+                <h2>Адреса подключения</h2>
+                <p>Клиент пробует адреса сверху вниз. До 8 адресов в профиле .ovpn.</p>
+              </div>
+            </header>
+            <div className="ov-remote">
+              <RemoteHostsCard
                 nodeId={activeNodeId}
                 disabled={disabled}
+                variant="embedded"
+                onDirtyChange={setRemote}
               />
-            </CardContent>
-          </Card>
+            </div>
+          </section>
+          <div className="ov-stack">
+            <section className="ov-card">
+              <header>
+                <Layers />
+                <h2>Multihome</h2>
+              </header>
+              <div className="ov-pad">
+                <OpenVpnMultihomeToggle nodeId={activeNodeId} disabled={disabled} />
+              </div>
+            </section>
+            <section className="ov-card">
+              <header>
+                <OvFile />
+                <h2>Что изменится у клиентов</h2>
+              </header>
+              <div className="ov-help">
+                <p>Первый адрес станет точкой входа. Остальные останутся запасными для OpenVPN.</p>
+                <p>Чтобы получить новый список, клиенту нужно скачать и импортировать профиль заново.</p>
+                {isEnabled('antizapret_config') && (
+                  <Link to="/protocols/antizapret">Адреса в AntiZapret →</Link>
+                )}
+              </div>
+            </section>
+          </div>
         </div>
-      </section>
-
-      <section className="space-y-3">
-        <SectionHeading title="DNS" hint="Резолверы AntiZapret и ответ на AAAA-запросы" />
-        <div className="grid gap-4 xl:grid-cols-2">
-          <DnsServersCard activeNodeId={activeNodeId} disabled={disabled} />
-          <DnsAaaaCard activeNodeId={activeNodeId} disabled={disabled} />
-        </div>
-      </section>
-
-      <section className="space-y-3">
-        <SectionHeading
-          title="Диагностика и установка"
-          hint="Профили, логи, MTU/DCO/патч/протоколы OpenVPN и защита буфера"
+      </div>
+      <div hidden={tab !== 1 && tab !== 2}>
+        <OpenVpnTuningCard
+          activeNodeId={activeNodeId}
+          nodeName={nodeName}
+          disabled={disabled}
+          tab={tab}
+          onChange={setChanges}
         />
-        <OpenVpnTuningCard activeNodeId={activeNodeId} nodeName={nodeName} disabled={disabled} />
-        {/* Своя настройка каждого узла: на реплику с основного не копируется. */}
-        <OpenVpnBufferGuardCard activeNodeId={activeNodeId} nodeName={nodeName} />
-      </section>
+      </div>
+      <div hidden={tab !== 3}>
+        <OpenVpnBufferGuardCard
+          key={member?.node_id ?? activeNodeId}
+          activeNodeId={member?.node_id ?? activeNodeId}
+          nodeName={member ? member.node_name || 'Узел ' + member.node_id : nodeName}
+          onChange={setGuard}
+          members={group?.members}
+          selectNode={setMember}
+        />
+      </div>
     </div>
   )
 }

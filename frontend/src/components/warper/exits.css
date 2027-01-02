@@ -1,0 +1,242 @@
+.wp-exits {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  font-size: 14px;
+}
+.wp-exits small,
+.wp-ex-count,
+.wp-exits .wp-groupbar > span,
+.wp-ex-name code {
+  color: var(--wp-dim);
+  font-size: 13px;
+}
+.wp-exits b {
+  font-weight: 550;
+  color: var(--wp-ink);
+}
+.wp-ex-row {
+  display: grid;
+  align-items: center;
+  gap: 14px;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  border-top: 1px solid var(--wp-line);
+  padding-top: 14px;
+}
+.wp-ex-order,
+.wp-ex-name,
+.wp-ex-actions,
+.wp-ex-toggle,
+.wp-ex-result,
+.wp-ex-conflict summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wp-ex-order {
+  gap: 2px;
+  color: var(--wp-dim);
+}
+.wp-ex-order span {
+  min-width: 2ch;
+  text-align: center;
+  margin-right: 4px;
+}
+.wp-ex-order button {
+  display: grid;
+  place-items: center;
+  min-height: 34px;
+  width: 32px;
+  border-radius: 8px;
+}
+.wp-ex-order button:hover:enabled {
+  color: var(--wp-mark);
+  background: hsl(var(--primary) / 0.1);
+}
+.wp-ex-order button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.wp-ex-count {
+  display: grid;
+  gap: 2px;
+}
+.wp-ex-count span {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.wp-ex-name,
+.wp-ex-actions {
+  flex-wrap: wrap;
+}
+.wp-ex-toggle {
+  justify-content: flex-end;
+}
+.wp-ex-actions {
+  gap: 6px;
+}
+.wp-ex-controls button {
+  padding-inline: 10px;
+}
+.wp-ex-conflict {
+  border: 1px solid hsl(var(--primary) / 0.3);
+  background: hsl(var(--primary) / 0.06);
+  border-radius: 10px;
+  padding: 12px;
+}
+.wp-ex-conflict summary {
+  color: var(--wp-mark);
+  cursor: pointer;
+}
+.wp-ex-conflict div {
+  padding-top: 10px;
+}
+.wp-ex-result {
+  grid-column: 1/-1;
+  color: var(--wp-mark);
+  font-size: 13px;
+}
+.wp-ex-result[data-ok='true'] {
+  color: hsl(var(--foreground));
+}
+.wp-ex-result[data-ok='true'] svg {
+  color: hsl(var(--success));
+}
+.wp-ex-dialog {
+  max-width: min(560px, calc(100vw - 24px));
+  max-height: 90dvh;
+  overflow-y: auto;
+  grid-template-columns: minmax(0, 1fr);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.wp-ex-dialog form {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.wp-ex-fields,
+.wp-ex-l3 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  min-width: 0;
+}
+.wp-ex-l3 {
+  grid-template-columns: 1.2fr 1fr 1fr;
+}
+.wp-ex-fields label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 14px;
+}
+.wp-ex-fields p {
+  font-size: 13px;
+  color: hsl(var(--muted-foreground));
+}
+.wp-ex-fields select {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  border-radius: 6px;
+  border: 1px solid hsl(var(--input));
+  padding: 0 10px;
+  background: hsl(var(--background));
+}
+.wp-ex-wide {
+  grid-column: 1/-1;
+}
+.wp-ex-dialog .wp-ex-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.wp-ex-check input {
+  flex-shrink: 0;
+  width: 17px;
+  height: 17px;
+  accent-color: hsl(var(--primary));
+}
+@container (max-width:900px) {
+  .wp-ex-row {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+  .wp-ex-controls {
+    grid-column: 2/-1;
+  }
+}
+@container (max-width:620px) {
+  .wp-ex-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+  .wp-ex-main {
+    grid-row: 1;
+    grid-column: 1;
+  }
+  .wp-ex-toggle {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .wp-ex-toggle small {
+    display: none;
+  }
+  .wp-ex-order {
+    grid-area: 2/2;
+    justify-self: end;
+  }
+  .wp-ex-count {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .wp-ex-count span {
+    gap: 4px;
+  }
+  .wp-ex-controls {
+    grid-column: 1/-1;
+  }
+  .wp-ex-controls button {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 540px) {
+  .wp-ex-dialog {
+    padding: 18px;
+  }
+  .wp-ex-fields,
+  .wp-ex-l3 {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .wp-ex-fields select {
+    height: 44px;
+    font-size: 16px;
+  }
+}
+@media (pointer: coarse) {
+  .wp-ex-order button {
+    min-height: 44px;
+    width: 44px;
+  }
+}
+.wp-ex-dialog[role=dialog] {
+  overscroll-behavior: contain;
+  background: hsl(var(--card));
+}
+.wp-ex-dialog > div:first-child {
+  text-align: left;
+}
+.wp-ex-dialog h2 {
+  padding-right: 44px;
+  line-height: 1.3;
+}
+.wp-ex-dialog > button.absolute {
+  background: hsl(var(--foreground) / .05);
+  border-radius: 50%;
+}

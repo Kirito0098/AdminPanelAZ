@@ -277,3 +277,28 @@ export function replicaTaskWarning(task: {
     ? `HA-реплика «${name}»: не удалось применить маршрутизацию — ${reason}`
     : `HA-реплика «${name}»: не удалось применить маршрутизацию`
 }
+
+/** Адрес хранится без знаковых побитовых преобразований, включая старшие диапазоны IPv4. */
+export function parseIpv4(text: string): number | null {
+  const parts = text.split('.')
+  if (parts.length !== 4 || parts.some((p) => !/^(0|[1-9]\d{0,2})$/.test(p) || Number(p) > 255)) return null
+  return parts.reduce((value, part) => value * 256 + Number(part), 0)
+}
+
+export function findIpv4Entries(content: string, ip: number) {
+  const rows = new Set<string>()
+  let incomplete = false
+  for (const raw of content.split('\n')) {
+    const line = raw.split('#', 1)[0].trim()
+    if (!line) continue
+    const [address, bits = '32', extra] = line.split('/')
+    const subnet = parseIpv4(address)
+    if (subnet == null || extra != null || !/^(0|[1-9]\d?)$/.test(bits) || Number(bits) > 32) {
+      incomplete = true
+      continue
+    }
+    const size = 2 ** (32 - Number(bits))
+    if (Math.floor(ip / size) === Math.floor(subnet / size)) rows.add(line)
+  }
+  return { rows: [...rows], incomplete }
+}

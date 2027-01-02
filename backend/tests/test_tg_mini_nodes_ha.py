@@ -158,3 +158,57 @@ def test_nodes_endpoints_are_closed_when_the_nodes_module_is_disabled(client, ha
     for resp in (list_resp, activate_resp):
         assert resp.status_code == 403
         assert resp.json()["detail"] == module_disabled_message("nodes")
+
+
+def test_mini_overview_gates_and_subscriber_counts(client, db, admin, ha_nodes):
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import TrafficSessionState, VpnConfig, VpnType
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    primary, replica = ha_nodes
+    replica.status = NodeStatus.offline
+    user = User(username="alice", password_hash="x", role=UserRole.user, access_until=now + timedelta(days=2))
+    db.add_all(
+        [
+            user,
+            User(
+                username="bob",
+                password_hash="x",
+                role=UserRole.user,
+                access_until=now - timedelta(days=1),
+                traffic_limit_blocked=True,
+            ),
+            User(username="gone", password_hash="x", role=UserRole.user, provision_state="pending_deletion"),
+        ]
+    )
+    db.flush()
+    db.add(VpnConfig(node_id=primary.id, owner_id=user.id, client_name="alice", vpn_type=VpnType.openvpn))
+    other = db.query(User).filter_by(username="bob").one()
+    db.add(VpnConfig(node_id=replica.id, owner_id=other.id, client_name="alice", vpn_type=VpnType.openvpn))
+    db.add(VpnConfig(node_id=primary.id, owner_id=other.id, client_name="alice", vpn_type=VpnType.wireguard))
+    for key in ("first", "second"):
+        db.add(
+            TrafficSessionState(
+                node_id=primary.id, session_key=key, profile="vpn-udp", common_name="alice", last_seen_at=now
+            )
+        )
+    db.commit()
+
+    from app.routers.users import _user_list_online
+
+    with patch("app.routers.users.get_feature_service") as service:
+        service.return_value.is_enabled.return_value = True
+        assert _user_list_online(db, [user, other]) == {user.id: True, other.id: False}
+    with patch("app.services.tg_mini_overview.get_feature_service") as service:
+        service.return_value.is_enabled.return_value = True
+        data = client.get("/overview").json()
+        assert data["subscribers"] == dict(total=2, online=1, expired=1, expiring=1, blocked=1)
+        assert data["pending"] == data["unread"] == 0
+        assert data["nodes"]["online"] == 1
+        assert data["nodes"]["problems"][0]["name"] == replica.name
+        service.return_value.is_enabled.return_value = False
+        data = client.get("/overview").json()
+        assert all(data[key] is None for key in ("nodes", "subscribers", "pending", "unread"))
+        admin.role = UserRole.user
+        assert client.get("/overview").status_code == 403

@@ -1,0 +1,266 @@
+.pf-grid,
+.pf-dialog {
+  --pf-muted: hsl(var(--muted-foreground));
+  --pf-border: 1px solid hsl(var(--border));
+  --pf-hot: hsl(var(--primary));
+  --pf-soft: hsl(var(--primary) / 0.12);
+}
+.pf-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.pf-grid section {
+  min-width: 0;
+  background: hsl(var(--card));
+  border: var(--pf-border);
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.pf-grid header,
+.pf-grid header time,
+.pf-row,
+.pf-tg span,
+.pf-themes,
+.pf-themes label,
+.pf-key,
+.pf-copy,
+.pf-dialog footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pf-grid header {
+  padding: 0 20px;
+  min-height: 54px;
+  border-bottom: var(--pf-border);
+  flex-wrap: wrap;
+}
+.pf-grid header > svg,
+.pf-grid time svg {
+  color: var(--pf-hot);
+}
+.pf-grid h2 {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin-right: auto;
+}
+.pf-grid time {
+  font-weight: 550;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.pf-grid small,
+.pf-key small,
+.pf-tg p,
+.pf-dialog form p {
+  font-size: 12px;
+  color: var(--pf-muted);
+  line-height: 1.45;
+  display: block;
+  overflow-wrap: anywhere;
+}
+.pf-grid small[data-ok='true'] {
+  color: #39bd93;
+}
+.pf-grid header small[data-ok='true'] {
+  border-radius: 20px;
+  padding: 3px 9px;
+  background: #28b58e18;
+}
+.light .pf-grid small[data-ok='true'],
+html:not(.dark) .pf-grid small[data-ok='true'] {
+  color: #087553;
+}
+.pf-body {
+  padding: 0 20px;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+.pf-fields,
+.pf-tg {
+  display: grid;
+  align-content: center;
+  gap: 17px;
+  padding: 18px 0;
+  flex: 1;
+  min-width: 0;
+}
+.pf-fields > * {
+  min-width: 0;
+}
+.pf-fields label,
+.pf-fields legend,
+.pf-dialog label {
+  display: block;
+  font-size: 13px;
+  font-weight: 550;
+}
+.pf-fields legend,
+.pf-fields label[for] {
+  margin-bottom: 7px;
+}
+.pf-themes {
+  gap: 4px;
+  padding: 3px;
+  background: hsl(var(--background));
+  border: var(--pf-border);
+  border-radius: 10px;
+}
+.pf-themes label {
+  display: flex;
+  justify-content: center;
+  gap: 7px;
+  flex: 1;
+  padding: 7px 3px;
+  color: var(--pf-muted);
+  cursor: pointer;
+  border-radius: 7px;
+  transition:
+    background 0.18s,
+    color 0.18s;
+}
+.pf-themes label[data-selected='true'] {
+  background: var(--pf-soft);
+  color: var(--pf-hot);
+}
+.pf-themes label:focus-within {
+  outline: 2px solid var(--pf-hot);
+}
+.pf-fields button,
+.pf-dialog input,
+.pf-dialog [role='combobox'] {
+  height: 40px;
+  background: hsl(var(--background));
+  border-radius: 9px;
+  font-size: 13px;
+  width: 100%;
+}
+.pf-fields button > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pf-row {
+  width: 100%;
+  text-align: left;
+  gap: 14px;
+  min-height: 70px;
+  flex: 1;
+  padding: 12px 0;
+}
+.pf-row + .pf-row {
+  border-top: var(--pf-border);
+}
+.pf-row span,
+.pf-key span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.pf-grid b,
+.pf-key b {
+  font-size: 14px;
+  font-weight: 550;
+}
+.pf-row small,
+.pf-key small {
+  margin-top: 3px;
+}
+.pf-row > svg,
+.pf-tg svg {
+  color: var(--pf-muted);
+  transition:
+    color 0.16s,
+    transform 0.16s;
+  flex-shrink: 0;
+}
+.pf-row:hover > svg {
+  color: var(--pf-hot);
+}
+.pf-row:hover > svg:last-child {
+  transform: translateX(2px);
+}
+@media (max-width: 940px) {
+  .pf-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .pf-grid header {
+    padding: 9px 15px;
+    min-height: 48px;
+  }
+  .pf-body {
+    padding: 0 15px;
+  }
+  .pf-row {
+    min-height: 64px;
+    gap: 10px;
+  }
+  .pf-fields {
+    gap: 12px;
+    padding: 14px 0;
+  }
+}
+@media (max-width: 480px) {
+  .pf-dialog {
+    padding: 17px;
+  }
+  .pf-dialog footer button {
+    flex: 1 1 auto;
+  }
+  .pf-dialog input {
+    font-size: 16px;
+  }
+  .pf-grid header small {
+    font-size: 11px;
+  }
+}
+.pf-grid > section {
+  container-type: inline-size;
+}
+.pf-grid .pf-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pf-grid .pf-schedule {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.pf-grid .pf-schedule > * {
+  min-width: 0;
+}
+.pf-modal .bg-card.rounded-xl {
+  border: 0;
+  box-shadow: none;
+}
+.pf-modal .bg-card.rounded-xl > div:nth-child(-n + 2) {
+  padding-inline: 0;
+}
+.pf-modal button,
+.pf-grid button:not([role='switch']) {
+  height: auto;
+  white-space: normal;
+  min-height: 36px;
+}
+.pf-grid .pf-fields button {
+  min-height: 40px;
+}
+.pf-grid .pf-row {
+  min-height: 70px !important;
+}
+.pf-modal .flex.items-start.justify-between {
+  flex-wrap: wrap;
+}
+@container (max-width:450px) {
+  .pf-grid .pf-schedule,
+  .pf-grid .pf-body .grid {
+    grid-template-columns: 1fr;
+  }
+  .pf-grid .pf-body button {
+    max-width: 100%;
+  }
+}

@@ -1,8 +1,10 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.auth import access_token_session_id, oauth2_scheme, require_admin
+from app.auth import access_token_session_id, bearer_session_id, oauth2_scheme, require_admin
 from app.config import get_settings
 from app.database import get_db
 from app.models import ActiveWebSession, AppSetting, User
@@ -52,7 +54,7 @@ def _active_publish_mode_from_env(env, panel_domain: str) -> str | None:
     )
 
 
-from app.services.task_conflicts import conflict_response, panel_ops_lock
+from app.services.task_conflicts import conflict_response, exclude_publication, panel_ops_lock
 
 
 def _portal_task_conflict_response():
@@ -75,6 +77,7 @@ def _maybe_save_portal_domain(db: Session, portal_host: str, panel_domain: str, 
 class SecuritySettingsUpdate(BaseModel):
     ip_restriction_enabled: bool | None = None
     allowed_ips: list[str] | None = None
+    allowed_ip_notes: dict[str, Annotated[str, Field(max_length=100)]] | None = None
     whitelist_firewall: bool | None = None
     block_scanners: bool | None = None
     scanner_max_attempts: int | None = Field(default=None, ge=1, le=20)
@@ -251,12 +254,13 @@ def update_security(
 
     actor = actor_from_request(admin, request)
     try:
-        return security_operations.update_security_settings(
-            db,
-            payload.model_dump(exclude_none=True, exclude={"confirm_own_lockout"}),
-            actor,
-            protect_client_ip=None if payload.confirm_own_lockout else actor.remote_addr,
-        )
+        with exclude_publication(db):
+            return security_operations.update_security_settings(
+                db,
+                payload.model_dump(exclude_none=True, exclude={"confirm_own_lockout"}),
+                actor,
+                protect_client_ip=None if payload.confirm_own_lockout else actor.remote_addr,
+            )
     except security_operations.OwnAddressNotAllowed as exc:
         raise HTTPException(
             status_code=409,
@@ -485,6 +489,8 @@ def revoke_active_session(
 ):
     from app.services.admin_action_context import actor_from_request, audit_admin_action
 
+    if session_id == bearer_session_id(request):
+        raise HTTPException(status_code=409, detail="Для завершения текущей сессии нажмите «Выйти».")
     if not active_web_session_service.revoke_session(db, session_id):
         raise HTTPException(status_code=404, detail="Сессия не найдена")
     row = db.query(ActiveWebSession).filter(ActiveWebSession.session_id == session_id).first()

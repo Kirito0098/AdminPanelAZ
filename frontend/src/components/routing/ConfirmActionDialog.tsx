@@ -23,13 +23,13 @@ const confirmMeta: Record<
   'generate-only': {
     title: 'Собрать CIDR-файлы из БД?',
     description:
-      'Списки AP-*-include-ips.txt будут сгенерированы на контроллере из локальной SQLite БД. Файлы на узел не отправляются.',
+      'Панель подготовит файлы из базы провайдеров. На узлах ничего не изменится.',
     confirmLabel: 'Сгенерировать',
   },
   'deploy-only': {
     title: 'Развернуть CIDR на узлы?',
     description:
-      'Ранее собранные файлы с контроллера будут отправлены на узлы и синхронизированы с AntiZapret. Узлы не в сети будут пропущены. Правила маршрутизации не применяются — это делается после включения провайдеров.',
+      'Панель заменит файлы на выбранных узлах. Действующие маршруты изменятся только после применения.',
     confirmLabel: 'Развернуть',
   },
   'rollback-cidr': {
@@ -84,7 +84,7 @@ export default function ConfirmActionDialog({
         : activeNodeName
 
   return (
-    <ConfirmDialog
+    <ConfirmDialog className="rt-modal rt-confirm"
       open
       onOpenChange={(open) => {
         if (!open && !loading) onClose()
@@ -94,7 +94,7 @@ export default function ConfirmActionDialog({
         <>
           {description}
           {targets && (
-            <span className="mt-2 block">
+            <span className="rt-confirm-target mt-2 block">
               {action === 'deploy-only' || action === 'rollback-cidr' ? 'Узлы' : 'Узел'}: <strong>{targets}</strong>
             </span>
           )}

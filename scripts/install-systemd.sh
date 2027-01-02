@@ -28,9 +28,17 @@ render_unit() {
   systemd_unit_render "$UNIT_SRC" /var/lib/adminpanelaz "$STATE_DIR"
 }
 
+render_publication_unit() {
+  systemd_unit_render "$ROOT_DIR/systemd/adminpanelaz-publication.service" /var/lib/adminpanelaz "$STATE_DIR"
+}
+
 # Unit на пробу (предпросмотр полного обновления): только stdout, без root и записей.
 if [[ "${UNIT_RENDER_ONLY:-}" == 1 ]]; then
-  render_unit
+  if [[ "${UNIT_RENDER_PUBLICATION:-}" == 1 ]]; then
+    render_publication_unit
+  else
+    render_unit
+  fi
   exit 0
 fi
 
@@ -51,9 +59,11 @@ chown -R "$INSTALL_USER:$INSTALL_GROUP" "$STATE_DIR"
 
 log "Installing $UNIT_DST"
 render_unit >"$UNIT_DST"
+render_publication_unit >"${UNIT_DST%.service}-publication.service"
 
 systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
+systemctl enable adminpanelaz-publication.service
 
 log "Installed and enabled $SERVICE_NAME"
 log "Start:   systemctl start $SERVICE_NAME"

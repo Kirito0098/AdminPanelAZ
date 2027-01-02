@@ -174,3 +174,159 @@ def test_retention_purges_stale_and_orphan_telegram_widgets(db, monkeypatch):
     assert db.get(TelegramWidget, ids[6]) is None
     assert db.get(TelegramWidget, ids[8]) is None
     assert db.get(TelegramWidget, ids[10]) is None
+
+
+def test_storage_cleanup_rolls_back_changed_selection(db, monkeypatch):
+    from fastapi import HTTPException
+    from app.models import UserActionLog
+
+    _retention_settings(monkeypatch)
+    actor = _user(1, "operator", "7654", UserRole.admin)
+    db.add_all([actor, UserActionLog(action="old", created_at=datetime.utcnow() - timedelta(days=400)),
+                UserActionLog(action="new")])
+    db.commit()
+    report = retention.storage_report(db)
+    logs = next(group for group in report["groups"] if group["key"] == "actions")
+    assert logs["eligible"] == 1
+    with pytest.raises(HTTPException) as conflict:
+        retention.cleanup_storage(db, {"actions": 1, "nodes": 2}, report["at"], actor)
+    assert conflict.value.status_code == 409
+    assert db.query(UserActionLog).count() == 2
+    assert retention.cleanup_storage(db, {"actions": 1}, report["at"], actor) == 1
+    assert {row.action for row in db.query(UserActionLog)} == {"new", "storage_cleanup"}
+
+
+def test_manual_storage_window_is_scoped_and_not_saved(db, monkeypatch):
+    from fastapi import HTTPException
+    from app.models import TrafficSessionState, UserActionLog
+    from app.schemas import StorageCleanupRequest
+
+    _retention_settings(monkeypatch)
+    now = datetime(2026, 12, 31)
+    monkeypatch.setattr(retention, "_utcnow", lambda: now)
+    actor = _user(1, "operator", "7654", UserRole.admin)
+    db.add_all([actor, UserActionLog(action="old", created_at=now - timedelta(days=8)),
+                UserActionLog(action="boundary", created_at=now - timedelta(days=7)),
+                TrafficSessionState(node_id=1, session_key="active", common_name="x", is_active=True,
+                                    last_seen_at=now - timedelta(days=20))])
+    db.commit()
+    report = retention.storage_report(db)
+    assert not any(g["eligible"] for g in report["groups"])
+    short = retention.storage_report(db, 7)
+    selection = {g["key"]: g["eligible"] for g in short["groups"] if g["eligible"]}
+    assert selection == {"actions": 1}
+    payload = StorageCleanupRequest(selection=selection, at=short["at"], days_override=7)
+    assert retention.manual_cleanup_result(db, payload, actor) == {"removed": 1, "database_delta": None}
+    assert retention.get_settings().action_log_retention_days == 365
+    with pytest.raises(HTTPException) as conflict:
+        retention.manual_cleanup_result(db, payload, actor)
+    assert conflict.value.status_code == 409
+    assert db.query(UserActionLog).filter_by(action="boundary").count() == 1
+    assert db.query(TrafficSessionState).count() == 1
+
+
+@pytest.mark.parametrize(("free", "forecast"), [(400, 8), (600, None), (0, 0)])
+def test_storage_daily_disk_forecast_skips_gaps_and_unknown_sizes(db, monkeypatch, free, forecast):
+    from app.services import storage_metrics as metrics
+
+    now = datetime(2026, 12, 31)
+    sample = dict(at=now.isoformat(), disk_total=1000, disk_free=free, database=None)
+    monkeypatch.setattr(metrics, "disk_sample", lambda db, at: sample)
+    assert metrics.disk_report(db, now)["growth_days"] is None
+    for age in (91, 40, 2, 2):
+        then = now - timedelta(days=age)
+        metrics.collect_daily(db, then, {**sample, "at": then.isoformat(), "disk_free": 500}, retention._STORAGE)
+    report = metrics.disk_report(db, now)
+    assert len(report["daily"]) == 2
+    assert report["growth_days"] == 2
+    assert report["forecast_days"] == forecast
+    assert report["growth_bytes_per_day"] == (500 - free) / 2
+    assert all(value > 0 for value in report["daily"][0]["categories"].values())
+
+
+def test_storage_worker_persists_schedule_pressure_and_failure_once(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from app.models import AdminPanelNotification, UserActionLog
+    from app.services import retention_worker as worker
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False)
+    now = datetime(2026, 12, 31, 20, 59)
+    cfg = SimpleNamespace(retention_first_run="00:00", retention_timezone="Europe/Moscow",
+                          retention_interval_hours=24, retention_threshold=85, retention_pressure=True,
+                          retention_enabled=True, retention_notify=True)
+    calls = []
+
+    def purge(*, pressure):
+        calls.append(pressure)
+        if pressure:
+            raise OSError("test")
+
+    free = 16
+    monkeypatch.setattr(worker, "adopt_env_file_settings", lambda *_: None)
+    monkeypatch.setattr(worker, "get_settings", lambda: cfg)
+    monkeypatch.setattr(worker, "SessionLocal", factory)
+    monkeypatch.setattr(worker, "_purge_once", purge)
+    monkeypatch.setattr(worker, "utcnow_naive", lambda: now)
+    monkeypatch.setattr(worker, "disk_sample", lambda db, at: dict(
+        at=at.isoformat(), disk_total=100, disk_free=free, database=1,
+    ))
+    with factory() as session:
+        worker._tick()
+        assert not calls
+        now += timedelta(minutes=1)
+        with retention.storage_lock(session):
+            with pytest.raises(HTTPException) as conflict:
+                with retention.storage_lock(session):
+                    pytest.fail("overlapping cleanup")
+            assert conflict.value.status_code == 409
+            worker._tick()
+            assert not calls
+        worker._tick()
+        free = 15
+        worker._tick()
+        worker._tick()
+        assert calls == [False, True]
+        assert worker.schedule_state(session)["next_run"] == "2027-01-01T21:00:00"
+        assert session.query(AdminPanelNotification).count() == 1
+        assert session.query(UserActionLog).filter_by(action="storage_auto_failed").count() == 1
+    engine.dispose()
+
+
+def test_storage_api_schedule_and_one_time_preview(db, monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.models import UserActionLog
+    from app.routers import settings
+
+    actor = _user(1, "operator", "7654", UserRole.admin)
+    db.add_all([actor, UserActionLog(action="old", created_at=datetime.utcnow() - timedelta(days=8))])
+    db.commit()
+    app = FastAPI()
+    app.include_router(settings.router)
+    app.dependency_overrides[settings.get_db] = lambda: db
+    app.dependency_overrides[settings.require_admin] = lambda: actor
+    monkeypatch.setattr(settings, "ENV_FILE", tmp_path / "test.env")
+    monkeypatch.setattr(settings.admin_notify_service, "send_settings_change", lambda *args, **kwargs: None)
+    schedule = dict(first_run="23:59", timezone="Europe/Moscow", threshold=50, pressure=True,
+                    interval_hours=168, notify=False, action_log_retention_days=3650)
+    for key in schedule:
+        monkeypatch.setenv(key.upper() if key.endswith("_days") else "RETENTION_" + key.upper(), "")
+    try:
+        with TestClient(app) as client:
+            for field, value in (("first_run", "24:00"), ("threshold", 49), ("interval_hours", 169),
+                                 ("timezone", "invalid"), ("action_log_retention_days", 3651)):
+                assert client.patch("/settings/retention", json={field: value}).status_code == 422
+            saved = client.patch("/settings/retention", json=schedule).json()
+            assert schedule.items() <= saved.items()
+            assert client.get("/settings/storage?days_override=0").status_code == 422
+            preview = client.get("/settings/storage?days_override=7").json()
+            assert next(g for g in preview["groups"] if g["key"] == "actions")["eligible"] == 1
+            result = client.post("/settings/storage/cleanup", json={
+                "at": preview["at"], "days_override": 7, "selection": {"actions": 1},
+            })
+            assert result.json() == {"removed": 1, "database_delta": None}
+            assert client.get("/settings/retention").json() == saved
+    finally:
+        settings.load_app_config.cache_clear()

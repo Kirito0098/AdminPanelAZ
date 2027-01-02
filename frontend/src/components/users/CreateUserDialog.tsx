@@ -1,3 +1,4 @@
+import DatePickerField from '@/components/ui/DatePickerField'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { nodesAwg2Unknown, nodesMissingAwg2, protocolEnabled } from '@/lib/userPlanHelpers'
 import { ArrowRight, ChevronLeft, Users as UsersIcon } from 'lucide-react'
@@ -204,9 +205,7 @@ export default function CreateUserDialog({
           for (const id of group.replica_node_ids ?? []) replicas.add(id)
         }
         const assignableIds = new Set(
-          list
-            .filter((node) => (node.node_kind ?? 'vpn') === 'vpn' && !replicas.has(node.id))
-            .map((node) => node.id),
+          list.filter((node) => (node.node_kind ?? 'vpn') === 'vpn' && !replicas.has(node.id)).map((node) => node.id),
         )
         setNodes(list)
         setReplicaIds(replicas)
@@ -300,10 +299,7 @@ export default function CreateUserDialog({
     if (!showAllOwners) {
       // «Висящие на админах» + свои + без владельца — типичный кейс разнесения
       list = list.filter(
-        (c) =>
-          c.owner_id == null ||
-          c.owner_is_admin ||
-          (adminUserId != null && c.owner_id === adminUserId),
+        (c) => c.owner_id == null || c.owner_is_admin || (adminUserId != null && c.owner_id === adminUserId),
       )
     }
     const q = configSearch.trim().toLowerCase()
@@ -352,9 +348,7 @@ export default function CreateUserDialog({
     setConfigQuota(preset.config_quota == null ? '' : String(preset.config_quota))
     setTrafficLimitGb(preset.traffic_limit_bytes ? String(+(preset.traffic_limit_bytes / 1024 ** 3).toFixed(3)) : '')
     setAccessUntil(
-      preset.access_days
-        ? isoToDateInput(new Date(Date.now() + preset.access_days * 86_400_000).toISOString())
-        : '',
+      preset.access_days ? isoToDateInput(new Date(Date.now() + preset.access_days * 86_400_000).toISOString()) : '',
     )
   }
 
@@ -405,7 +399,7 @@ export default function CreateUserDialog({
           return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
         })()
   const accessUntilSummary = accessDateToIso(accessUntil)
-  const parsedAccessUntil = accessUntil.trim() === '' ? undefined : accessUntilSummary ?? undefined
+  const parsedAccessUntil = accessUntil.trim() === '' ? undefined : (accessUntilSummary ?? undefined)
 
   const handleSubmit = async () => {
     setSubmitting(true)
@@ -466,23 +460,20 @@ export default function CreateUserDialog({
     <AppDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={
-        approveRequest
-          ? step === 'summary'
-            ? 'Сводка одобрения'
-            : 'Одобрение заявки'
-          : step === 'summary'
-            ? 'Сводка создания'
-            : step === 'access'
-              ? 'Доступ'
-              : 'Кто'
-      }
+      title={approveRequest ? 'Одобрение заявки' : 'Новый абонент'}
+      className="ru-dialog ru-wizard"
       description={
-        step === 'summary'
-          ? mode === 'from_existing'
-            ? 'Проверьте логин и привязку конфигов'
-            : 'Проверьте план перед созданием абонента'
-          : undefined
+        <span className="ru-steps">
+          {['Профиль', 'Доступ', 'Проверка'].map((label, i) => {
+            const n = ['who', 'access', 'summary'].indexOf(step)
+            return (
+              <span key={label} aria-current={i === n ? 'step' : undefined} data-past={i < n}>
+                <b>{i < n ? '✓' : i + 1}</b>
+                {label}
+              </span>
+            )
+          })}
+        </span>
       }
       icon={UsersIcon}
       size="lg"
@@ -497,57 +488,59 @@ export default function CreateUserDialog({
           )}
           {step === 'summary' ? (
             <Button type="button" onClick={handleSubmit} disabled={submitting || !canProceed()}>
-              {submitting
-                ? '…'
-                : approveRequest
-                  ? <><ArrowRight size={16} /> Одобрить заявку</>
-                  : <><ArrowRight size={16} /> Создать абонента</>}
+              {submitting ? (
+                '…'
+              ) : approveRequest ? (
+                <>
+                  <ArrowRight size={16} /> Одобрить заявку
+                </>
+              ) : (
+                <>
+                  <ArrowRight size={16} /> Создать абонента
+                </>
+              )}
             </Button>
           ) : (
             <>
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
                 Отмена
               </Button>
-              <Button
-                type="button"
-                onClick={goNext}
-                disabled={submitting || !canProceed()}
-              >
-                <><ArrowRight size={16} /> Далее</>
+              <Button type="button" onClick={goNext} disabled={submitting || !canProceed()}>
+                <>
+                  <ArrowRight size={16} /> Далее
+                </>
               </Button>
             </>
           )}
         </>
       }
     >
-      <div className="space-y-4">
+      <div className="ru-wizard-body space-y-4" key={step}
+        ref={el => {
+          if (el?.parentElement && el.parentElement.dataset.step !== step) {
+            el.parentElement.dataset.step = step
+            el.parentElement.scrollTop = 0
+          }
+        }}>
         {step === 'who' && (
           <>
-            {header(
-              'Кто войдёт',
-              mode === 'from_existing'
-                ? 'Логин абонента. Существующие конфиги привяжете на следующем шаге.'
-                : 'Логин абонента и базовое имя конфигов. Имена конфигов будут client, client-2, …',
-            )}
             <div className="flex items-center justify-between gap-3 rounded-xl border bg-muted/20 p-3">
               <div className="space-y-0.5">
                 <Label htmlFor="createFromExisting">Без новых конфигов (привязать существующие)</Label>
-                  <p className="text-xs text-muted-foreground">
-                    VPN на серверах не создаются — только смена владельца.
-                  </p>
-                </div>
-                <Switch
-                  id="createFromExisting"
-                  checked={mode === 'from_existing'}
-                  onCheckedChange={(on) => {
-                    setMode(on ? 'from_existing' : 'provision')
-                    setSelectedPresetId(null)
-                    setConfigIds([])
-                    if (!on) {
-                      setConfigsLoaded(false)
-                      setConfigOptions([])
-                    }
-                  }}
+                <p className="text-xs text-muted-foreground">У выбранных конфигураций сменится владелец.</p>
+              </div>
+              <Switch
+                id="createFromExisting"
+                checked={mode === 'from_existing'}
+                onCheckedChange={(on) => {
+                  setMode(on ? 'from_existing' : 'provision')
+                  setSelectedPresetId(null)
+                  setConfigIds([])
+                  if (!on) {
+                    setConfigsLoaded(false)
+                    setConfigOptions([])
+                  }
+                }}
               />
             </div>
             <div className="space-y-1.5">
@@ -557,7 +550,6 @@ export default function CreateUserDialog({
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="ivan"
-                autoFocus
                 className="h-9"
                 required
               />
@@ -655,26 +647,13 @@ export default function CreateUserDialog({
 
         {step === 'access' && mode === 'from_existing' && (
           <>
-            {header(
-              'Доступ',
-              'Привяжите существующие конфиги и при необходимости срок и квоту.',
-            )}
-            <p className="text-xs text-muted-foreground">
-              VPN на серверах не создаются — только смена владельца.
-            </p>
+            {header('Доступ', 'Привяжите существующие конфиги и при необходимости срок и квоту.')}
+            <p className="text-xs text-muted-foreground">VPN на серверах не создаются — только смена владельца.</p>
 
             <div className="space-y-1.5">
               <Label htmlFor="createAccessUntilExisting">Срок доступа (необязательно)</Label>
-              <Input
-                id="createAccessUntilExisting"
-                type="date"
-                value={accessUntil}
-                onChange={(e) => setAccessUntil(e.target.value)}
-                className="h-9"
-              />
-              <p className="text-xs text-muted-foreground">
-                Пусто — бессрочно.
-              </p>
+              <DatePickerField id="createAccessUntilExisting" value={accessUntil} onChange={setAccessUntil} />
+              <p className="text-xs text-muted-foreground">Пусто — бессрочно.</p>
             </div>
 
             <div className="space-y-1.5">
@@ -701,11 +680,7 @@ export default function CreateUserDialog({
                   <Label htmlFor="createShowAllOwners" className="text-xs font-normal text-muted-foreground">
                     Показать конфиги всех владельцев
                   </Label>
-                  <Switch
-                    id="createShowAllOwners"
-                    checked={showAllOwners}
-                    onCheckedChange={setShowAllOwners}
-                  />
+                  <Switch id="createShowAllOwners" checked={showAllOwners} onCheckedChange={setShowAllOwners} />
                 </div>
               </div>
               <Input
@@ -719,9 +694,7 @@ export default function CreateUserDialog({
                 <span className="text-xs text-muted-foreground">Загрузка конфигов…</span>
               ) : configsError ? (
                 <div className="space-y-2">
-                  <p className="text-xs text-destructive">
-                    Не удалось загрузить конфиги: {configsError}
-                  </p>
+                  <p className="text-xs text-destructive">Не удалось загрузить конфиги: {configsError}</p>
                   <Button
                     type="button"
                     size="sm"
@@ -733,8 +706,7 @@ export default function CreateUserDialog({
                 </div>
               ) : visibleConfigs.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
-                  Нет подходящих конфигов. Создайте конфиг на узле или включите «Показать конфиги
-                  всех владельцев».
+                  Нет подходящих конфигов. Создайте конфиг на узле или включите «Показать конфиги всех владельцев».
                 </p>
               ) : (
                 <div className="max-h-56 space-y-0.5 overflow-y-auto rounded-lg border p-1">
@@ -746,9 +718,7 @@ export default function CreateUserDialog({
                         key={cfg.id}
                         className={cn(
                           'flex items-center gap-2 rounded-md px-2.5 py-2 transition-colors',
-                          checked
-                            ? 'bg-primary/5'
-                            : 'hover:bg-muted/50',
+                          checked ? 'bg-primary/5' : 'hover:bg-muted/50',
                         )}
                       >
                         <Checkbox
@@ -758,9 +728,7 @@ export default function CreateUserDialog({
                         />
                         <div className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-medium font-mono">{cfg.name}</span>
-                          <span className="block truncate text-[10px] text-muted-foreground">
-                            {subtitle}
-                          </span>
+                          <span className="block truncate text-[10px] text-muted-foreground">{subtitle}</span>
                         </div>
                       </label>
                     )
@@ -780,23 +748,18 @@ export default function CreateUserDialog({
 
         {step === 'access' && mode === 'provision' && (
           <>
-            {header(
-              'Доступ',
-              'Выберите узлы, протоколы и сколько имён конфигов создать на каждом узле.',
-            )}
+            {header('Доступ', 'Выберите узлы, протоколы и сколько имён конфигов создать на каждом узле.')}
             <div className="space-y-1.5">
               <Label>Узлы</Label>
+              {!selectedNodeIds.length && (
+                <p className="text-xs text-muted-foreground">Чтобы продолжить, выберите хотя бы один узел.</p>
+              )}
               {syncGroupsError ? (
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs text-muted-foreground">
                     Не удалось получить HA-группы — реплики могут попасть в список узлов.
                   </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setNodesReloadKey((key) => key + 1)}
-                  >
+                  <Button type="button" size="sm" variant="outline" onClick={() => setNodesReloadKey((key) => key + 1)}>
                     Повторить
                   </Button>
                 </div>
@@ -805,15 +768,8 @@ export default function CreateUserDialog({
                 <span className="text-xs text-muted-foreground">Загрузка узлов…</span>
               ) : nodesError ? (
                 <div className="space-y-2">
-                  <p className="text-xs text-destructive">
-                    Не удалось загрузить узлы: {nodesError}
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setNodesReloadKey((key) => key + 1)}
-                  >
+                  <p className="text-xs text-destructive">Не удалось загрузить узлы: {nodesError}</p>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setNodesReloadKey((key) => key + 1)}>
                     Повторить
                   </Button>
                 </div>
@@ -828,9 +784,7 @@ export default function CreateUserDialog({
                         key={node.id}
                         className={cn(
                           'flex items-center gap-2 rounded-lg border px-2.5 py-2 transition-colors',
-                          checked
-                            ? 'border-primary bg-primary/5'
-                            : 'border-transparent hover:bg-muted/50',
+                          checked ? 'border-primary bg-primary/5' : 'border-transparent hover:bg-muted/50',
                         )}
                       >
                         <Checkbox
@@ -845,8 +799,10 @@ export default function CreateUserDialog({
                         />
                         <div className="min-w-0">
                           <span className="text-sm font-medium">{node.name}</span>
-                          <span className="text-[10px] text-muted-foreground">
-                            {node.status === 'online' ? 'на связи' : 'недоступен: конфиги появятся, когда узел вернётся'}
+                          <span className="block text-xs text-muted-foreground">
+                            {node.status === 'online'
+                              ? 'на связи'
+                              : 'недоступен: конфиги появятся, когда узел вернётся'}
                           </span>
                         </div>
                       </label>
@@ -862,8 +818,8 @@ export default function CreateUserDialog({
                 <legend className="sr-only">Протоколы</legend>
                 {availableProtocols.length === 0 ? (
                   <p className="text-xs text-destructive">
-                    Нет включённых VPN-модулей. Включите OpenVPN / WireGuard / AmneziaWG 1.5 / AWG 2.0 в
-                    Настройках → Разделы.
+                    Нет включённых VPN-модулей. Включите OpenVPN / WireGuard / AmneziaWG 1.5 / AWG 2.0 в Настройках →
+                    Разделы.
                   </p>
                 ) : null}
                 {availableProtocols.map((proto) => {
@@ -943,23 +899,15 @@ export default function CreateUserDialog({
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                {totalFiles} {pluralRu(totalFiles, ['файл', 'файла', 'файлов'])} на{' '}
-                {selectedNodeIds.length}{' '}
-                {pluralRu(selectedNodeIds.length, ['узле', 'узлах', 'узлах'])} ×{' '}
-                {selectedProtocols.length}{' '}
+                {totalFiles} {pluralRu(totalFiles, ['файл', 'файла', 'файлов'])} на {selectedNodeIds.length}{' '}
+                {pluralRu(selectedNodeIds.length, ['узле', 'узлах', 'узлах'])} × {selectedProtocols.length}{' '}
                 {pluralRu(selectedProtocols.length, ['протокол', 'протокола', 'протоколов'])}
               </p>
             </div>
 
             <div className="space-y-1.5">
               <Label htmlFor="createAccessUntil">Срок доступа (необязательно)</Label>
-              <Input
-                id="createAccessUntil"
-                type="date"
-                value={accessUntil}
-                onChange={(e) => setAccessUntil(e.target.value)}
-                className="h-9"
-              />
+              <DatePickerField id="createAccessUntil" value={accessUntil} onChange={setAccessUntil} />
               <p className="text-xs text-muted-foreground">
                 Пусто — бессрочно. Истёкший срок блокирует применение плана.
               </p>
@@ -994,8 +942,7 @@ export default function CreateUserDialog({
                 className="h-9"
               />
               <p className="text-xs text-muted-foreground">
-                Лимит имён конфигов на всех серверах, а не файлов. Пусто — общий лимит панели, 0 —
-                без лимита
+                Лимит имён конфигов на всех серверах, а не файлов. Пусто — общий лимит панели, 0 — без лимита
               </p>
             </div>
           </>
@@ -1003,10 +950,7 @@ export default function CreateUserDialog({
 
         {step === 'summary' && mode === 'from_existing' && (
           <>
-            {header(
-              'Сводка',
-              'После создания откроется карточка абонента. VPN-файлы на серверах не создаются.',
-            )}
+            {header('Сводка', 'После создания откроется карточка абонента. VPN-файлы на серверах не создаются.')}
             <div className="rounded-lg border bg-muted/20 p-3 space-y-1">
               <div className="flex items-center gap-2">
                 <span className="font-medium">Абонент:</span>
@@ -1063,15 +1007,16 @@ export default function CreateUserDialog({
                   <span className="font-medium">Узлы:</span>
                   <span className="text-[11px]">
                     {selectedNodeIds.length
-                      ? nodes.filter((n) => selectedNodeIds.includes(n.id)).map((n) => n.name).join(', ')
+                      ? nodes
+                          .filter((n) => selectedNodeIds.includes(n.id))
+                          .map((n) => n.name)
+                          .join(', ')
                       : '—'}
                   </span>
                 </div>
                 <div className="flex items-center gap-2 mt-1">
                   <span className="font-medium">Протоколы:</span>
-                  <span className="text-[11px]">
-                    {selectedProtocols.map(protocolLabel).join(', ') || '—'}
-                  </span>
+                  <span className="text-[11px]">{selectedProtocols.map(protocolLabel).join(', ') || '—'}</span>
                 </div>
                 <div className="flex items-center gap-2 mt-1">
                   <span className="font-medium">Файлов всего:</span>
@@ -1096,9 +1041,9 @@ export default function CreateUserDialog({
                   {planNames.length} {pluralRu(planNames.length, ['конфиг', 'конфига', 'конфигов'])} ×{' '}
                   {selectedProtocols.length}{' '}
                   {pluralRu(selectedProtocols.length, ['протокол', 'протокола', 'протоколов'])} ×{' '}
-                  {selectedNodeIds.length} {pluralRu(selectedNodeIds.length, ['узел', 'узла', 'узлов'])} ={' '}
-                  {totalFiles} {pluralRu(totalFiles, ['файл', 'файла', 'файлов'])}. Трафик со всех серверов
-                  считается в один общий лимит.
+                  {selectedNodeIds.length} {pluralRu(selectedNodeIds.length, ['узел', 'узла', 'узлов'])} = {totalFiles}{' '}
+                  {pluralRu(totalFiles, ['файл', 'файла', 'файлов'])}. Трафик со всех серверов считается в один общий
+                  лимит.
                 </p>
               </div>
             </div>

@@ -237,6 +237,29 @@ def test_update_config_logs_action(db, monkeypatch):
     assert "ivan" in row.details
 
 
+def test_equipment_patch_preserves_omitted_fields_and_clears_explicitly(db, monkeypatch):
+    node = _node(db)
+    admin = _admin(db)
+    config = _config(db, node, admin)
+    config.description = "existing"
+    db.commit()
+    from app.services import config_management
+
+    monkeypatch.setattr(config_management, "require_ha_primary_for_client_ops", lambda *_a, **_kw: None)
+    monkeypatch.setattr(config_management, "maybe_replicate_config_metadata", lambda *_a, **_kw: None)
+    for patch, expected in [
+        ({"device": "router", "os": "OpenWrt"}, ("router", "OpenWrt")),
+        ({"device": ""}, (None, "OpenWrt")),
+        ({"os": None}, (None, None)),
+    ]:
+        config_management.update_managed_config(
+            db, config=config, actor=admin, guard_node=node, payload=VpnConfigUpdate(**patch)
+        )
+        db.refresh(config)
+        assert (config.device, config.os) == expected
+        assert config.description == "existing"
+
+
 def test_delete_config_logs_action(db, monkeypatch):
     node = _node(db)
     admin = _admin(db)

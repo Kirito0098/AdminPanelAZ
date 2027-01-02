@@ -48,6 +48,7 @@ export default function SuspendUserDialog({
 
   return (
     <AppDialog
+      className="ru-dialog"
       open={open}
       onOpenChange={onOpenChange}
       title="Приостановить доступ"

@@ -1,19 +1,21 @@
 """Per-role Telegram command lists.
 
-Telegram has no role scopes: the default list serves everyone (users and
-unlinked), so it holds only public commands; each linked admin additionally gets
-a ``chat`` scope with the admin commands. Re-synced whenever the bot settings
-are saved.
+Default commands are public. Linked accounts get role-specific private chat
+scopes on linking and role changes. Bulk sync only targets active admins.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from app.models import User, UserRole
+from app.services import shared_state
 from app.services import telegram_bot_i18n as i18n
 from app.services.feature_guards import get_feature_service
 from app.services.telegram_api import set_my_commands, set_my_commands_sync
@@ -29,6 +31,8 @@ FEATURE_BY_COMMAND: dict[str, str] = {
     "awg2": "awg2",
     "portal": "client_portal",
     "admin": "user_messaging",
+    "inbox": "user_messaging",
+    "requests": "user_provisioning",
 }
 
 
@@ -40,7 +44,7 @@ def _command_enabled(command: str) -> bool:
         return get_feature_service().is_enabled(feature)
     except Exception:  # noqa: BLE001 — меню не должно падать из-за чтения тоглов
         logger.warning("bot commands: feature check failed for %s", feature, exc_info=True)
-        return True
+        return False
 
 
 def build_commands(entries: tuple[tuple[str, str], ...]) -> list[dict[str, str]]:
@@ -52,35 +56,34 @@ def build_commands(entries: tuple[tuple[str, str], ...]) -> list[dict[str, str]]
 
 
 def sync_bot_commands(db: Session, bot_token: str) -> dict[str, Any]:
-    """Public list for everyone, then a per-chat admin list for linked admins.
-
-    Дефолтный список видят и непривязанные гости, поэтому в нём только публичные
-    команды: абонентские (``/myconfigs``, ``/traffic``) без привязки отвечают
-    «привяжите аккаунт». Привязанные вводят команды вручную — они работают.
-    """
+    """Refresh the default menu and private menus of active administrators."""
+    admins = (
+        db.query(User.username, User.telegram_id)
+        .filter(
+            User.role == UserRole.admin,
+            User.telegram_id.isnot(None),
+            User.is_active.is_(True),
+            User.provision_state != "pending_deletion",
+        )
+        .all()
+    )
+    # Finish the read transaction before any Telegram call, including the default scope.
+    db.commit()
     result: dict[str, Any] = {"default": False, "admins": {}, "errors": []}
     ok, error = set_my_commands_sync(bot_token, build_commands(i18n.BOT_COMMANDS_PUBLIC))
     result["default"] = ok
     if not ok and error:
         result["errors"].append(error)
 
-    admins = (
-        db.query(User)
-        .filter(User.role == UserRole.admin, User.telegram_id.isnot(None))
-        .all()
-    )
-    admin_targets: list[tuple[str, int]] = []
-    for admin in admins:
-        chat_id = (admin.telegram_id or "").strip()
-        if chat_id.lstrip("-").isdigit():
-            admin_targets.append((admin.username, int(chat_id)))
-    # Список чатов собран заранее: сетевые setMyCommands не должны идти внутри транзакции SQLite.
-    db.commit()
-    for username, chat_id in admin_targets:
+    admin_commands = build_commands(i18n.BOT_COMMANDS_ADMIN)
+    for username, chat_id in admins:
+        scope = _chat_scope(chat_id)
+        if scope is None:
+            continue
         ok_admin, err_admin = set_my_commands_sync(
             bot_token,
-            build_commands(i18n.BOT_COMMANDS_ADMIN),
-            scope={"type": "chat", "chat_id": chat_id},
+            admin_commands,
+            scope=scope,
         )
         result["admins"][username] = ok_admin
         if not ok_admin and err_admin:
@@ -90,7 +93,7 @@ def sync_bot_commands(db: Session, bot_token: str) -> dict[str, Any]:
 
 def _chat_scope(telegram_id: str) -> dict[str, Any] | None:
     chat_id = (telegram_id or "").strip()
-    if not chat_id.lstrip("-").isdigit():
+    if not chat_id.isascii() or not chat_id.isdigit() or len(chat_id) > 19 or int(chat_id) <= 0:
         return None
     return {"type": "chat", "chat_id": int(chat_id)}
 
@@ -123,6 +126,38 @@ async def sync_user_chat_commands(bot_token: str, telegram_id: str) -> bool:
     return await sync_chat_commands(bot_token, telegram_id, i18n.BOT_COMMANDS_USER)
 
 
+async def refresh_start_commands(bot_token: str, telegram_id: str, role: UserRole) -> None:
+    """Refresh one /start menu at most once per minute across webhook workers."""
+    bot_id, _, _ = bot_token.partition(":")
+    if not bot_id.isascii() or not bot_id.isdigit() or _chat_scope(telegram_id) is None:
+        return
+    if role not in (UserRole.user, UserRole.admin):
+        return
+    admin = role == UserRole.admin
+    entries = i18n.BOT_COMMANDS_ADMIN if admin else i18n.BOT_COMMANDS_USER
+    names = [entry["command"] for entry in build_commands(entries)]
+    # Only public bot ID, private chat ID and menu names, never the token.
+    key = f"{bot_id}:{telegram_id}"
+    now = time.time()
+    claimed = False
+
+    def claim(previous: dict | None) -> dict:
+        nonlocal claimed
+        if previous and previous.get("commands") == names and previous.get("until", 0) > now:
+            return previous
+        claimed = True
+        return {"commands": names, "until": now + 60}
+
+    try:
+        # A module or role change must take effect even within the cooldown.
+        shared_state.mutate_state("tg_start_commands", key, claim, ttl=timedelta(minutes=1))
+        if claimed:
+            sync = sync_admin_chat_commands if admin else sync_user_chat_commands
+            await asyncio.wait_for(sync(bot_token, telegram_id), timeout=3)
+    except Exception:  # noqa: BLE001 — optional menu refresh must not break /start
+        logger.warning("bot commands: /start menu refresh failed")
+
+
 def sync_admin_chat_commands_sync(bot_token: str, telegram_id: str) -> bool:
     return sync_chat_commands_sync(bot_token, telegram_id, i18n.BOT_COMMANDS_ADMIN)
 
@@ -149,7 +184,7 @@ def resync_user_chat_commands_sync(db: Session, user: User) -> None:
     if not bot_token or not telegram_id:
         return
     try:
-        if not user.is_active:
+        if not user.is_active or user.provision_state == "pending_deletion":
             clear_chat_commands_sync(bot_token, telegram_id)
         elif user.role == UserRole.admin:
             sync_admin_chat_commands_sync(bot_token, telegram_id)

@@ -15,13 +15,20 @@ function errorText(err: unknown): string {
 
 /** Ссылка клиентского портала для самого абонента: получить, скопировать, перевыпустить. */
 export default function PortalLinkCard() {
-  const { features, featuresReady } = useTgAuth()
+  const { features, featuresReady, isAdmin } = useTgAuth()
   const [link, setLink] = useState<TgPortalLink | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<'create' | 'rotate' | 'copy' | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const [unavailable, setUnavailable] = useState(false)
+  const reportError = useCallback((err: unknown) => {
+    const data = err instanceof ApiError ? err.payload : null
+    setUnavailable(Boolean(data && typeof data === 'object' && 'code' in data && data.code === 'portal_not_ready'))
+    setError(errorText(err))
+  }, [])
 
   const enabled = Boolean(features.client_portal)
 
@@ -32,12 +39,15 @@ export default function PortalLinkCard() {
     }
     let alive = true
     setLoading(true)
+    setError(null)
+    setUnavailable(false)
+    setLink(null)
     void getTgPortalLink()
       .then((data) => {
         if (alive) setLink(data)
       })
       .catch((err) => {
-        if (alive) setError(errorText(err))
+        if (alive) reportError(err)
       })
       .finally(() => {
         if (alive) setLoading(false)
@@ -45,7 +55,7 @@ export default function PortalLinkCard() {
     return () => {
       alive = false
     }
-  }, [enabled, featuresReady])
+  }, [enabled, featuresReady, reportError, isAdmin])
 
   const applyLink = useCallback(async (next: TgPortalLink, message: string) => {
     setLink(next)
@@ -63,11 +73,11 @@ export default function PortalLinkCard() {
       const next = await createTgPortalLink()
       await applyLink(next, 'Ссылка создана и скопирована')
     } catch (err) {
-      setError(errorText(err))
+      reportError(err)
     } finally {
       setBusy(null)
     }
-  }, [applyLink])
+  }, [applyLink, reportError])
 
   const rotate = useCallback(async () => {
     setBusy('rotate')
@@ -76,11 +86,11 @@ export default function PortalLinkCard() {
       const next = await rotateTgPortalLink()
       await applyLink(next, 'Ссылка перевыпущена и скопирована')
     } catch (err) {
-      setError(errorText(err))
+      reportError(err)
     } finally {
       setBusy(null)
     }
-  }, [applyLink])
+  }, [applyLink, reportError])
 
   const copy = useCallback(async () => {
     if (!link?.url) return
@@ -90,7 +100,11 @@ export default function PortalLinkCard() {
     setBusy(null)
   }, [link])
 
-  if (!featuresReady || !enabled) return null
+  if (!featuresReady || !enabled || loading) return null
+
+  if (unavailable) {
+    return isAdmin ? <p role="status" className="tg-mini-muted">{error}</p> : null
+  }
 
   const hasLink = Boolean(link?.exists && link.url)
 
@@ -107,9 +121,7 @@ export default function PortalLinkCard() {
           </div>
         </div>
 
-        {loading ? (
-          <p className="text-xs text-muted-foreground">Загрузка ссылки…</p>
-        ) : error ? (
+        {error ? (
           <p className="text-xs text-destructive">{error}</p>
         ) : hasLink && link?.url ? (
           <div className="space-y-1">

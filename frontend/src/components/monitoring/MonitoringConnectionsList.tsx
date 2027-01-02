@@ -1,3 +1,4 @@
+import ConnectionDiagnosis from './ConnectionDiagnosis'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -253,6 +254,7 @@ function pushWireGuardStyleRows(
       protocol: options.protocol,
       clientName: peer.client_name || '—',
       online,
+      nodeId: peer.active_node_id ?? peer.node_id,
       nodeName: peer.active_node_name ?? peer.node_name,
       activeNodeName: peer.active_node_name ?? peer.node_name,
       haNodes: peer.ha_nodes,
@@ -407,6 +409,12 @@ function AddressBlock({
   )
 }
 
+function trafficHref(row: MonitoringConnectionRow) {
+  const params = new URLSearchParams({ tab: 'traffic', client: row.clientName, protocol: row.protocol })
+  if (row.nodeId != null) params.set('node', String(row.nodeId))
+  return '/monitoring?' + params
+}
+
 function NodeCell({ row }: { row: MonitoringConnectionRow }) {
   const nodeLabel = row.activeNodeName || row.nodeName || '—'
   const haTitle =
@@ -459,12 +467,14 @@ function ConnectionCard({
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
-          <Link
-            to={`/monitoring?tab=traffic&client=${encodeURIComponent(row.clientName)}`}
+          <div className="flex items-center gap-1">
+            <Link to={trafficHref(row)} state={{ fromMonitoring: true }}
             className="block break-words text-base font-semibold text-primary [overflow-wrap:anywhere] hover:underline"
           >
             {row.clientName}
           </Link>
+            <ConnectionDiagnosis name={row.clientName} nodeId={row.nodeId} protocol={row.protocol} />
+          </div>
           <p className="font-mono text-sm text-muted-foreground">{row.vpnIp}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -684,30 +694,30 @@ export default function MonitoringConnectionsList({
         ))}
         desktop={
           <Table
-            className="w-full min-w-[1080px] table-fixed"
+            className="watch-rows w-full min-w-[1080px] table-fixed"
             containerClassName="max-h-[70vh] overflow-auto rounded-xl border"
             caption="Активные VPN-подключения"
           >
             <TableHeader className="sticky top-0 z-10 bg-card">
               <TableRow className="hover:bg-transparent">
-                <TableHead className="w-[86px] text-xs uppercase tracking-wide">Протокол</TableHead>
-                {showNodeColumn && <TableHead className="w-[130px]">Узел</TableHead>}
-                <TableHead className="w-[140px] xl:w-[200px]" aria-sort={ariaSort('client')}>
+                <TableHead className="w-[110px] text-xs uppercase tracking-wide">Протокол</TableHead>
+
+                <TableHead className="w-[145px] xl:w-[165px]" aria-sort={ariaSort('client')}>
                   <SortHeader label={NOC_SORT_LABELS.client} sortKey="client" active={sortKey === 'client'} dir={sortDir} onSort={handleSort} />
                 </TableHead>
-                <TableHead className="w-[140px]">Адрес / локация</TableHead>
-                <TableHead className="w-[90px]">{COL_VPN_IP}</TableHead>
+                <TableHead className="w-[169px]">Адрес / локация</TableHead>
+                <TableHead className="w-[111px]">{COL_VPN_IP}</TableHead>
                 <TableHead className="w-[120px] text-right" aria-sort={ariaSort('traffic')}>
                   <SortHeader label={NOC_SORT_LABELS.traffic} sortKey="traffic" active={sortKey === 'traffic'} dir={sortDir} onSort={handleSort} className="justify-end" />
                 </TableHead>
                 <TableHead className="w-[110px] text-right" aria-sort={ariaSort('rate')}>
                   <SortHeader label={NOC_SORT_LABELS.rate} sortKey="rate" active={sortKey === 'rate'} dir={sortDir} onSort={handleSort} className="justify-end" />
                 </TableHead>
-                <TableHead className="w-[124px]" aria-sort={ariaSort('duration')}>
+                <TableHead className="w-[121px]" aria-sort={ariaSort('duration')}>
                   <SortHeader label={NOC_SORT_LABELS.duration} sortKey="duration" active={sortKey === 'duration'} dir={sortDir} onSort={handleSort} />
                 </TableHead>
                 <TableHead className="w-[120px]" aria-sort={ariaSort('time')}>
-                  <SortHeader label={NOC_SORT_LABELS.time} sortKey="time" active={sortKey === 'time'} dir={sortDir} onSort={handleSort} />
+                  <SortHeader label="Активность" sortKey="time" active={sortKey === 'time'} dir={sortDir} onSort={handleSort} />
                 </TableHead>
                 <TableHead className="w-[52px]"><span className="sr-only">Действия</span></TableHead>
               </TableRow>
@@ -730,21 +740,20 @@ export default function MonitoringConnectionsList({
                       </Badge>
                     </div>
                   </TableCell>
-                  {showNodeColumn && (
-                    <TableCell className="text-sm">
-                      <NodeCell row={row} />
-                    </TableCell>
-                  )}
+
                   <TableCell>
                     <div className="min-w-0 space-y-1">
-                      <Link
-                        to={`/monitoring?tab=traffic&client=${encodeURIComponent(row.clientName)}`}
+                      <div className="flex items-center gap-1">
+            <Link to={trafficHref(row)} state={{ fromMonitoring: true }}
                         className="block truncate text-sm font-semibold text-primary hover:underline lg:whitespace-normal lg:overflow-visible lg:break-words"
                         title={row.clientName}
                       >
                         {row.clientName}
                       </Link>
+            <ConnectionDiagnosis name={row.clientName} nodeId={row.nodeId} protocol={row.protocol} />
+          </div>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {showNodeColumn && <NodeCell row={row}/>}
                         {row.interfaceName && (
                           <span className="font-mono text-xs text-muted-foreground">{row.interfaceName}</span>
                         )}

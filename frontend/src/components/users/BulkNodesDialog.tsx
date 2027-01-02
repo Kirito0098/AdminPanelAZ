@@ -252,6 +252,7 @@ export default function BulkNodesDialog({
   return (
     <>
       <AppDialog
+        className="ru-dialog"
         open={open}
         onOpenChange={onOpenChange}
         title="Массовая операция с серверами"

@@ -9,9 +9,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.auth import require_admin
 from app.config import get_settings
 from app.database import SessionLocal, get_db
-from app.auth import require_admin
 from app.models import User
 from app.schemas import (
     WarperActionResponse,
@@ -21,12 +21,14 @@ from app.schemas import (
     WarperCatalogSearchResponse,
     WarperCatalogShowResponse,
     WarperDoctorResponse,
+    WarperDoctorRunResponse,
     WarperDomainCreate,
     WarperDomainListsStatus,
     WarperDomainListToggle,
     WarperDomainsResponse,
     WarperEnableUpdate,
     WarperFullVpnUpdate,
+    WarperExitResponse,
     WarperHealthResponse,
     WarperIpExportUpdate,
     WarperIpRangeCreate,
@@ -55,16 +57,18 @@ from app.schemas import (
     WarperTrafficResponse,
     WarperUpdatesCheckResponse,
 )
+from app.services import warper_history
 from app.services.action_log import log_action
 from app.services.async_iter import iterate_in_thread
-from app.services.node_manager import get_active_adapter, get_active_node
 from app.services.chart_timezone import resolve_chart_timezone
+from app.services.node_manager import get_active_adapter, get_active_node, get_adapter_for_node, is_ha_replica_node
 from app.services.stream_ticket import (
     admin_from_stream_ticket,
     stream_access_allowed,
     stream_ticket_context,
 )
 from app.services.warper import SINGBOX_ACTIONS, enrich_warper_traffic_payload, extract_proxy_link
+from app.services.warper_requests import EXIT_READS, check_exit_request
 
 router = APIRouter(prefix="/warper", tags=["warper"])
 settings = get_settings()
@@ -101,6 +105,27 @@ def warper_health(_: User = Depends(require_admin), db: Session = Depends(get_db
     return WarperHealthResponse(**data, **_node_meta(node))
 
 
+@router.post("/exits/{action}", response_model=WarperExitResponse)
+def warper_exits(
+    action: str, payload: dict, current_user: User = Depends(require_admin), db: Session = Depends(get_db)
+):
+    check_exit_request(action, payload)
+    node = get_active_node(db)
+    if action not in EXIT_READS and is_ha_replica_node(db, node):
+        raise HTTPException(409, "На реплике HA доступен только просмотр")
+    adapter = get_adapter_for_node(node)
+    meta = _node_meta(node)
+    user_id, username = current_user.id, current_user.username
+    db.rollback()
+    result = adapter.warper_exits_action(action, payload)
+    if action not in EXIT_READS and settings.audit_log_enabled:
+        log_action(
+            db, action=f"warper_{action}", user_id=user_id, username=username,
+            details=f"node_id={meta['node_id']}",
+        )
+    return {**result, **meta}
+
+
 @router.get("/status", response_model=WarperStatusResponse)
 def warper_status(_: User = Depends(require_admin), db: Session = Depends(get_db)):
     adapter = get_active_adapter(db)
@@ -110,22 +135,12 @@ def warper_status(_: User = Depends(require_admin), db: Session = Depends(get_db
 
 @router.get("/doctor", response_model=WarperDoctorResponse)
 def warper_doctor(_: User = Depends(require_admin), db: Session = Depends(get_db)):
-    adapter = get_active_adapter(db)
-    node = get_active_node(db)
-    items = adapter.get_warper_doctor()
-    summary = {"ok": 0, "warn": 0, "error": 0, "info": 0}
-    for item in items:
-        status_key = str(item.get("status") or "info")
-        if status_key not in summary:
-            status_key = "info"
-        summary[status_key] += 1
-    passed = not summary["error"] if items else None
-    return WarperDoctorResponse(
-        items=items,
-        passed=passed,
-        summary=summary if items else None,
-        **_node_meta(node),
-    )
+    return warper_history.run_doctor(db, get_active_node(db))
+
+
+@router.get("/doctor/history", response_model=list[WarperDoctorRunResponse])
+def warper_doctor_history(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return warper_history.history(db, get_active_node(db))
 
 
 @router.post("/toggle", response_model=WarperActionResponse)

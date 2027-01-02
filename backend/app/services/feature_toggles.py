@@ -60,7 +60,7 @@ FEATURE_TOGGLES: tuple[FeatureToggleDefinition, ...] = (
         label="Синхронизация трафика",
         description="Фоновый сбор статистики OpenVPN и WireGuard в БД. Нужен для «Трафик (БД)» и лимитов.",
         icon="📊",
-        disable_hint="Перестанут обновляться «Трафик (БД)» и автоматические лимиты трафика.",
+        disable_hint="Остановится сбор статистики. Блокировки абонентов за превышение лимита трафика будут сняты.",
         resource_impact_level="high",
         resource_savings="Cron/фоновый цикл, чтение status-логов и запись в SQLite.",
         default=True,
@@ -787,6 +787,7 @@ SCENARIO_PRESETS: dict[str, dict] = {
             # §8.2 + former Minimal remainder
             "clients_page": True,
             "user_provisioning": False,
+            "user_messaging": False,
             "unlock_codes": False,
             "client_portal": False,
             "traffic_sync": False,
@@ -859,6 +860,7 @@ SCENARIO_PRESETS: dict[str, dict] = {
         "toggles": {
             "clients_page": True,
             "user_provisioning": False,
+            "user_messaging": False,
             "unlock_codes": False,
             "client_portal": False,
             "traffic_sync": False,
@@ -1144,6 +1146,7 @@ class FeatureToggleService:
                 raise ValueError(f"Неизвестный модуль: {key}")
 
         intended = {key: self.is_enabled(key) for key in FEATURE_TOGGLE_BY_KEY}
+        traffic_was_enabled = intended["traffic_sync"]
         intended.update({key: bool(value) for key, value in updates.items()})
 
         required = self._scenario_required_keys()
@@ -1176,12 +1179,7 @@ class FeatureToggleService:
             self.env.set_env_value(definition.env_key, "true" if enabled else "false")
         self._invalidate_env_map()
         # Выключение сбора трафика снимает все пользовательские блоки user_traffic_limit.
-        if (
-            db is not None
-            and "traffic_sync" in updates
-            and not updates["traffic_sync"]
-            and intended.get("traffic_sync", False)
-        ):
+        if db is not None and traffic_was_enabled and not intended["traffic_sync"]:
             from app.services.user_traffic_limit import _lift_all_user_traffic_blocks
 
             _lift_all_user_traffic_blocks(db)
@@ -1329,7 +1327,15 @@ class FeatureToggleService:
         }
 
     def _toggle_diff_against_preset(self, preset_key: str) -> tuple[list[str], list[str]]:
-        want = self._preset_toggles(preset_key)
+        # Apply writes env first, then explicit toggles. Some settings (e.g. nightly
+        # restart) are only in env but still change a switch shown in the panel.
+        env = SCENARIO_PRESETS[preset_key].get("env", {})
+        want = {
+            item.key: _parse_bool(env[item.env_key], default=item.default)
+            for item in FEATURE_TOGGLES
+            if item.env_key in env
+        }
+        want.update(self._preset_toggles(preset_key))
         will_enable: list[str] = []
         will_disable: list[str] = []
         for key, enabled in want.items():

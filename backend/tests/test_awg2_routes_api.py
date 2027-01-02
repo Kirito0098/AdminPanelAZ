@@ -110,3 +110,33 @@ def test_refresh_routes_dry_run_skips_ha(db, monkeypatch):
 
     ha.assert_not_called()
     assert result["ha"] is None
+
+
+def test_awg2_hourly_traffic_isolates_node_protocol_and_tunnels(db):
+    from datetime import datetime, timedelta
+
+    from app.models import TrafficSessionState, UserTrafficSample
+    from app.services.awg2_traffic import hourly_traffic
+
+    session, _ = db
+    now = datetime(2026, 12, 31, 12, 34, 56)
+    for node, protocol, network, age in [
+        (1, "amneziawg2", "vpn", 1),
+        (1, "amneziawg2", "vpn", 5),
+        (1, "amneziawg2", "antizapret", 86400),
+        (1, "amneziawg2", "antizapret", 86401),
+        (1, "wireguard", "vpn", 1),
+        (2, "amneziawg2", "vpn", 1),
+    ]:
+        session.add(UserTrafficSample(
+            node_id=node, protocol_type=protocol, network_type=network, common_name="alice",
+            delta_received=11, delta_sent=3, created_at=now - timedelta(seconds=age),
+        ))
+    for i, profile in enumerate(["antizapret-awg2", "antizapret-awg2", "vpn-wg"]):
+        session.add(TrafficSessionState(node_id=1, session_key=str(i), common_name="alice", profile=profile))
+    session.flush()
+    result = hourly_traffic(session, 1, now)
+    assert result["vpn"]["sent"] == [0] * 23 + [6]
+    assert result["antizapret"]["received"] == [11] + [0] * 23
+    assert result["antizapret"]["online"] == 1
+    assert result["vpn"]["online"] == 0

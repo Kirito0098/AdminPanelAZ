@@ -2,26 +2,31 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
-from app.auth import require_admin
+from app.auth import get_current_user, require_admin, tg_mini_token_allowed
 from app.config import get_settings
 from app.database import get_db
-from app.models import User
+from app.models import User, UserRole
 from app.schemas import (
     MarkMessagesReadRequest,
+    ThreadNoteCreate,
+    ThreadStatusUpdate,
     MessageThreadOut,
     SendMessageRequest,
     SendMessageResult,
     UserMessageOut,
 )
-from app.services import user_messages as chat
+from app.services import message_attachments, user_messages as chat
 from app.services.action_log import log_action
 from app.services.ip_restriction import ip_restriction_service
 from app.services.panel_paths import api_prefix
 
 router = APIRouter(prefix="/messages", tags=["messages"])
+SendKey = Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[a-zA-Z0-9._:-]{1,128}$")]
 
 
 def _attachment_url(user_id: int, message_id: int) -> str:
@@ -32,6 +37,7 @@ def _attachment_url(user_id: int, message_id: int) -> str:
 def list_threads(
     q: str | None = Query(default=None, max_length=64),
     unread: bool = Query(default=False),
+    thread_status: int | None = Query(default=None, ge=0, le=3, alias="status"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     before_last_message_id: int | None = Query(default=None, ge=1),
@@ -43,11 +49,32 @@ def list_threads(
         db,
         query=q,
         unread_only=unread,
+        status=thread_status,
         limit=limit,
         offset=offset,
         before_last_message_id=before_last_message_id,
     )
     return [MessageThreadOut(**row) for row in rows]
+
+
+@router.patch("/{user_id}/status")
+def update_thread_status(
+    user_id: int, payload: ThreadStatusUpdate, db: Session = Depends(get_db), _: User = Depends(require_admin)
+):
+    chat.set_thread_status(db, user_id, payload.status)
+    return {"status": payload.status}
+
+
+@router.get("/{user_id}/notes")
+def list_internal_notes(user_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return chat.list_notes(db, user_id)
+
+
+@router.post("/{user_id}/notes")
+def add_internal_note(
+    user_id: int, payload: ThreadNoteCreate, db: Session = Depends(get_db), admin: User = Depends(require_admin)
+):
+    return chat.add_note(db, user_id, admin.username, payload.text)
 
 
 @router.get("/unread-count")
@@ -75,54 +102,40 @@ def list_messages(
 ):
     """Лента диалога; `before_id` — подгрузка более ранних сообщений."""
     rows = chat.list_messages(db, user_id=user_id, limit=limit, before_id=before_id)
-    return [
-        UserMessageOut(
-            id=row.id,
-            direction=row.direction,
-            admin_id=row.admin_id,
-            text=row.text,
-            created_at=row.created_at,
-            read_by_admin_at=row.read_by_admin_at,
-            attachment_url=(
-                _attachment_url(user_id, row.id) if row.attachment_file_id else None
-            ),
-        )
-        for row in rows
-    ]
+    return [message_attachments.message_out(row, _attachment_url(user_id, row.id)) for row in rows]
 
 
 @router.get("/{user_id}/{message_id}/attachment")
+@tg_mini_token_allowed
 def get_message_attachment(
     user_id: int,
     message_id: int,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
-):
-    """Фото из переписки (чек): скачивание из Telegram и перекодировка в памяти."""
-    from app.models import UserMessage
-    from app.services.request_receipt_preview import (
-        ReceiptDecodeError,
-        get_cached_or_build_preview_for_file,
-    )
+    viewer: User = Depends(get_current_user),
+) -> Response:
+    if viewer.role != UserRole.admin and viewer.id != user_id:
+        raise HTTPException(404, "Вложение не найдено")
+    return message_attachments.response(db, user_id, message_id)
 
-    row = db.get(UserMessage, message_id)
-    if row is None or row.user_id != user_id or not row.attachment_file_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Вложение не найдено")
-    try:
-        data = get_cached_or_build_preview_for_file(db, row.attachment_file_id)
-    except ReceiptDecodeError:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Не удалось открыть фото"
-        )
-    return Response(
-        content=data,
-        media_type="image/jpeg",
-        headers={
-            "Content-Disposition": "inline",
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, no-store",
-        },
+
+@router.post("/{user_id}/file", response_model=SendMessageResult)
+def send_file_to_user(
+    request: Request,
+    user_id: int,
+    key: SendKey = None,
+    file: UploadFile = File(...),
+    text: str = Form("", max_length=chat.ADMIN_REPLY_MAX_LEN),
+    reply_to_id: int | None = Form(None, ge=1),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(404, "Пользователь не найден")
+    result = message_attachments.send_reply(
+        db, user=user, admin=admin, file=file, text=text.strip(), reply_to_id=reply_to_id, key=key,
     )
+    return _reply_result(request, db, admin, user_id, result)
 
 
 @router.post("/{user_id}/read")
@@ -141,6 +154,7 @@ def send_message_to_user(
     request: Request,
     user_id: int,
     payload: SendMessageRequest,
+    key: SendKey = None,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
@@ -154,20 +168,25 @@ def send_message_to_user(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Текст длиннее {limit} символов — не поместится в сообщение Telegram",
         )
-    message, delivered, warning = chat.send_admin_reply(
-        db, user=user, admin=admin, text=payload.text
+    result = message_attachments.send_reply(
+        db, user=user, admin=admin, text=payload.text, reply_to_id=payload.reply_to_id, key=key,
     )
-    log_action(
-        db,
-        action="message_reply",
-        user_id=admin.id,
-        username=admin.username,
-        remote_addr=ip_restriction_service.get_client_ip(request),
-        target_user_id=user.id,
-        details=f"message_id={message.id} delivered={delivered}",
-    )
+    return _reply_result(request, db, admin, user_id, result)
+
+
+def _reply_result(
+    request: Request, db: Session, admin: User, user_id: int, result: message_attachments.ReplyResult,
+) -> SendMessageResult:
+    message, delivered, warning, replay = result
+    if not replay:
+        attachment = " attachment=true" if message.attachment else ""
+        log_action(
+            db, action="message_reply", user_id=admin.id, username=admin.username,
+            remote_addr=ip_restriction_service.get_client_ip(request), target_user_id=user_id,
+            details=f"message_id={message.id}{attachment} delivered={delivered}",
+        )
     return SendMessageResult(
-        message=UserMessageOut.model_validate(message),
+        message=message_attachments.message_out(message, _attachment_url(user_id, message.id)),
         delivered=delivered,
         warning=warning,
     )

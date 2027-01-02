@@ -18,7 +18,7 @@ Named-exports-only TypeScript modules; one concern per file; no React except `la
 ## CONVENTIONS
 - datetime contract: backend sends naive UTC strings; `parseTimestamp` reinterprets them as UTC, `formatDateTime`/`formatRelative` render in the active timezone set via `setActiveTimeZone`. Never `new Date(backendString)` or `toLocaleString` on backend timestamps elsewhere.
 - Prefs modules follow `loadX()/saveX()` + `DEFAULT_*` + typed unions (`configCardViewPrefs`, `usersCardViewPrefs`, `usersListPrefs`, `clientsTrafficPeriod`).
-- `expectedNode.ts`: write requests carry `X-Expected-Node-Id`; server rejects stale writes with 409 `detail.code === 'active_node_changed'`; module-global tracker + listeners, no store library.
+- `expectedNode.ts`: admins send their tab's node in `X-Work-Node-Id` (409 `work_node_unavailable` when it is gone), other users send `X-Expected-Node-Id` (409 `active_node_changed` when stale); the tab's choice lives in `sessionStorage`, the last one in `localStorage`; module-global tracker + listeners, no store library.
 - Storage is resilient by contract: `safeStorage` swallows SSR/private-mode/quota errors; deliberate exceptions keep raw storage — `accessToken.ts` (in-memory JWT, never persisted), `webSession.ts` (raw `sessionStorage`), `theme.ts` (raw `localStorage['theme']`).
 - Tests colocated `*.test.ts` (authBoot, configCardUtils x2, dashboardSummary, loginRedirectParams, serverConfigSelection); vitest config lives in `vite.config.ts`.
 

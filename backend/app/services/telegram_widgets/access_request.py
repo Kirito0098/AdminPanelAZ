@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.models import TelegramWidget, UserAccessRequest
 from app.services import telegram_bot_i18n as i18n
+from app.services.telegram_bot_i18n_guest import rejection_reason
 from app.services.app_setting_store import _get_setting
 from app.services.telegram_api import (
     answer_widget_query,
@@ -30,15 +31,16 @@ _STATUS_CAPTION = {
     "pending": i18n.WIDGET_ACCESS_PENDING,
     "approved": i18n.WIDGET_ACCESS_APPROVED,
     "rejected": i18n.WIDGET_ACCESS_REJECTED,
-    "expired": "⌛ Заявка истекла — подайте новую",
+    "expired": "⌛ Срок заявки истёк",
+    "cancelled": "Заявка отменена",
 }
 
 # Версия HTML/JS карточки: v2 знает статус expired. Уже отправленные карточки
 # без маркера версии не понимают expired, поэтому для них отдаём rejected.
-_CARD_VERSION = 2
+_CARD_VERSION = 3  # v3 supports cancellation via a separate confirmation in chat.
 
 # HTML неизменен после отправки: тексты статусов статичны, данные — из chatData.
-# Без внешних ресурсов и клавиатуры; кнопка «Обновить» — единственный тап.
+# Подтверждение отмены отправляется в чат, виджет не меняет статус напрямую.
 ACCESS_REQUEST_HTML = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
 body{margin:0;padding:10px 12px;font-size:15px}
@@ -50,11 +52,13 @@ p{margin:0}
 .big{display:flex;align-items:center;gap:10px}
 .big .ic{font-size:26px;line-height:1}
 .big .tx{min-width:0}
-.big .st{font-size:16px;font-weight:600;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.big .st{font-size:16px;font-weight:600;display:block;overflow:hidden;overflow-wrap:anywhere}
 .big .mt{font-size:12px;color:var(--tg-theme-hint-color);display:block;margin-top:2px}
 .err{color:var(--tg-theme-destructive-text-color);font-size:13px;min-height:16px;margin-top:6px}
 #refresh{width:100%;padding:10px;border:0;border-radius:10px;background:var(--tg-theme-button-color);color:var(--tg-theme-button-text-color);font:inherit;font-weight:600}
-#refresh:active{opacity:.7}
+button{min-height:44px}
+button:active{opacity:.7}
+#cancel{width:100%;margin-top:6px;border:0;border-radius:10px;font:inherit;color:var(--tg-theme-destructive-text-color);background:var(--tg-theme-secondary-bg-color)}
 </style></head><body>
 <div class="h"><b>Доступ к панели</b></div>
 <div class="card"><div class="big">
@@ -62,7 +66,8 @@ p{margin:0}
   <span class="tx"><span class="st" id="st"></span><span class="mt" id="mt"></span></span>
 </div></div>
 <button id="refresh">Обновить</button>
-<p class="err" id="er"></p>
+<button id="cancel" hidden>Отменить заявку</button>
+<p class="err" id="er" role="status"></p>
 <script>
 (function () {
   var W = window.TelegramWidget;
@@ -71,6 +76,7 @@ p{margin:0}
     approved: ["✅", "Доступ выдан"],
     rejected: ["❌", "Заявка отклонена"],
     expired: ["⌛", "Заявка истекла"],
+    cancelled: ["↩", "Заявка отменена"],
     unknown: ["❔", "Заявка не найдена"]
   };
   var ic = document.getElementById("ic");
@@ -78,6 +84,7 @@ p{margin:0}
   var mt = document.getElementById("mt");
   var er = document.getElementById("er");
   var btn = document.getElementById("refresh");
+  var cancel = document.getElementById("cancel");
 
   function state() {
     try { return JSON.parse((W && W.chatData) || "null") || {}; } catch (e) { return {}; }
@@ -87,7 +94,9 @@ p{margin:0}
     var row = M[d.s] || M.unknown;
     ic.textContent = row[0];
     st.textContent = row[1];
-    mt.textContent = d.t ? "отправлена " + d.t : "";
+    mt.textContent = (d.reason ? d.reason + " " : "") + (d.t ? "Отправлена " + d.t : "");
+    cancel.hidden = !d.can_cancel || d.s !== "pending";
+    if (cancel.hidden) { er.textContent = ""; }
     btn.style.display = d.s === "pending" ? "" : "none";
   }
   function ask(silent) {
@@ -119,6 +128,19 @@ p{margin:0}
     if (W.ready) { W.ready(); }
     askOnce();
   }
+  cancel.addEventListener("click", function () {
+    if (!W || cancel.disabled) { return; }
+    cancel.disabled = true;
+    W.request("cancel").then(function (a) {
+      cancel.disabled = false;
+      var d = null;
+      try { d = JSON.parse(a.result); } catch (e) {}
+      er.textContent = d && d.ok ? "Подтвердите отмену в чате" : "Обновите статус заявки";
+    }, function () {
+      cancel.disabled = false;
+      er.textContent = "Повторите попытку позже";
+    });
+  });
   btn.addEventListener("click", function () { ask(false); });
 })();
 </script>
@@ -141,7 +163,9 @@ def _bot_token(db: Session) -> str:
 
 
 def _status_of(request: UserAccessRequest | None) -> str:
-    status = (request.status if request is not None else "") or ""
+    from app.services.user_access_requests import guest_request_status
+
+    status = guest_request_status(request)
     return status if status in _STATUS_CAPTION else "unknown"
 
 
@@ -150,8 +174,8 @@ def _card_version(last_state: str | None) -> int:
         data = json.loads(last_state or "{}")
     except ValueError:
         return 1
-    if isinstance(data, dict) and data.get("ver") == _CARD_VERSION:
-        return _CARD_VERSION
+    if isinstance(data, dict) and data.get("ver") in (2, _CARD_VERSION):
+        return data["ver"]
     return 1
 
 
@@ -159,11 +183,16 @@ def _state_text(
     request: UserAccessRequest | None, *, card_version: int = _CARD_VERSION
 ) -> str:
     status = _status_of(request)
-    if card_version < _CARD_VERSION and status == "expired":
+    if card_version < 2 and status == "expired":
         status = "rejected"
     created = getattr(request, "created_at", None) if request is not None else None
     stamp = created.strftime("%d.%m.%Y %H:%M UTC") if isinstance(created, datetime) else ""
-    return state_text({"s": status, "t": stamp, "ver": card_version})
+    state = {"s": status, "t": stamp, "ver": card_version}
+    if card_version >= 3 and status == "pending" and getattr(request, "request_type", None) == "new_user":
+        state["can_cancel"] = True
+    if card_version >= 3 and (reason := rejection_reason(request)):
+        state["reason"] = reason
+    return state_text(state)
 
 
 def _state_text_for_row(
@@ -182,6 +211,7 @@ async def send_access_request_card(
     bot_token: str,
     chat_id: str | int,
     request: UserAccessRequest,
+    reply_markup: dict | None = None,
 ) -> bool:
     """Отправить карточку заявки; False — вызывающий шлёт обычный текст."""
     if not bot_token or not widgets_enabled():
@@ -191,6 +221,7 @@ async def send_access_request_card(
         bot_token,
         chat_id,
         html=ACCESS_REQUEST_HTML,
+        reply_markup=reply_markup,
         caption=_caption_for(_status_of(request)),
         chat_data=chat_data,
     )
@@ -341,6 +372,23 @@ async def handle_query(
     data = str(query.get("data") or "").strip()
     request = db.get(UserAccessRequest, row.ref_id) if row.ref_id else None
     status = _status_of(request)
+    if data == "cancel" and bot_token:
+        from app.services.telegram_bot import _build_context
+        from app.services.telegram_bot_handlers.guest import handle_guest_action
+
+        ctx = None
+        request_id = row.ref_id
+        if (
+            request and status == "pending" and request.request_type == "new_user"
+            and str(row.chat_id) == str(row.telegram_id) == str(request.telegram_id)
+        ):
+            ctx = _build_context(db, chat_id=row.chat_id, telegram_user_id=str(row.telegram_id), mini_app_url="")
+        ok = ctx is not None and ctx.user is None
+        db.commit()
+        await answer_widget_query(bot_token, query_id, data='{"ok":1}' if ok else '{"e":"forbidden"}')
+        if ok:
+            await handle_guest_action(ctx, "cancel_request", argument=request_id)
+        return
     new_state = _state_text_for_row(request, row.last_state)
     reply = new_state if data == "r" else json.dumps({"e": "unknown"}, separators=(",", ":"))
     if bot_token:

@@ -7,6 +7,7 @@ import type { UserProvisionSummary } from '@/types'
 vi.mock('@/context/NotificationContext', () => ({
   useNotifications: () => ({ success: vi.fn(), error: vi.fn() }),
 }))
+vi.mock('@/api/client',()=>({previewUserDelete:vi.fn(async()=>({revision:'abc',planned:0,remove:1,transfer:0,nodes:1}))}))
 vi.mock('@/api/users', () => ({ createUserTelegramLinkCode: vi.fn() }))
 
 const user = {
@@ -31,7 +32,7 @@ describe('UserAccountSection: заметка', () => {
   it('ограничивает заметку той же длиной, что и сервер', () => {
     render(<UserAccountSection user={user} onSave={vi.fn()} onDelete={vi.fn()} />)
 
-    const note = screen.getByPlaceholderText(/Например: оплатил/) as HTMLTextAreaElement
+    const note = screen.getByRole('textbox', { name: /Заметка/ }) as HTMLTextAreaElement
     expect(note.maxLength).toBe(2000)
   })
 })
@@ -45,7 +46,7 @@ describe('UserAccountSection: сохранение входа в панель', 
       .mockResolvedValueOnce(true)
     render(<UserAccountSection user={loginUser} onSave={onSave} onDelete={vi.fn()} />)
 
-    const password = screen.getByLabelText('Сброс пароля') as HTMLInputElement
+    const password = screen.getByLabelText('Новый пароль') as HTMLInputElement
     fireEvent.change(password, { target: { value: 'new-secret' } })
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
@@ -62,12 +63,12 @@ describe('UserAccountSection: удаление абонента без план�
   it.each([
     { toggle: false, expected: true },
     { toggle: true, expected: false },
-  ])('удаление без плана: переключено=$toggle, deleteConfigs=$expected', ({ toggle, expected }) => {
+  ])('удаление без плана: переключено=$toggle, deleteConfigs=$expected', async ({ toggle, expected }) => {
     const onDelete = vi.fn()
     render(<UserAccountSection user={ownerless} onSave={vi.fn()} onDelete={onDelete} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Удалить абонента' }))
-    const checkbox = screen.getByRole('checkbox', { name: 'Удалить конфиги с серверов' })
+    const checkbox = await screen.findByRole('checkbox', { name: 'Удалить конфиги с серверов' })
     if (!toggle) {
       expect(checkbox.getAttribute('aria-checked')).toBe('true')
     } else {
@@ -75,14 +76,17 @@ describe('UserAccountSection: удаление абонента без план�
     }
     fireEvent.click(screen.getByRole('button', { name: 'Удалить' }))
 
-    expect(onDelete).toHaveBeenCalledWith(ownerless, { deleteConfigs: expected })
+    expect(onDelete).toHaveBeenCalledWith(ownerless, { deleteConfigs: expected, revision:'abc' })
   })
 
-  it('не прячет выбор конфигов для абонента с планом', () => {
+  it('не прячет выбор конфигов для абонента с планом', async () => {
+    const {previewUserDelete}=await import('@/api/client')
+    vi.mocked(previewUserDelete).mockResolvedValueOnce({revision:'abc',planned:1,remove:1,transfer:0,nodes:1})
     render(<UserAccountSection user={user} onSave={vi.fn()} onDelete={vi.fn()} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Удалить абонента' }))
 
+    await screen.findByRole('dialog')
     expect(screen.queryByRole('checkbox', { name: 'Удалить конфиги с серверов' })).toBeNull()
   })
 })

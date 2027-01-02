@@ -60,6 +60,7 @@ from app.services.process_identity import is_owner_alive
 from app.services.node_update import resolve_repo_root
 from app.services.notify_time import get_client_timezone_from_request
 from app.services.system_update import RESTART_DELAY_SECONDS, restart_controller
+from app.services.task_conflicts import exclude_publication
 from app.services.telegram import send_tg_document
 from app.services.telegram_recipients import get_setting_chat_ids
 
@@ -255,6 +256,8 @@ def _create_backup_with_optional_telegram(
     send_to_telegram: bool,
     panel_caption_prefix: str,
     az_caption_prefix: str,
+    comment: str = "",
+    pinned: bool = False,
 ) -> dict:
     manager = _get_backup_manager()
     retention = int(_get_setting(db, "backup_retention", "5") or "5")
@@ -282,6 +285,7 @@ def _create_backup_with_optional_telegram(
         retention=retention,
         awg2_archive=awg2_archive,
         node=source,
+        **({"comment": comment, "pinned": pinned} if comment or pinned else {}),
     )
 
     send_tg = send_to_telegram or _get_setting(db, "backup_telegram_enabled", "false") == "true"
@@ -401,6 +405,7 @@ def create_backup(
         include_antizapret_backup=payload.include_antizapret_backup,
         include_awg2_backup=payload.include_awg2_backup,
         send_to_telegram=payload.send_to_telegram,
+        **({"comment": payload.comment, "pinned": payload.pinned} if payload.comment or payload.pinned else {}),
         panel_caption_prefix="Бэкап AdminPanelAZ",
         az_caption_prefix="Бэкап AntiZapret",
     )
@@ -420,7 +425,9 @@ def create_update_backup() -> str:
 
     with closing(SessionLocal()) as db:
         retention = int(_get_setting(db, "backup_retention", "5") or "5")
-    return _get_backup_manager().create_backup(retention=retention)["file_name"]
+    return _get_backup_manager().create_backup(
+        retention=retention, pinned=True, comment="Перед обновлением панели"
+    )["file_name"]
 
 
 def delete_backup(file_name: str, actor: AdminActor, db: Session | None = None) -> MessageResponse:
@@ -485,6 +492,8 @@ def _restore_panel_and_restart(
         payload["configs"] = {}
         payload["_files"].pop("awg2", None)
         payload["restored"] = [item for item in payload["restored"] if item not in ("configs", "awg2")]
+        if not payload["restored"] and not payload.get("_server_files"):
+            raise HTTPException(status_code=400, detail="В архиве только данные VPN. Выберите узел для восстановления.")
     node = None
     if payload.get("configs") or (payload.get("_files") or {}).get("awg2"):
         node = resolve_restore_node(db, payload.get("node"), node_id)
@@ -568,14 +577,16 @@ def _record_backup_restore_side_effects(
 def restore_backup(db: Session, payload: BackupRestoreRequest, actor: AdminActor) -> MessageResponse:
     manager = _get_backup_manager()
     _end_db_read(db)
-    result = _restore_panel_and_restart(
-        manager,
-        payload.file_name,
-        db,
-        password=payload.password,
-        node_id=payload.node_id,
-        skip_node_layers=payload.skip_node_layers,
-    )
+    # После перезапуска задача публикации уже завершена, но служба ещё может вернуть прежний .env.
+    with exclude_publication(db):
+        result = _restore_panel_and_restart(
+            manager,
+            payload.file_name,
+            db,
+            password=payload.password,
+            node_id=payload.node_id,
+            skip_node_layers=payload.skip_node_layers,
+        )
     _record_backup_restore_side_effects(actor=actor, file_name=payload.file_name, details=payload.file_name)
     result.pop("configs", None)
     return _restore_response(result)
@@ -587,7 +598,9 @@ def rollback_to_pre_restore_snapshot(
     actor: AdminActor,
 ) -> MessageResponse:
     manager = _get_backup_manager()
-    result = _rollback_and_restart(manager, snapshot_id)
+    _end_db_read(db)
+    with exclude_publication(db):
+        result = _rollback_and_restart(manager, snapshot_id)
     _record_backup_restore_side_effects(
         actor=actor,
         file_name=f"копия перед восстановлением {snapshot_id}",

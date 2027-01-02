@@ -579,6 +579,16 @@ def _http_download(url: str, dest_path: Path, *, limit: int, deadline: float | N
     return digest
 
 
+def latest_checksum(deadline: float) -> str:
+    checksum_text = _http_get(
+        snapshot_url(".sha256"), limit=MAX_CHECKSUM_BYTES, deadline=deadline
+    ).decode("utf-8", "replace").strip()
+    expected = (checksum_text.split() or [""])[0].lower()
+    if not _SHA256_RE.match(expected):
+        raise SnapshotError("Контрольная сумма снимка на GitHub повреждена")
+    return expected
+
+
 def download_snapshot(dest_dir: Path) -> Path:
     """Скачивает снимок и сверяет sha256; возвращает путь к zip в ``dest_dir``."""
     dest_dir = Path(dest_dir)
@@ -586,13 +596,7 @@ def download_snapshot(dest_dir: Path) -> Path:
     deadline = time.monotonic() + DOWNLOAD_DEADLINE_SECONDS
 
     for attempt in range(CHECKSUM_PAIR_ATTEMPTS):
-        checksum_text = _http_get(
-            snapshot_url(".sha256"), limit=MAX_CHECKSUM_BYTES, deadline=deadline
-        ).decode("utf-8", "replace").strip()
-        expected = (checksum_text.split() or [""])[0].lower()
-        if not _SHA256_RE.match(expected):
-            raise SnapshotError("Контрольная сумма снимка на GitHub повреждена")
-
+        expected = latest_checksum(deadline)
         archive_tmp = dest_dir / f".{SNAPSHOT_ASSET}.download"
         actual = _http_download(snapshot_url(), archive_tmp, limit=MAX_ARCHIVE_BYTES, deadline=deadline)
         if hmac.compare_digest(actual, expected):
@@ -1064,6 +1068,7 @@ def import_snapshot(
         "providers_skipped": skipped,
         "total_cidrs": total_cidrs,
         "snapshot_created_at": manifest.get("created_at"),
+        "log_id": log_id,
         "per_provider": per_provider,
         "message": _summary_message(
             final_status, updated, failed + skipped, manifest.get("created_at"), problems

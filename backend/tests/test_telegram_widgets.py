@@ -136,7 +136,7 @@ def test_hub_build_state_does_not_expire_or_commit_on_read(db, monkeypatch):
     assert [item["i"] for item in queue_state["q"]] == [fresh.id]
 
 
-def test_hub_decide_approve_schedules_applicant_card_refresh(db, monkeypatch):
+def test_approve_schedules_applicant_card_refresh(db, monkeypatch):
     admin = _user(1, "root", "1", UserRole.admin)
     request = _request_row(
         db, request_type="add_config", telegram_id="780", requested_count=1
@@ -165,62 +165,31 @@ def test_hub_decide_approve_schedules_applicant_card_refresh(db, monkeypatch):
         refreshed.append,
     )
 
-    assert hub._decide(db, request.id, approve=True, admin=admin) == "ok"
+    uar.decide_access_request(db, request_id=request.id, approve=True, admin=admin)
     assert refreshed == [request.id]
 
 
-def test_hub_decide_uses_unified_service_and_passes_30_days(db, monkeypatch):
+@pytest.mark.parametrize("old", [False, True])
+def test_hub_legacy_approve_only_shows_current_request_actions(db, monkeypatch, old):
+    from app.services.telegram_bot_handlers import access_requests, menu
+
     admin = _user(1, "root", "1", UserRole.admin)
-    request = _request_row(db, request_type="extend_access", telegram_id="780")
     db.add(admin)
     db.commit()
-    captured: list[dict] = []
-
-    def fake_decide(_db, **kwargs):
-        captured.append(kwargs)
-        return request
-
-    monkeypatch.setattr(uar, "decide_access_request", fake_decide)
-
-    assert hub._decide(db, request.id, approve=True, admin=admin) == "ok"
-    assert captured == [
-        {
-            "request_id": request.id,
-            "admin": admin,
-            "approve": True,
-            "days": 30,
-        }
-    ]
-
-
-@pytest.mark.parametrize(
-    ("exc", "code"),
-    [
-        (uar.AlreadyDecided("x"), "decided"),
-        (uar.PresetRequired("x"), "preset"),
-        (uar.TelegramAlreadyBound("detail", 1, "u"), "already_bound"),
-        (ValueError("bad"), "invalid"),
-    ],
-)
-def test_hub_decide_maps_service_errors_to_codes(db, monkeypatch, exc, code):
-    admin = _user(1, "root", "1", UserRole.admin)
-    request = _request_row(db, request_type="new_user", telegram_id="781")
-    db.add(admin)
-    db.commit()
-
-    def fake_decide(_db, **_kwargs):
-        raise exc
-
-    monkeypatch.setattr(uar, "decide_access_request", fake_decide)
-
-    assert hub._decide(db, request.id, approve=True, admin=admin) == code
-
-
-def test_hub_user_menu_and_actions_show_pay_without_accept_new_requests():
-    user = _user(2, "ivan", "798")
-    targets = [item[2] for item in hub._menu_items(SimpleNamespace(), "user", 0)]
-    assert "a:pay_request" in targets
-    assert "pay_request" in hub._allowed_actions(SimpleNamespace(), user, "user")
+    request = _request_row(db, request_type="extend_access", telegram_id="780",
+                           created_at=datetime.utcnow() - timedelta(days=10 if old else 0))
+    monkeypatch.setattr(hub, "_feature_on", lambda key: True)
+    monkeypatch.setattr(menu, "_feature_on", lambda key: True)
+    monkeypatch.setattr(hub, "answer_widget_query", AsyncMock())
+    send = AsyncMock()
+    monkeypatch.setattr(access_requests, "send_or_edit", send)
+    row = SimpleNamespace(telegram_id="1", chat_id="1")
+    query = {"id": "test", "data": f"q:a:{request.id}", "from": {"id": 1}}
+    asyncio.run(hub.handle_query(db, row, query, bot_token="test"))
+    send.assert_awaited_once()
+    buttons = send.await_args.kwargs["markup"]["inline_keyboard"]
+    assert any(btn.get("callback_data", "").startswith("ar:") for line in buttons for btn in line) is not old
+    assert request.status == "pending"
 
 
 def test_refresh_request_cards_also_refreshes_applicant_hub(db, monkeypatch):
@@ -247,3 +216,28 @@ def test_refresh_request_cards_also_refreshes_applicant_hub(db, monkeypatch):
     called_row = set_view.await_args.args[1]
     assert called_row.id == row.id
     assert set_view.await_args.kwargs["view"] == "menu"
+
+
+@pytest.mark.parametrize("downloads", [True, False])
+def test_hub_user_menu_and_actions_show_pay_without_accept_new_requests(db, monkeypatch, downloads):
+    from app.services.telegram_bot_handlers import subscriber
+
+    user = _user(2, "ivan", "798")
+    db.add(user)
+    db.commit()
+    ctx = SimpleNamespace(db=db, user=user, telegram_user_id="798", chat_id="798")
+    monkeypatch.setattr(hub, "_accept_requests", lambda _: False)
+    monkeypatch.setattr(hub, "_feature_on", lambda key: key == "qr_downloads" and downloads)
+    monkeypatch.setattr(subscriber, "get_feature_service", lambda: SimpleNamespace(is_enabled=hub._feature_on))
+    send = AsyncMock()
+    monkeypatch.setattr(subscriber, "send_or_edit", send)
+    targets = {item[2] for item in hub._menu_items(db, "user", 0)}
+    actions = hub._allowed_actions(db, user, "user")
+    assert "a:renew" in targets and "renew" in actions
+    assert ("a:connect" in targets) == ("connect" in actions) == downloads
+    assert "a:support_history" not in targets and "support_history" not in actions
+    asyncio.run(subscriber.handle_subscriber_action(ctx, "renew"))
+    buttons = send.await_args.kwargs["markup"]["inline_keyboard"]
+    callbacks = {btn["callback_data"] for row in buttons for btn in row}
+    assert "nav:pay_request" in callbacks and "pay_request" in actions
+    assert "nav:redeem_unlock" not in callbacks

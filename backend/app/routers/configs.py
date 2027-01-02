@@ -259,6 +259,8 @@ def _to_response(
         expires_at=config.expires_at,
         cert_days_left=days_remaining_until(config.cert_expires_at),
         description=config.description,
+        device=config.device if show_owner else None,
+        os=config.os if show_owner else None,
         created_at=config.created_at,
         updated_at=config.updated_at,
         profile_files=files,
@@ -771,6 +773,8 @@ def create_config(
             cert_expire_days=cert_days if payload.vpn_type == VpnType.openvpn else payload.cert_expire_days,
             ttl=ttl,
             description=payload.description,
+            device=payload.device or None,
+            os=payload.os or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

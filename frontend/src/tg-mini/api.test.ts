@@ -43,6 +43,16 @@ describe('Mini App plan configs', () => {
     vi.restoreAllMocks()
   })
 
+  it('preserves the auth reason without granting or refreshing a session', async () => {
+    const fetchMock = vi.fn(async () => json(401, { detail: { code: 'tg_unlinked' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(api.refreshTgSessionFromInitData('init-data')).rejects.toMatchObject({
+      status: 401, payload: { code: 'tg_unlinked' },
+    })
+    expect(api.getTgToken()).toBeFalsy()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('adds and deletes plan names via the panel /api/me/plan-configs route', async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => json(200, { index: 2, task_id: 'task-1' }))
     vi.stubGlobal('fetch', fetchMock)

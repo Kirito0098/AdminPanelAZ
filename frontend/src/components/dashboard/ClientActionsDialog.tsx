@@ -1,14 +1,13 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import {
-  AlertTriangle,
   Ban,
-  CheckCircle2,
+  ChevronRight,
+  CircleMinus,
   Download,
   Gauge,
   Link2,
   Loader2,
   RefreshCw,
-  Shield,
   Trash2,
   Unlock,
   Zap,
@@ -41,8 +40,9 @@ import {
 import ConfigOwnerSelect from '@/components/dashboard/ConfigOwnerSelect'
 import UnlockCodeCreateDialog from '@/components/dashboard/UnlockCodeCreateDialog'
 import ConfirmDialog, { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
-import { Badge } from '@/components/ui/badge'
-import { ProtocolBadge } from '@/components/ui/protocol-badge'
+import ClientActionPages from './ClientActionPages'
+import { DeviceFields } from './ClientDevice'
+import { Days, PromptMark } from '@/components/shared/RelayOverlays'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -55,12 +55,9 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import DatePickerField from '@/components/ui/DatePickerField'
-import { panelToday } from '@/lib/trafficPeriod'
+import { formatLocalDate, panelToday } from '@/lib/trafficPeriod'
 import {
-  getConfigStatus,
   getDownloadFilename,
-  hasAzProfiles,
-  hasVpnProfiles,
   pickAzFile,
   pickVpnFile,
   type ProtocolTab,
@@ -81,6 +78,7 @@ import type {
 } from '@/types'
 
 interface ClientActionsDialogProps {
+  profileFirst?: boolean
   config: VpnConfig | null
   tab: ProtocolTab
   policy?: ClientAccessPolicy
@@ -117,13 +115,6 @@ interface AccessUntilConflictState {
   extendDays?: number
 }
 
-const statusIcons = {
-  success: CheckCircle2,
-  destructive: Ban,
-  warning: AlertTriangle,
-  secondary: Shield,
-}
-
 function ActionButton({
   action,
   busyAction,
@@ -133,32 +124,19 @@ function ActionButton({
   busyAction: string | null
   destructive?: boolean
 }) {
-  const isBusy = busyAction === action.key
-  const isDisabled = busyAction !== null
-
   return (
-    <Button
+    <button
       type="button"
-      variant="outline"
-      size="sm"
-      disabled={isDisabled}
+      className="ra-command"
+      data-key={action.key}
+      disabled={busyAction !== null}
       title={action.title ?? action.label}
       onClick={action.onClick}
-      className={cn(
-        // Override Button's default whitespace-nowrap so long RU labels wrap in the grid.
-        'h-auto min-h-11 w-full min-w-0 items-start justify-center gap-1.5 !whitespace-normal px-3 py-2.5 text-left text-xs shadow-none',
-        'hover:bg-accent/60',
-        destructive &&
-          'border-destructive/35 text-destructive hover:bg-destructive/10 hover:text-destructive',
-      )}
     >
-      <span className="flex w-full min-w-0 items-start gap-2">
-        {isBusy ? <Loader2 size={14} className="mt-0.5 shrink-0 animate-spin" /> : action.icon}
-        <span className="min-w-0 flex-1 break-words font-medium leading-snug [overflow-wrap:anywhere]">
-          {action.label}
-        </span>
-      </span>
-    </Button>
+      {busyAction === action.key ? <Loader2 className="animate-spin" /> : action.icon}
+      <span>{action.label}</span>
+      {!destructive && <ChevronRight className="ra-arrow" />}
+    </button>
   )
 }
 
@@ -201,6 +179,7 @@ function ProfileSection({
 }
 
 export default function ClientActionsDialog({
+  profileFirst,
   config,
   tab,
   policy,
@@ -239,6 +218,13 @@ export default function ClientActionsDialog({
   const [portalUrl, setPortalUrl] = useState<string | null>(null)
   const [accessUntilValue, setAccessUntilValue] = useState('')
   const [accessUntilConflict, setAccessUntilConflict] = useState<AccessUntilConflictState | null>(null)
+  const [equipment, setEquipment] = useState({ device: '', os: '' })
+  const equipmentChanged = equipment.device !== (config?.device ?? '') || equipment.os !== (config?.os ?? '')
+
+  useEffect(() => {
+    if (open) setEquipment({ device: config?.device ?? '', os: config?.os ?? '' })
+  }, [open, config?.id, config?.device, config?.os])
+
   const [descriptionValue, setDescriptionValue] = useState('')
   const [tagsState, setTagsState] = useState<ConfigTag[]>(config?.tags ?? [])
   const [unlockCodeDialogOpen, setUnlockCodeDialogOpen] = useState(false)
@@ -252,18 +238,18 @@ export default function ClientActionsDialog({
   }, [config?.id])
 
   const isAdmin = userRole === 'admin'
-  const policyNodeName = policy?.node_name ?? null
-  const policyMissing = !policy
 
   useEffect(() => {
-    if (!open) return
-    if (!config) return
+    if (!open || config?.id == null) return
     const value = policy?.access_until ?? null
     setAccessUntilValue(isoToDateInput(value))
     setAccessUntilConflict(null)
-    setDescriptionValue(config.description ?? '')
     setUnlockCodeDialogOpen(false)
-  }, [open, config?.id, config?.description, policy?.access_until])
+  }, [open, config?.id, policy?.access_until])
+
+  useEffect(() => {
+    if (open) setDescriptionValue(config?.description ?? '')
+  }, [open, config?.id, config?.description])
 
   const profileVpnTypes = useMemo(() => {
     if (!config) return new Set<VpnType>()
@@ -427,8 +413,6 @@ export default function ClientActionsDialog({
   const wgCertExpired = Boolean(policy?.expired) || blockMode === 'expired'
   const hasTrafficLimit = Boolean(policy?.traffic_limit_human || policy?.traffic_limit_bytes)
   const trafficLimitExceeded = Boolean(policy?.traffic_limit_exceeded) || blockMode === 'traffic_limit'
-  const status = getConfigStatus(config, policy)
-  const StatusIcon = statusIcons[status.variant]
 
   /** false — действие не выполнено: окно ввода остаётся открытым с тем, что набрали. */
   const runAction = async (key: string, fn: () => Promise<void>): Promise<boolean> => {
@@ -544,15 +528,20 @@ export default function ClientActionsDialog({
     }
   }
 
-  const handleRenewCert = () => {
-    const defaultDays = isAdmin ? String(config.cert_expire_days || 365) : '3650'
-    setRenewDays(defaultDays)
-    const days = Number.parseInt(defaultDays, 10) || 365
-    const target = new Date()
+  const changeRenewDays = (value: string) => {
+    setRenewDays(value)
+    const days = Number(value)
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      setRenewDate('')
+      return
+    }
+    const target = panelToday()
     target.setDate(target.getDate() + days)
-    setRenewDate(
-      `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`,
-    )
+    setRenewDate(formatLocalDate(target))
+  }
+
+  const handleRenewCert = () => {
+    changeRenewDays(isAdmin ? String(config.cert_expire_days || 365) : '3650')
     setPromptMode('renew')
   }
 
@@ -569,13 +558,17 @@ export default function ClientActionsDialog({
     })
   }
 
-  const handleDescriptionSave = async () => {
+  const handleProfileSave = async () => {
     const next = descriptionValue.trim()
     const current = (config.description ?? '').trim()
-    if (next === current) return
-    await runAction('save-description', async () => {
-      await updateConfig(config.id, { description: next })
-      onNotifySuccess(next ? 'Описание сохранено' : 'Описание очищено')
+    if (next === current && !equipmentChanged) return
+    await runAction('save-profile', async () => {
+      await updateConfig(config.id, {
+        ...(next !== current ? { description: next } : {}),
+        ...(equipment.device !== (config.device ?? '') ? { device: equipment.device } : {}),
+        ...(equipment.os !== (config.os ?? '') ? { os: equipment.os } : {}),
+      })
+      onNotifySuccess('Профиль сохранён')
     })
   }
 
@@ -648,8 +641,8 @@ export default function ClientActionsDialog({
   }
 
   const submitRenew = async () => {
-    const days = isAdmin ? Number.parseInt(renewDays, 10) : 3650
-    if (!Number.isFinite(days) || days < 1 || days > 3650) {
+    const days = isAdmin ? Number(renewDays) : 3650
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
       onNotifyError('Срок должен быть от 1 до 3650 дней')
       return
     }
@@ -744,7 +737,7 @@ export default function ClientActionsDialog({
         {
           key: 'clear-traffic-limit',
           label: 'Снять лимит трафика',
-          icon: <Gauge size={14} />,
+          icon: <CircleMinus size={14} />,
           hidden: !canManage || !hasTrafficLimit || haReplicaReadonly,
           onClick: () =>
             askConfirm(
@@ -802,7 +795,7 @@ export default function ClientActionsDialog({
           {
             key: 'clear-traffic-limit',
             label: 'Снять лимит трафика',
-            icon: <Gauge size={14} />,
+            icon: <CircleMinus size={14} />,
             hidden: !canManage || !hasTrafficLimit || haReplicaReadonly,
             onClick: () =>
               askConfirm(
@@ -869,7 +862,7 @@ export default function ClientActionsDialog({
         {
           key: 'clear-traffic-limit',
           label: 'Снять лимит трафика',
-          icon: <Gauge size={14} />,
+          icon: <CircleMinus size={14} />,
           hidden: !canManage || !hasTrafficLimit || haReplicaReadonly,
           onClick: () =>
             askConfirm(
@@ -952,7 +945,7 @@ export default function ClientActionsDialog({
   const submitPrompt = async (e?: FormEvent, daysOverride?: number) => {
     e?.preventDefault()
     if (!pendingAction) return
-    if (promptMode === 'number' && !(daysOverride && daysOverride >= 1 && daysOverride <= 3650)) {
+    if (promptMode === 'number' && !(daysOverride && Number.isInteger(daysOverride) && daysOverride >= 1 && daysOverride <= 3650)) {
       onNotifyError('Укажите число дней от 1 до 3650')
       return
     }
@@ -972,402 +965,385 @@ export default function ClientActionsDialog({
     onOpenChange(next)
   }
 
-  const statusBadgeVariant =
-    status.variant === 'success'
-      ? 'success'
-      : status.variant === 'warning'
-        ? 'warning'
-        : status.variant === 'destructive'
-          ? 'destructive'
-          : 'secondary'
+  const profileSection = (canManageOwn || (isAdmin && ownerCandidates.length > 0)) && (
+    <div data-part="Основное">
+      <ProfileSection
+        title="Основное"
+        description="Описание отображается на карточке клиента."
+      >
+        <div className="space-y-4">
+          {canManageOwn && (
+            <DeviceFields value={equipment} change={setEquipment} disabled={busyAction !== null || haReplicaReadonly} />
+          )}
+          {canManageOwn && (
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+              <div className="min-w-0 flex-1 space-y-2">
+                <Label htmlFor={`description-${config.id}`}>Описание</Label>
+                <Input
+                  id={`description-${config.id}`}
+                  value={descriptionValue}
+                  onChange={(e) => setDescriptionValue(e.target.value)}
+                  placeholder="Необязательно"
+                  maxLength={255}
+                  disabled={busyAction !== null || haReplicaReadonly}
+                />
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                className="shrink-0"
+                disabled={
+                  busyAction !== null ||
+                  haReplicaReadonly ||
+                  (!equipmentChanged && descriptionValue.trim() === (config.description ?? '').trim())
+                }
+                onClick={() => void handleProfileSave()}
+              >
+                {busyAction === 'save-profile' ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : null}
+                Сохранить
+              </Button>
+            </div>
+          )}
+          {isAdmin && ownerCandidates.length > 0 && (
+            <ConfigOwnerSelect
+              id={`owner-${config.id}`}
+              users={ownerCandidates}
+              value={config.owner_id}
+              onChange={(ownerId) => void handleOwnerChange(ownerId)}
+              disabled={busyAction !== null || haReplicaReadonly}
+              currentOwner={
+                config.owner_id != null && config.owner_username
+                  ? { id: config.owner_id, username: config.owner_username }
+                  : undefined
+              }
+            />
+          )}
+          {isAdmin && ownerCandidates.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              При смене владельца все протоколы клиента получат срок и ограничения нового владельца.
+            </p>
+          )}
+        </div>
+      </ProfileSection>
+    </div>
+  )
+
+  const commandsSection = visibleManagement.length > 0 && (
+    <div data-part="Управление">
+      <ProfileSection title="Управление" description="Быстрые действия для этого протокола.">
+        <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4">
+          {visibleManagement.map((action) => (
+            <ActionButton key={action.key} action={action} busyAction={busyAction} />
+          ))}
+        </div>
+      </ProfileSection>
+    </div>
+  )
+
+  const accessSection = canManage && (
+    <div data-part="Доступ до">
+      <ProfileSection
+        title="Доступ до"
+        description={
+          <>
+            {profileVpnTypes.size > 1
+              ? `Дата отключения для всего профиля «${config.client_name}» (${profileProtocolsLabel}). Пустое значение убирает ограничение.`
+              : `Дата отключения для протокола ${protocolLabel(tab)}. Пустое значение убирает ограничение.`}
+            {config.owner_username ? (
+              <>
+                <br />
+                Владелец профиля: <span className="font-medium text-foreground">{config.owner_username}</span>.
+              </>
+            ) : null}
+            {haGroupHint ? (
+              <>
+                <br />
+                {haGroupHint}
+              </>
+            ) : null}
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="min-w-0 flex-1 space-y-2">
+            <Label htmlFor="access-until">Дата</Label>
+            <DatePickerField
+              id="access-until"
+              value={accessUntilValue}
+              onChange={setAccessUntilValue}
+              disabled={busyAction !== null || haReplicaReadonly}
+              fromDate={panelToday()}
+            />
+          </div>
+          <div className="flex min-w-0 flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busyAction !== null || haReplicaReadonly}
+              onClick={() => void handleAccessUntilSave()}
+            >
+              {busyAction === 'access-until' ? <Loader2 size={14} className="animate-spin" /> : null}
+              Сохранить
+            </Button>
+            {config.owner_id != null && (
+              <Button
+                type="button"
+                variant="outline"
+                className="max-w-full !whitespace-normal h-auto min-h-10 py-2 text-left"
+                disabled={busyAction !== null || haReplicaReadonly}
+                onClick={() => void handleSyncAccessUntilFromOwner()}
+              >
+                {busyAction === 'sync-access-until' ? (
+                  <Loader2 size={14} className="shrink-0 animate-spin" />
+                ) : null}
+                <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                  Взять срок абонента
+                </span>
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busyAction !== null || haReplicaReadonly || !accessUntilValue}
+              onClick={() => setAccessUntilValue('')}
+            >
+              Сбросить
+            </Button>
+          </div>
+        </div>
+        <p className="text-[11px] text-muted-foreground">
+          {policy?.access_until ? (
+            <>
+              Сейчас: <span className="font-mono">{formatDate(policy.access_until)}</span>
+            </>
+          ) : (
+            'Сейчас ограничение не задано.'
+          )}
+        </p>
+      </ProfileSection>
+    </div>
+  )
+
+  const renewalSection = isAdmin && unlockCodesEnabled && availableUnlockProtocols.length > 0 && (
+    <div data-part="Ключ продления">
+      <ProfileSection
+        title="Ключ продления"
+        description="Создайте ключ продления с протоколами этого клиента."
+      >
+        <Button
+          type="button"
+          className="w-full sm:w-auto"
+          variant="secondary"
+          disabled={busyAction !== null || haReplicaReadonly}
+          onClick={() => setUnlockCodeDialogOpen(true)}
+        >
+          <Unlock size={14} />
+          Создать ключ продления
+        </Button>
+      </ProfileSection>
+    </div>
+  )
+
+  const portalSection = isAdmin && clientPortalEnabled && (
+    <div data-part="Клиентский портал">
+      <ProfileSection
+        title="Клиентский портал"
+        description={
+          <>
+            Ссылка на страницу установки (срок — в настройках портала) для{' '}
+            <span className="font-medium text-foreground">{config.client_name}</span>.
+            {portalUrl ? (
+              <>
+                {' '}
+                Текущая:{' '}
+                <span className="break-all font-mono text-[11px] text-foreground/80">
+                  {portalUrl}
+                </span>
+              </>
+            ) : null}
+          </>
+        }
+      >
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="gap-1.5"
+            disabled={busyAction !== null || haReplicaReadonly}
+            onClick={() => void handlePortalCopy()}
+          >
+            {busyAction === 'portal-copy' ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <Link2 size={14} />
+            )}
+            Скопировать ссылку
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            disabled={busyAction !== null || haReplicaReadonly}
+            onClick={() => confirmPortalAction('rotate')}
+          >
+            {busyAction === 'portal-rotate' ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <RefreshCw size={14} />
+            )}
+            Перевыпустить
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            disabled={busyAction !== null || haReplicaReadonly}
+            onClick={() => confirmPortalAction('revoke')}
+          >
+            {busyAction === 'portal-revoke' ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <Ban size={14} />
+            )}
+            Отозвать
+          </Button>
+        </div>
+      </ProfileSection>
+    </div>
+  )
+
+  const filesSection = isEnabled('qr_downloads') && fileRows.length > 0 && (
+    <div data-part="Файлы профиля">
+      <ProfileSection title="Файлы профиля" description="Скачивание готовых файлов конфигурации.">
+        <div className="space-y-2">
+          {fileRows.map((row) => (
+            <div
+              key={row.key}
+              className="flex items-center justify-between gap-3 rounded-lg border border-border/60 bg-background/50 px-3 py-2.5"
+            >
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{row.label}</p>
+                <p className="truncate text-[11px] text-muted-foreground">{row.filename}</p>
+              </div>
+              <div className="flex shrink-0 gap-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="h-8 w-8"
+                  aria-label={`Скачать ${row.filename}`}
+                  title="Скачать"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleFileDownload(`dl-${row.key}`, row.path, row.filename)}
+                >
+                  {busyAction === `dl-${row.key}` ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Download size={14} />
+                  )}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </ProfileSection>
+    </div>
+  )
+
+  const tagsSection = isAdmin && allTags.length > 0 && (
+    <div data-part="Теги">
+      <ProfileSection title="Теги" description="Метки для фильтрации и группировки.">
+        <div className="flex flex-wrap gap-2">
+          {allTags.map((tag) => {
+            const active = tagsState.some((t) => t.id === tag.id)
+            return (
+              <Button
+                key={tag.id}
+                type="button"
+                size="sm"
+                variant={active ? 'default' : 'outline'}
+                className="h-7 text-xs"
+                aria-pressed={active}
+                disabled={busyAction === 'tags' || haReplicaReadonly}
+                onClick={() => void toggleConfigTag(tag.id)}
+              >
+                {tag.name}
+              </Button>
+            )
+          })}
+        </div>
+      </ProfileSection>
+    </div>
+  )
+
+  const dangerSection = visibleDanger.length > 0 && (
+    <div data-part="Опасная зона">
+      <ProfileSection title="Опасная зона" tone="danger">
+        <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2 sm:grid-cols-3">
+          {visibleDanger.map((action) => (
+            <ActionButton
+              key={action.key}
+              action={action}
+              busyAction={busyAction}
+              destructive
+            />
+          ))}
+        </div>
+      </ProfileSection>
+    </div>
+  )
 
   return (
     <>
       <Dialog open={open} onOpenChange={handleMainOpenChange}>
-        <DialogContent className="flex max-h-[min(92dvh,52rem)] w-[calc(100vw-1.5rem)] max-w-4xl flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl">
-          <DialogHeader className="shrink-0 space-y-3 border-b bg-muted/10 px-6 pb-4 pt-6">
-            <div className="pr-8">
-              <p className="text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
-                Профиль конфигурации
-              </p>
-              <DialogTitle className="mt-1 text-xl font-semibold tracking-tight">
-                {config.client_name}
-              </DialogTitle>
-              <DialogDescription className="mt-1.5 line-clamp-2 text-sm text-muted-foreground">
-                {config.description?.trim() || 'Без описания — можно добавить ниже'}
-              </DialogDescription>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <ProtocolBadge protocol={tab} />
-              <Badge variant={statusBadgeVariant} className="gap-1">
-                <StatusIcon size={12} />
-                {status.label}
-              </Badge>
-              {hasVpnProfiles(config, tab) && (
-                <Badge variant="outline" className="text-[10px]">
-                  VPN
-                </Badge>
-              )}
-              {hasAzProfiles(config, tab) && (
-                <Badge
-                  variant="outline"
-                  className="border-amber-500/40 text-[10px] text-amber-700 dark:text-amber-400"
-                >
-                  AZ
-                </Badge>
-              )}
-              {policyNodeName ? (
-                <Badge variant="outline" className="text-[10px]">
-                  Политика: {policyNodeName}
-                </Badge>
-              ) : policyMissing ? (
-                <Badge variant="outline" className="border-amber-500/40 text-[10px] text-amber-700 dark:text-amber-400">
-                  Политика не загружена
-                </Badge>
-              ) : null}
-            </div>
-          </DialogHeader>
-
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-5">
-            {(canManageOwn || (isAdmin && ownerCandidates.length > 0)) && (
-              <ProfileSection
-                title="Основное"
-                description="Описание видно на карточке. Владелец определяет, кто видит конфиг в своём списке."
-              >
-                <div className="space-y-4">
-                  {canManageOwn && (
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                      <div className="min-w-0 flex-1 space-y-2">
-                        <Label htmlFor={`description-${config.id}`}>Описание</Label>
-                        <Input
-                          id={`description-${config.id}`}
-                          value={descriptionValue}
-                          onChange={(e) => setDescriptionValue(e.target.value)}
-                          placeholder="Необязательно"
-                          maxLength={255}
-                          disabled={busyAction !== null || haReplicaReadonly}
-                        />
-                      </div>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        className="shrink-0"
-                        disabled={
-                          busyAction !== null ||
-                          haReplicaReadonly ||
-                          descriptionValue.trim() === (config.description ?? '').trim()
-                        }
-                        onClick={() => void handleDescriptionSave()}
-                      >
-                        {busyAction === 'save-description' ? (
-                          <Loader2 size={14} className="animate-spin" />
-                        ) : null}
-                        Сохранить
-                      </Button>
-                    </div>
-                  )}
-                  {isAdmin && ownerCandidates.length > 0 && (
-                    <ConfigOwnerSelect
-                      id={`owner-${config.id}`}
-                      users={ownerCandidates}
-                      value={config.owner_id}
-                      onChange={(ownerId) => void handleOwnerChange(ownerId)}
-                      disabled={busyAction !== null || haReplicaReadonly}
-                      currentOwner={
-                        config.owner_id != null && config.owner_username
-                          ? { id: config.owner_id, username: config.owner_username }
-                          : undefined
-                      }
-                    />
-                  )}
-                  {isAdmin && ownerCandidates.length > 0 && (
-                    <p className="text-xs text-muted-foreground">
-                      Новому владельцу перейдут все протоколы этого имени, срок и блокировки станут как у него.
-                    </p>
-                  )}
-                </div>
-              </ProfileSection>
-            )}
-
-            {visibleManagement.length > 0 && (
-              <ProfileSection title="Управление" description="Быстрые действия для этого протокола.">
-                <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4">
-                  {visibleManagement.map((action) => (
-                    <ActionButton key={action.key} action={action} busyAction={busyAction} />
-                  ))}
-                </div>
-              </ProfileSection>
-            )}
-
-            {canManage && (
-              <ProfileSection
-                title="Доступ до"
-                description={
-                  <>
-                    {profileVpnTypes.size > 1
-                      ? `Дата отключения для всего профиля «${config.client_name}» (${profileProtocolsLabel}). Пустое значение убирает ограничение.`
-                      : `Дата отключения для протокола ${protocolLabel(tab)}. Пустое значение убирает ограничение.`}
-                    {config.owner_username ? (
-                      <>
-                        <br />
-                        Владелец профиля: <span className="font-medium text-foreground">{config.owner_username}</span>.
-                      </>
-                    ) : null}
-                    {haGroupHint ? (
-                      <>
-                        <br />
-                        {haGroupHint}
-                      </>
-                    ) : null}
-                  </>
-                }
-              >
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <Label htmlFor="access-until">Дата</Label>
-                    <DatePickerField
-                      id="access-until"
-                      value={accessUntilValue}
-                      onChange={setAccessUntilValue}
-                      disabled={busyAction !== null || haReplicaReadonly}
-                      fromDate={panelToday()}
-                    />
-                  </div>
-                  <div className="flex min-w-0 flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={busyAction !== null || haReplicaReadonly}
-                      onClick={() => void handleAccessUntilSave()}
-                    >
-                      {busyAction === 'access-until' ? <Loader2 size={14} className="animate-spin" /> : null}
-                      Сохранить
-                    </Button>
-                    {config.owner_id != null && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="max-w-full !whitespace-normal h-auto min-h-10 py-2 text-left"
-                        disabled={busyAction !== null || haReplicaReadonly}
-                        onClick={() => void handleSyncAccessUntilFromOwner()}
-                      >
-                        {busyAction === 'sync-access-until' ? (
-                          <Loader2 size={14} className="shrink-0 animate-spin" />
-                        ) : null}
-                        <span className="min-w-0 break-words [overflow-wrap:anywhere]">
-                          Взять срок абонента
-                        </span>
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      disabled={busyAction !== null || haReplicaReadonly || !accessUntilValue}
-                      onClick={() => setAccessUntilValue('')}
-                    >
-                      Сбросить
-                    </Button>
-                  </div>
-                </div>
-                <p className="text-[11px] text-muted-foreground">
-                  {policy?.access_until ? (
-                    <>
-                      Сейчас: <span className="font-mono">{formatDate(policy.access_until)}</span>
-                    </>
-                  ) : (
-                    'Сейчас ограничение не задано.'
-                  )}
-                </p>
-              </ProfileSection>
-            )}
-
-            {isAdmin && unlockCodesEnabled && availableUnlockProtocols.length > 0 && (
-              <ProfileSection
-                title="Ключ продления"
-                description="Создайте ключ продления с протоколами этого клиента."
-              >
-                <Button
-                  type="button"
-                  className="w-full sm:w-auto"
-                  variant="secondary"
-                  disabled={busyAction !== null || haReplicaReadonly}
-                  onClick={() => setUnlockCodeDialogOpen(true)}
-                >
-                  <Unlock size={14} />
-                  Создать ключ продления
-                </Button>
-              </ProfileSection>
-            )}
-
-            {isAdmin && clientPortalEnabled && (
-              <ProfileSection
-                title="Клиентский портал"
-                description={
-                  <>
-                    Ссылка на страницу установки (срок — в настройках портала) для{' '}
-                    <span className="font-medium text-foreground">{config.client_name}</span>.
-                    {portalUrl ? (
-                      <>
-                        {' '}
-                        Текущая:{' '}
-                        <span className="break-all font-mono text-[11px] text-foreground/80">
-                          {portalUrl}
-                        </span>
-                      </>
-                    ) : null}
-                  </>
-                }
-              >
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    className="gap-1.5"
-                    disabled={busyAction !== null || haReplicaReadonly}
-                    onClick={() => void handlePortalCopy()}
-                  >
-                    {busyAction === 'portal-copy' ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <Link2 size={14} />
-                    )}
-                    Скопировать ссылку
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="gap-1.5"
-                    disabled={busyAction !== null || haReplicaReadonly}
-                    onClick={() => confirmPortalAction('rotate')}
-                  >
-                    {busyAction === 'portal-rotate' ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <RefreshCw size={14} />
-                    )}
-                    Перевыпустить
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="gap-1.5"
-                    disabled={busyAction !== null || haReplicaReadonly}
-                    onClick={() => confirmPortalAction('revoke')}
-                  >
-                    {busyAction === 'portal-revoke' ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <Ban size={14} />
-                    )}
-                    Отозвать
-                  </Button>
-                </div>
-              </ProfileSection>
-            )}
-
-            {fileRows.length > 0 && (
-              <ProfileSection title="Файлы профиля" description="Скачивание готовых файлов конфигурации.">
-                <div className="space-y-2">
-                  {fileRows.map((row) => (
-                    <div
-                      key={row.key}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-border/60 bg-background/50 px-3 py-2.5"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">{row.label}</p>
-                        <p className="truncate text-[11px] text-muted-foreground">{row.filename}</p>
-                      </div>
-                      <div className="flex shrink-0 gap-1">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="icon"
-                          className="h-8 w-8"
-                          title="Скачать"
-                          disabled={busyAction !== null}
-                          onClick={() => void handleFileDownload(`dl-${row.key}`, row.path, row.filename)}
-                        >
-                          {busyAction === `dl-${row.key}` ? (
-                            <Loader2 size={14} className="animate-spin" />
-                          ) : (
-                            <Download size={14} />
-                          )}
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </ProfileSection>
-            )}
-
-            {isAdmin && allTags.length > 0 && (
-              <ProfileSection title="Теги" description="Метки для фильтрации и группировки.">
-                <div className="flex flex-wrap gap-2">
-                  {allTags.map((tag) => {
-                    const active = tagsState.some((t) => t.id === tag.id)
-                    return (
-                      <Button
-                        key={tag.id}
-                        type="button"
-                        size="sm"
-                        variant={active ? 'default' : 'outline'}
-                        className="h-7 text-xs"
-                        aria-pressed={active}
-                        disabled={busyAction === 'tags' || haReplicaReadonly}
-                        onClick={() => void toggleConfigTag(tag.id)}
-                      >
-                        {tag.name}
-                      </Button>
-                    )
-                  })}
-                </div>
-              </ProfileSection>
-            )}
-
-            {visibleDanger.length > 0 && (
-              <ProfileSection title="Опасная зона" tone="danger">
-                <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2 sm:grid-cols-3">
-                  {visibleDanger.map((action) => (
-                    <ActionButton
-                      key={action.key}
-                      action={action}
-                      busyAction={busyAction}
-                      destructive
-                    />
-                  ))}
-                </div>
-              </ProfileSection>
-            )}
-
-            {visibleManagement.length === 0 && fileRows.length === 0 && visibleDanger.length === 0 && (
-              <p className="py-4 text-center text-sm text-muted-foreground">
-                Для этого клиента нет доступных действий.
-              </p>
-            )}
-          </div>
+        <DialogContent
+          className="relay-actions"
+          onOpenAutoFocus={event => {
+            const target = event.currentTarget
+            if (!(target instanceof HTMLElement)) return
+            const active = target.querySelector<HTMLElement>('[role=tab][data-state=active]')
+            if (active) {
+              event.preventDefault()
+              active.focus({ preventScroll: true })
+            }
+          }}
+        >
+          <ClientActionPages
+            key={config.id}
+            profileFirst={profileFirst}
+            config={{ ...config, ...equipment }}
+            policy={policy}
+            protocol={protocolLabel(tab)}
+            actions={(commandsSection || dangerSection) && <>{commandsSection}{dangerSection}</>}
+            access={(accessSection || renewalSection) && <>{accessSection}{renewalSection}</>}
+            profile={(profileSection || tagsSection) && <>{profileSection}{tagsSection}</>}
+            files={(filesSection || portalSection) && <>{filesSection}{portalSection}</>}
+          />
         </DialogContent>
       </Dialog>
 
       <Dialog open={promptMode === 'number'} onOpenChange={(v) => !v && closePrompt()}>
-        <DialogContent className="max-w-sm">
+        <DialogContent className="relay-prompt max-w-sm">
           <DialogHeader>
-            <DialogTitle>{promptTitle}</DialogTitle>
+            <DialogTitle><PromptMark title={promptTitle} />{promptTitle}</DialogTitle>
             <DialogDescription>{promptMessage}</DialogDescription>
           </DialogHeader>
           <form
             noValidate
             onSubmit={(e) => {
               e.preventDefault()
-              const days = Number.parseInt(numberValue, 10)
+              const days = Number(numberValue)
               void submitPrompt(e, days)
             }}
             className="space-y-4"
           >
             <div className="space-y-2">
-              <Label htmlFor="actionDays">Значение (дни, 1–3650)</Label>
+              <Label htmlFor="actionDays">Срок в днях · от 1 до 3650</Label>
               <Input
                 id="actionDays"
                 type="number"
@@ -1377,6 +1353,7 @@ export default function ClientActionsDialog({
                 onChange={(e) => setNumberValue(e.target.value)}
                 autoFocus
               />
+              <Days value={numberValue} set={setNumberValue} />
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={closePrompt} disabled={busyAction !== null}>
@@ -1405,9 +1382,9 @@ export default function ClientActionsDialog({
       />
 
       <Dialog open={promptMode === 'renew'} onOpenChange={(v) => !v && closePrompt()}>
-        <DialogContent className="max-w-sm">
+        <DialogContent className="relay-prompt max-w-sm">
           <DialogHeader>
-            <DialogTitle>Продлить сертификат</DialogTitle>
+            <DialogTitle><PromptMark title="Сертификат" />Продлить сертификат</DialogTitle>
             <DialogDescription>
               {isAdmin
                 ? 'Укажите новый срок сертификата для клиента.'
@@ -1425,25 +1402,16 @@ export default function ClientActionsDialog({
             {isAdmin && (
               <>
                 <div className="space-y-2">
-                  <Label htmlFor="renewDays">Срок действия (дни, 1–3650)</Label>
+                  <Label htmlFor="renewDays">Срок в днях · от 1 до 3650</Label>
                   <Input
                     id="renewDays"
                     type="number"
                     min={1}
                     max={3650}
                     value={renewDays}
-                    onChange={(e) => {
-                      setRenewDays(e.target.value)
-                      const days = Number.parseInt(e.target.value, 10)
-                      if (Number.isFinite(days) && days >= 1) {
-                        const target = new Date()
-                        target.setDate(target.getDate() + days)
-                        setRenewDate(
-                          `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`,
-                        )
-                      }
-                    }}
+                    onChange={(e) => changeRenewDays(e.target.value)}
                   />
+                  <Days value={renewDays} set={changeRenewDays} renew />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="renewDate">Дата окончания сертификата</Label>
@@ -1455,11 +1423,11 @@ export default function ClientActionsDialog({
                     onChange={(next) => {
                       setRenewDate(next)
                       const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(next)
-                      if (!match) return
+                      if (!match) { setRenewDays(''); return }
                       const target = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
                       const today = panelToday()
                       const diff = Math.round((target.getTime() - today.getTime()) / 86400000)
-                      if (diff >= 1 && diff <= 3650) setRenewDays(String(diff))
+                      setRenewDays(diff >= 1 && diff <= 3650 ? String(diff) : '')
                     }}
                   />
                 </div>
@@ -1479,9 +1447,9 @@ export default function ClientActionsDialog({
       </Dialog>
 
       <Dialog open={promptMode === 'traffic-limit'} onOpenChange={(v) => !v && closePrompt()}>
-        <DialogContent className="max-w-sm">
+        <DialogContent className="relay-prompt max-w-sm">
           <DialogHeader>
-            <DialogTitle>{promptTitle}</DialogTitle>
+            <DialogTitle><PromptMark title={promptTitle} />{promptTitle}</DialogTitle>
             <DialogDescription>{promptMessage}</DialogDescription>
           </DialogHeader>
           <form
@@ -1527,16 +1495,28 @@ export default function ClientActionsDialog({
                   <option value="TB">ТБ</option>
                 </select>
               </div>
+              <div className="rx-days" role="group" aria-label="Быстрый выбор лимита">
+                {[10, 50, 100, 250].map(n => (
+                  <button
+                    key={n}
+                    type="button"
+                    aria-pressed={Number(limitValue) === n && limitUnit === 'GB'}
+                    onClick={() => { setLimitValue(String(n)); setLimitUnit('GB') }}
+                  >
+                    {n} ГБ
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="limitPeriod">Период (опционально)</Label>
+              <Label htmlFor="limitPeriod">Сброс счётчика</Label>
               <select
                 id="limitPeriod"
                 className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                 value={limitPeriodDays}
                 onChange={(e) => setLimitPeriodDays(e.target.value)}
               >
-                <option value="">Всё время</option>
+                <option value="">Без сброса</option>
                 <option value="1">1 день (календарный)</option>
                 <option value="7">7 дней (пн–вс)</option>
                 <option value="30">30 дней (месяц)</option>
@@ -1565,9 +1545,9 @@ export default function ClientActionsDialog({
       </Dialog>
 
       <Dialog open={promptMode === 'expired-wg'} onOpenChange={(v) => !v && closePrompt()}>
-        <DialogContent className="max-w-sm">
+        <DialogContent className="relay-prompt max-w-sm">
           <DialogHeader>
-            <DialogTitle>Срок действия истёк</DialogTitle>
+            <DialogTitle><PromptMark title="Срок" />Срок действия истёк</DialogTitle>
             <DialogDescription>
               Клиент «{config.client_name}» отключён по истечении срока жизни. Для разблокировки необходимо продлить
               срок.

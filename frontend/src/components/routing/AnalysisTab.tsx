@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react'
+import { DpiReport, readCheckerLog, type Controls } from './DpiReport'
+import sampleLog from './dpi-example.txt?raw'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -114,6 +116,7 @@ interface DpiLogRow {
 }
 
 interface AnalysisTabProps {
+  controls: Controls
   providers: CidrProviderInfo[]
   onNavigateTab?: (tab: RoutingTab) => void
 }
@@ -197,9 +200,7 @@ function NodeChip({ node }: { node: DpiAnalysisTriggerNode }) {
           )}
         </div>
       )}
-      {node.status_text && (
-        <div className="mt-1 text-[11px] text-muted-foreground">{node.status_text}</div>
-      )}
+      {node.status_text && <div className="mt-1 text-[11px] text-muted-foreground">{node.status_text}</div>}
     </div>
   )
 }
@@ -282,16 +283,14 @@ function DpiLogNodeCard({ row }: { row: DpiLogRow }) {
   )
 }
 
-export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabProps) {
+export default function AnalysisTab({ providers, onNavigateTab, controls }: AnalysisTabProps) {
+  const [report, setReport] = useState<ReturnType<typeof readCheckerLog>>(null)
   const [logText, setLogText] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<DpiAnalysisResult | null>(null)
 
-  const providerByFile = useMemo(
-    () => new Map(providers.map((item) => [item.filename, item])),
-    [providers],
-  )
+  const providerByFile = useMemo(() => new Map(providers.map((item) => [item.filename, item])), [providers])
 
   const recommendationsByLevel = useMemo(() => {
     if (!result?.success) return []
@@ -325,8 +324,16 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
       return
     }
 
-    setLoading(true)
     setError(null)
+    setReport(null)
+    const parsed = readCheckerLog(text, providers)
+    if (parsed) {
+      setResult(null)
+      setReport(parsed)
+      requestAnimationFrame(() => document.querySelector('.dpi-report')?.scrollIntoView({ block: 'start' }))
+      return
+    }
+    setLoading(true)
     try {
       const response = await analyzeDpiLog(text)
       setResult(response)
@@ -342,76 +349,122 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
   }
 
   return (
-    <div className="space-y-6">
-      <StatusPanel title="Анализ лога DPI checker" icon={FlaskConical}>
-        <div className="space-y-2 text-sm text-muted-foreground">
-          <p>
-            Вставьте лог с{' '}
-            <a
-              href={DPI_CHECKER_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline"
-            >
-              TCP 16-20 checker
-              <ExternalLink size={12} />
-            </a>
-            . Рекомендации рассчитаны для <strong className="font-medium text-foreground">выборочной</strong>{' '}
-            маршрутизации CIDR — checker нужно запускать <strong className="font-medium text-foreground">без VPN</strong>.
-          </p>
-          <p>
-            «Обнаружено» означает таймаут POST ~64 KB, а не «сайт не открывается». Для каждого списка показываем
-            узел проверки и hostname.
-          </p>
-        </div>
-      </StatusPanel>
-
-      <div className="rounded-xl border bg-card p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-sm font-medium">Лог проверки</div>
-            <div className="text-xs text-muted-foreground">
-              Консоль проверки, таблица 6 колонок или 4 колонки (ID · провайдер · доступность · DPI)
+    <div className="space-y-5 rt-analysis">
+      <div className="rt-lab">
+        <details className="rt-extra">
+          <summary>Как читать исходный лог</summary>
+          <StatusPanel title="Анализ лога DPI checker" icon={FlaskConical}>
+            <div className="space-y-2 text-sm text-muted-foreground">
+              <p>
+                Вставьте лог с{' '}
+                <a
+                  href={DPI_CHECKER_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline"
+                >
+                  TCP 16-20 checker
+                  <ExternalLink size={12} />
+                </a>
+                . Рекомендации рассчитаны для{' '}
+                <strong className="font-medium text-foreground">выборочной</strong> маршрутизации CIDR —
+                checker нужно запускать <strong className="font-medium text-foreground">без VPN</strong>.
+              </p>
+              <p>
+                «Обнаружено» означает таймаут POST ~64 KB, а не «сайт не открывается». Для каждого списка
+                показываем узел проверки и hostname.
+              </p>
             </div>
+          </StatusPanel>
+        </details>
+
+        <div className="rt-log rounded-xl border bg-card p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-medium">Результаты проверки DPI</div>
+              <div className="text-xs text-muted-foreground">
+                Консоль проверки, таблица 6 колонок или 4 колонки (ID · провайдер · доступность · DPI)
+              </div>
+            </div>
+            <Button variant="outline" size="sm" asChild>
+              <a href={DPI_CHECKER_URL} target="_blank" rel="noopener noreferrer">
+                Открыть DPI checker
+                <ExternalLink size={14} className="ml-1.5" />
+              </a>
+            </Button>
           </div>
-          <Button variant="outline" size="sm" asChild>
-            <a href={DPI_CHECKER_URL} target="_blank" rel="noopener noreferrer">
-              Открыть checker
-              <ExternalLink size={14} className="ml-1.5" />
-            </a>
-          </Button>
-        </div>
 
-        <Textarea
-          value={logText}
-          onChange={(event) => setLogText(event.target.value)}
-          placeholder={`Пример:\n[23:08:22.361] DPI checking(#SE.AKM-01)/INFO: alived: yes 🟢\n[23:08:37.363] DPI checking(#SE.AKM-01)/INFO: tcp 16-20: detected❗️, method: 1`}
-          className="min-h-[180px] font-mono text-xs"
-          spellCheck={false}
-        />
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button onClick={() => void handleAnalyze()} disabled={loading}>
-            {loading ? <Loader2 size={16} className="animate-spin" /> : <FlaskConical size={16} />}
-            <span className="ml-1.5">Анализировать</span>
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setLogText('')
+          <Textarea
+            value={logText}
+            disabled={loading}
+            aria-label="Результаты проверки DPI"
+            onChange={(event) => {
+              setLogText(event.target.value)
               setResult(null)
+              setReport(null)
               setError(null)
             }}
-            disabled={loading}
-          >
-            Очистить
-          </Button>
+            placeholder={`Пример:\n[23:08:22.361] DPI checking(#SE.AKM-01)/INFO: alived: yes 🟢\n[23:08:37.363] DPI checking(#SE.AKM-01)/INFO: tcp 16-20: detected❗️, method: 1`}
+            className="min-h-[180px] font-mono text-xs"
+            spellCheck={false}
+          />
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button onClick={() => void handleAnalyze()} disabled={loading}>
+              {loading ? <Loader2 size={16} className="animate-spin" /> : <FlaskConical size={16} />}
+              <span className="ml-1.5">Разобрать</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setLogText('')
+                setReport(null)
+                setResult(null)
+                setError(null)
+              }}
+              disabled={loading}
+            >
+              Очистить
+            </Button>
+          </div>
+
+          {error && <p className="text-sm text-destructive">{error}</p>}
         </div>
 
-        {error && <p className="text-sm text-destructive">{error}</p>}
+        <aside className="rt-aside">
+          <h3>Пример отчёта</h3>
+          <p>Проверка за 08:52:40–08:52:57. Результаты можно отфильтровать по статусу.</p>
+          <ul>
+            <li>
+              Узлы <b>36</b>
+            </li>
+            <li>
+              С результатом TCP <b>19</b>
+            </li>
+            <li>
+              Без ответа <b>17</b>
+            </li>
+          </ul>
+          <Button
+            variant="outline"
+            type="button"
+            disabled={loading}
+            onClick={() => {
+              setResult(null)
+              setReport(null)
+              setError(null)
+              setLogText(sampleLog)
+            }}
+          >
+            Вставить пример
+          </Button>
+          <p>Вывод консоли разбирается в браузере. Таблицы обрабатывает сервер панели.</p>
+        </aside>
       </div>
-
+      {report && (
+        <DpiReport controls={controls} result={report} providers={providers} onNavigateTab={onNavigateTab} />
+      )}
       {result?.success && (
         <>
           {result.caveats?.length > 0 && (
@@ -442,7 +495,7 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rt-metrics grid grid-cols-2 gap-3 lg:grid-cols-4">
             <MetricCard
               label="Узлов в логе"
               value={result.summary.total_nodes ?? 0}
@@ -478,9 +531,9 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
               <div>
                 <div className="text-sm font-medium">Готово к включению на узле</div>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {recommendedToEnable.length}{' '}
-                  {recommendedToEnable.length === 1 ? 'список' : 'списка'} с надёжной рекомендацией доступны на активном
-                  узле, но выключены. Анализ не привязан к узлу, с которого снят лог.
+                  {recommendedToEnable.length} {recommendedToEnable.length === 1 ? 'список' : 'списка'} с
+                  надёжной рекомендацией доступны на активном узле, но выключены. Анализ не привязан к узлу, с
+                  которого снят лог.
                 </p>
               </div>
               <Button size="sm" onClick={() => onNavigateTab('providers')}>
@@ -511,7 +564,9 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
                             >
                               <div className="flex flex-wrap items-start justify-between gap-2">
                                 <div className="min-w-0">
-                                  <div className="font-medium">{providerDisplayName(item.file, providerByFile, item.name)}</div>
+                                  <div className="font-medium">
+                                    {providerDisplayName(item.file, providerByFile, item.name)}
+                                  </div>
                                   <div className="text-[11px] text-muted-foreground">{item.file}</div>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -523,10 +578,7 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
                                       {providerCategoryLabel(provider.category)}
                                     </Badge>
                                   )}
-                                  <Badge
-                                    variant={route.badge}
-                                    className="text-[10px]"
-                                  >
+                                  <Badge variant={route.badge} className="text-[10px]">
                                     {route.hint}
                                   </Badge>
                                 </div>
@@ -574,7 +626,8 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
               <div className="text-sm font-medium">Не удалось сопоставить узлы</div>
               <p className="mt-1 text-xs text-muted-foreground">
-                {result.unknown_nodes.join(', ')} — для них нет CIDR-списка в каталоге (Contabo, Vultr, Gcore и т.д.).
+                {result.unknown_nodes.join(', ')} — для них нет CIDR-списка в каталоге (Contabo, Vultr, Gcore
+                и т.д.).
               </p>
             </div>
           )}
@@ -605,7 +658,8 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
                     </TableHeader>
                     <TableBody>
                       {logRows.map((row) => {
-                        const { node, provider, providerName, url, severity, aliveLabel, route, cidrLabel } = row
+                        const { node, provider, providerName, url, severity, aliveLabel, route, cidrLabel } =
+                          row
                         return (
                           <TableRow key={node.node_id} className="align-top">
                             <TableCell className="px-4 py-2.5 font-mono text-xs">{node.node_id}</TableCell>
@@ -621,7 +675,9 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
                                     {node.host}
                                   </a>
                                   {node.checker_country && (
-                                    <div className="text-[11px] text-muted-foreground">{node.checker_country}</div>
+                                    <div className="text-[11px] text-muted-foreground">
+                                      {node.checker_country}
+                                    </div>
                                   )}
                                 </div>
                               ) : (
@@ -650,7 +706,9 @@ export default function AnalysisTab({ providers, onNavigateTab }: AnalysisTabPro
                             <TableCell className="px-4 py-2.5">
                               <Badge variant={severity.badge}>{severity.label}</Badge>
                               {node.dpi_method != null && (
-                                <div className="mt-1 text-[11px] text-muted-foreground">метод {node.dpi_method}</div>
+                                <div className="mt-1 text-[11px] text-muted-foreground">
+                                  метод {node.dpi_method}
+                                </div>
                               )}
                               <div className="mt-1 text-[11px] text-muted-foreground">{node.status_text}</div>
                             </TableCell>

@@ -313,6 +313,8 @@ def test_chart_and_sessions_acl_ignore_case(db, topology, monkeypatch):
     sessions = traffic_router.traffic_client_sessions(client="IVAN", current_user=admin, db=db)
 
     assert chart["client"] == "ivan"
+    assert chart["node_id"] == sessions.node_id == primary.id
+    assert chart["protocol_filter"] == sessions.protocol_filter == "all"
     assert sessions.total_sessions == 1
 
     with pytest.raises(HTTPException) as exc_info:

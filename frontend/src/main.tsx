@@ -5,6 +5,7 @@ import { initCspNonce } from './lib/cspNonce'
 import { installPreloadErrorReload } from './lib/lazyWithRetry'
 import { applyThemeClass, getStoredTheme } from './lib/theme'
 import './styles/index.css'
+import './styles/relay.css'
 
 initCspNonce()
 installPreloadErrorReload()

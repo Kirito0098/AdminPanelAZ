@@ -6,13 +6,70 @@ Both read filesystem state only (LIST_DIR + node config dir): no network, no DB.
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
-from app.services.cidr import route_budget
+from app.services.cidr import route_budget, route_forecast
 from app.services.cidr.pipeline import deploy, deploy_preview
 from app.services.cidr.pipeline.route_limits import _apply_total_route_limit
 
 CLOUDFLARE = "cloudflare-ips.txt"
 CLOUDFLARE_INCLUDE = "AP-cloudflare-include-ips.txt"
+
+
+def test_route_forecast_uses_sync_sources_and_node_result(tmp_path, monkeypatch):
+    from app.services.cidr.service import CidrRoutingService
+
+    service = CidrRoutingService(tmp_path, tmp_path / "list")
+    service.save_provider_content(CLOUDFLARE, "192.0.2.0/24\n203.0.113.0/25")
+    service.set_provider_enabled(CLOUDFLARE, True)
+    service.result_dir.mkdir()
+    result = service.result_dir / "route-ips.txt"
+    result.write_text(service.get_provider_content(CLOUDFLARE)["content"])
+    service.save_provider_content(CLOUDFLARE, "192.0.2.0/24\n192.0.2.1/24\n198.51.100.0/24")
+    service.save_provider_content("amazon-ips.txt", "203.0.113.0/25")
+    config = {"include-ips.txt": "", "exclude-ips.txt": ""}
+    adapter = SimpleNamespace(
+        get_routing_overview=service.get_overview,
+        get_route_result_content=service.get_result_content,
+        get_provider_content=service.get_provider_content,
+        read_config_file=config.__getitem__,
+    )
+    monkeypatch.setattr(route_forecast, "_get_openvpn_route_total_cidr_limit", lambda: 1)
+    forecast = route_forecast.route_forecast(adapter, 42)
+    assert forecast == {
+        "node_id": 42, "limit": 1, "current_count": 2, "prepared_count": 2, "incomplete": [],
+        "unchanged": ["192.0.2.0/24"], "added": ["198.51.100.0/24"], "removed": ["203.0.113.0/25"],
+    }
+    assert (service.config_dir / CLOUDFLARE_INCLUDE).read_text() == result.read_text()
+    config.update({"include-ips.txt": "192.0.2.0/26", "exclude-ips.txt": "192.0.2.128/25"})
+    nested = route_forecast.route_forecast(adapter, 42)
+    assert nested["added"] == ["192.0.2.0/26", "198.51.100.0/24"]
+    assert nested["unchanged"] == ["192.0.2.0/24"]
+    assert nested["removed"] == ["203.0.113.0/25"]
+    assert nested["prepared_count"] == 3
+    config["exclude-ips.txt"] = "192.0.2.0/24"
+    exact = route_forecast.route_forecast(adapter, 42)
+    assert exact["added"] == ["192.0.2.0/26", "198.51.100.0/24"]
+    assert exact["unchanged"] == []
+    assert exact["removed"] == ["192.0.2.0/24", "203.0.113.0/25"]
+    assert exact["prepared_count"] == 2
+    config["exclude-ips.txt"] = "192.0.2.0/25\n192.0.2.128/25"
+    assert route_forecast.route_forecast(adapter, 42) == nested
+    result.unlink()
+    missing = route_forecast.route_forecast(adapter, 42)
+    assert missing["current_count"] is None and missing["prepared_count"] == 3
+    assert missing["added"] is None and missing["removed"] is None
+    result.touch()
+    assert route_forecast.route_forecast(adapter, 42)["current_count"] == 0
+    config.pop("exclude-ips.txt")
+    partial = route_forecast.route_forecast(adapter, 42)
+    assert partial["incomplete"] == ["exclude-ips.txt"]
+    assert partial["removed"] is None and partial["prepared_count"] is None
+    changed = iter(["192.0.2.0/24", "198.51.100.0/24"])
+    adapter.get_provider_content = lambda _: {"content": next(changed)}
+    with pytest.raises(HTTPException) as stale:
+        route_forecast.route_forecast(adapter, 42)
+    assert stale.value.status_code == 409
 
 
 class _FakeAdapter:

@@ -18,6 +18,14 @@ function makeArgs(overrides: Partial<Parameters<typeof useDeployTargets>[0]> = {
 const preview: CidrDeployPreview = { success: true, message: 'Готово' }
 
 describe('useDeployTargets', () => {
+  it('после снятия последнего флажка не подставляет активный узел как цель', async () => {
+    const { result } = renderHook(() => useDeployTargets(makeArgs()))
+    await waitFor(() => expect(result.current.deployTargetNodeIds).toEqual([1]))
+    act(() => result.current.setDeployTargetNodeIds([]))
+    expect(result.current.deployTargetNodeIds).toEqual([])
+    expect(result.current.deployAllOnline).toBe(false)
+  })
+
   it('сбрасывает цели и предпросмотр при смене активного узла', async () => {
     const { result, rerender } = renderHook((args) => useDeployTargets(args), {
       initialProps: makeArgs(),

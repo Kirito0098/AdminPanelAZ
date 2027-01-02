@@ -144,9 +144,11 @@ export default defineConfig(({ mode }) => {
               assetFileNames: 'assets/tg-mini-[hash][extname]',
             }
           : {
-              entryFileNames: 'assets/[hash].js',
-              chunkFileNames: 'assets/[hash].js',
-              assetFileNames: 'assets/[hash][extname]',
+              // Avoid accidental product keywords in random public asset names.
+              hashCharacters: 'hex',
+              entryFileNames: 'assets/[hash:12].js',
+              chunkFileNames: 'assets/[hash:12].js',
+              assetFileNames: 'assets/[hash:12][extname]',
             },
       },
     },

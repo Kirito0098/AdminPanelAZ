@@ -1,3 +1,6 @@
+import Avatar from './SubscriberAvatar'
+import { MoreHorizontal } from 'lucide-react'
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import type { MouseEvent } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -19,8 +22,7 @@ import {
 } from 'lucide-react'
 import type { User } from '@/types'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { PercentBar } from '@/components/ui/percent-bar'
 import { ProtocolBadge } from '@/components/ui/protocol-badge'
@@ -67,12 +69,7 @@ function MetaLine({ row }: { row: MetaRow }) {
     >
       <Icon size={12} className="mt-0.5 shrink-0 text-muted-foreground" />
       <span className="shrink-0 text-muted-foreground">{row.label}</span>
-      <span
-        className={cn(
-          'min-w-0 font-medium [overflow-wrap:anywhere]',
-          row.mono && 'font-mono text-[11px]',
-        )}
-      >
+      <span className={cn('min-w-0 font-medium [overflow-wrap:anywhere]', row.mono && 'font-mono text-[11px]')}>
         {row.value}
       </span>
     </div>
@@ -114,14 +111,12 @@ export default function SubscriberCard({
 }: SubscriberCardProps) {
   const { success, error: notifyError } = useNotifications()
   const status = resolveCardState(user)
-  const StatusIcon = status.icon
   const access = accessParts(user)
   const protocols = user.plan_protocols ?? []
   const { nodes } = useNode()
   const nodeLabels = userNodeLabels(user, nodeLabelMap(nodes))
   const nameCount = user.plan_config_count ?? 0
-  const activityTone: MetaTone =
-    user.last_seen_at && isStaleActivity(user.last_seen_at) ? 'warning' : 'default'
+  const activityTone: MetaTone = user.last_seen_at && isStaleActivity(user.last_seen_at) ? 'warning' : 'default'
   const fields = viewPrefs.fields
   const userNote = (user.note ?? '').trim()
 
@@ -192,7 +187,7 @@ export default function SubscriberCard({
   return (
     <Card
       className={cn(
-        'relative flex h-full flex-col overflow-hidden rounded-xl border shadow-sm transition-colors hover:border-primary/30 hover:shadow-md',
+        'ru-person relative flex h-full flex-col overflow-hidden rounded-xl border shadow-sm transition-colors hover:border-primary/30 hover:shadow-md',
         selected && showSelect && 'border-primary/40 bg-primary/5',
         status.tone === 'expired' && 'border-destructive/30',
         status.tone === 'expiring' && 'border-amber-500/30',
@@ -213,71 +208,36 @@ export default function SubscriberCard({
         aria-hidden
       />
 
-      <CardHeader className="space-y-2 p-4 pb-2">
-        <div className="flex items-start gap-2">
-          {showSelect ? (
-            <Checkbox
-              checked={selected}
-              onCheckedChange={(next) => onSelectChange?.(next === true)}
-              aria-label={`Выбрать ${user.username}`}
-              className="mt-0.5"
-              onClick={(e) => e.stopPropagation()}
-            />
-          ) : null}
-          <div className="min-w-0 flex-1">
-            {/* На телефоне бейджи уходят на вторую строку: логин — единственное,
-                чем карточки различаются, и он не должен усекаться. С md+ строка
-                возвращается к прежнему виду в одну линию с усечением логина. */}
-            <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1 md:flex-nowrap md:gap-y-0">
-              <CardTitle className="flex min-w-0 items-center gap-1.5 text-sm font-semibold leading-tight">
-                <span
-                  title={user.username}
-                  className="break-words [overflow-wrap:anywhere] md:truncate md:[overflow-wrap:normal]"
-                >
-                  {user.username}
-                </span>
-                <button
-                  type="button"
-                  title="Копировать логин"
-                  onClick={(e) => void copyName(e)}
-                  className="inline-flex shrink-0 items-center justify-center rounded p-0.5 text-muted-foreground transition-colors hover:text-primary max-md:min-h-[44px] max-md:min-w-[44px] touch-manipulation"
-                >
-                  <Copy size={13} />
-                </button>
-              </CardTitle>
-              <div className="flex shrink-0 flex-wrap items-center gap-1 md:flex-nowrap">
-                {user.online ? (
-                  <Badge
-                    variant="success"
-                    className="gap-1 px-2 py-0.5 text-[11px]"
-                    title="Есть активная VPN-сессия"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                    Онлайн
-                  </Badge>
-                ) : null}
-                <Badge variant={status.variant} className="gap-1 px-2 py-0.5 text-[11px]">
-                  <StatusIcon
-                    size={11}
-                    className={status.tone === 'attention' && user.provision_state === 'pending' ? 'animate-spin' : undefined}
-                  />
-                  {status.label}
-                </Badge>
-              </div>
-            </div>
+      <CardHeader className="rp-head">
+        <Avatar user={user} />
+        <div className="rp-title">
+          <div>
+            <button title={user.username} onClick={onOpen}>
+              {user.username}
+            </button>
+            <button title="Копировать логин" aria-label={'Копировать ' + user.username} onClick={copyName}>
+              <Copy size={13} />
+            </button>
+          </div>
+          <div data-state-tone={status.tone}>
+            <span className="ru-state">{status.label}</span>
+            {user.role === 'admin' && <small>Админ</small>}
+            {protocols.length > 0 && (
+              <span className="rp-proto">
+                <ProtocolBadge protocol={protocols[0]} />
+                {protocols.length > 1 && <small>+{protocols.length - 1}</small>}
+              </span>
+            )}
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge
-            variant={user.role === 'admin' ? 'default' : 'secondary'}
-            className="h-5 px-1.5 text-[10px]"
-          >
-            {user.role === 'admin' ? 'Админ' : 'Абонент'}
-          </Badge>
-          {protocols.map((protocol) => (
-            <ProtocolBadge key={protocol} protocol={protocol} />
-          ))}
+        {showSelect && (
+          <Checkbox
+            checked={selected}
+            onCheckedChange={(v) => onSelectChange?.(v === true)}
+            aria-label={'Выбрать ' + user.username}
+          />
+        )}
+        <div className="rp-alert">
           {user.traffic_limit_blocked ? (
             <Badge variant="destructive" className="h-5 px-1.5 text-[10px]">
               Лимит трафика
@@ -287,12 +247,32 @@ export default function SubscriberCard({
       </CardHeader>
 
       <CardContent className="flex flex-1 flex-col gap-2.5 p-4 pt-0">
-        <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
-          {metaRows.map((row) => (
-            <MetaLine key={row.key} row={row} />
-          ))}
+        <div className="rp-data">
+          {metaRows
+            .filter((r) => !['base', 'tg', 'names'].includes(r.key))
+            .map((r) => (
+              <MetaLine key={r.key} row={r} />
+            ))}
         </div>
-
+        {(protocols.length > 1 || metaRows.some((r) => ['base', 'tg', 'names'].includes(r.key))) && (
+          <details className="rp-extra">
+            <summary>Подробности</summary>
+            {protocols.length > 1 && (
+              <div className="flex flex-wrap gap-1 mb-2">
+                {protocols.map((p) => (
+                  <ProtocolBadge key={p} protocol={p} />
+                ))}
+              </div>
+            )}
+            <div className="rp-data">
+              {metaRows
+                .filter((r) => ['base', 'tg', 'names'].includes(r.key))
+                .map((r) => (
+                  <MetaLine key={r.key} row={r} />
+                ))}
+            </div>
+          </details>
+        )}
         {fields.note && userNote ? (
           <div
             className="flex items-start gap-1.5 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-1.5 text-xs leading-snug text-amber-900 dark:text-amber-200"
@@ -303,124 +283,75 @@ export default function SubscriberCard({
           </div>
         ) : null}
 
-        {user.traffic_limit_bytes && user.traffic_limit_bytes > 0 ? (
-          <PercentBar
-            value={user.traffic_consumed_bytes ?? 0}
-            max={user.traffic_limit_bytes}
-            className="h-1.5"
-            barClassName={
-              user.traffic_limit_blocked
-                ? 'fill-destructive'
-                : (user.traffic_consumed_bytes ?? 0) / user.traffic_limit_bytes >= 0.8
-                  ? 'fill-amber-500'
-                  : 'fill-primary'
-            }
-            label="Трафик"
-          />
-        ) : null}
-
-        <div className="mt-auto flex flex-wrap gap-2 pt-1">
-          {onRetryDelete ? (
-            // Застрял в pending_deletion: остальные действия бессмысленны (учётка выключена).
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="gap-1.5"
-              onClick={onRetryDelete}
-              disabled={actionBusy}
-              aria-label={`Повторить удаление ${user.username}`}
-            >
-              <RotateCcw size={14} />
-              Повторить удаление
-            </Button>
-          ) : (
-            <>
-              {user.suspended_at ? (
-                onResume ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="gap-1.5"
-                    onClick={onResume}
-                    disabled={actionBusy}
-                    aria-label={`Возобновить доступ ${user.username}`}
-                  >
-                    <Play size={14} />
-                    Возобновить
-                  </Button>
-                ) : null
-              ) : onSuspend ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="gap-1.5"
-                  onClick={onSuspend}
-                  disabled={actionBusy}
-                  aria-label={`Приостановить доступ ${user.username}`}
-                >
-                  <PauseCircle size={14} />
-                  Приостановить
-                </Button>
-              ) : null}
-              {onDelete ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="gap-1.5 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  onClick={onDelete}
-                  disabled={actionBusy}
-                  aria-label={`Удалить ${user.username}`}
-                >
-                  <Trash2 size={14} />
-                  Удалить
-                </Button>
-              ) : null}
-            </>
-          )}
-          {onCreateKey ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="gap-1.5"
-              onClick={onCreateKey}
-              disabled={actionBusy}
-              aria-label={`Создать ключ для ${user.username}`}
-            >
-              <KeyRound size={14} />
+        <div className="rp-meter">
+          {user.traffic_limit_bytes && user.traffic_limit_bytes > 0 ? (
+            <PercentBar
+              value={user.traffic_consumed_bytes ?? 0}
+              max={user.traffic_limit_bytes}
+              className="h-1.5"
+              barClassName={
+                user.traffic_limit_blocked
+                  ? 'fill-destructive'
+                  : (user.traffic_consumed_bytes ?? 0) / user.traffic_limit_bytes >= 0.8
+                    ? 'fill-amber-500'
+                    : 'fill-primary'
+              }
+              label="Трафик"
+            />
+          ) : null}
+        </div>
+        <div className="rp-actions">
+          <button onClick={onOpen} aria-label={'Открыть карточку ' + user.username}>
+            Открыть <ExternalLink size={14} />
+          </button>
+          {onCreateKey && (
+            <button disabled={actionBusy} onClick={onCreateKey} aria-label={'Создать ключ для ' + user.username}>
+              <KeyRound size={15} />
               Ключ
-            </Button>
-          ) : null}
-          {onResetTraffic ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="gap-1.5"
-              onClick={onResetTraffic}
-              disabled={actionBusy}
-              aria-label={`Сбросить счётчик трафика ${user.username}`}
-              title="Сбросить счётчик трафика"
-            >
-              <RotateCcw size={14} />
-              Сброс
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="gap-1.5"
-            onClick={onOpen}
-            aria-label={`Открыть карточку ${user.username}`}
-          >
-            <ExternalLink size={14} />
-            Открыть
-          </Button>
+            </button>
+          )}
+          {(onRetryDelete || onResetTraffic || onDelete || (user.suspended_at ? onResume : onSuspend)) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button disabled={actionBusy} aria-label={'Действия ' + user.username}>
+                  <MoreHorizontal size={18} />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {onRetryDelete ? (
+                  <DropdownMenuItem onSelect={() => onRetryDelete()}>Повторить удаление</DropdownMenuItem>
+                ) : (
+                  <>
+                    {user.suspended_at
+                      ? onResume && (
+                          <DropdownMenuItem onSelect={() => onResume()}>
+                            <Play />
+                            Возобновить доступ
+                          </DropdownMenuItem>
+                        )
+                      : onSuspend && (
+                          <DropdownMenuItem onSelect={() => onSuspend()}>
+                            <PauseCircle />
+                            Приостановить доступ
+                          </DropdownMenuItem>
+                        )}
+                    {onResetTraffic && (
+                      <DropdownMenuItem onSelect={() => onResetTraffic()}>
+                        <RotateCcw />
+                        Сбросить трафик
+                      </DropdownMenuItem>
+                    )}
+                    {onDelete && (
+                      <DropdownMenuItem className="text-destructive" onSelect={() => onDelete()}>
+                        <Trash2 />
+                        Удалить
+                      </DropdownMenuItem>
+                    )}
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
       </CardContent>
     </Card>

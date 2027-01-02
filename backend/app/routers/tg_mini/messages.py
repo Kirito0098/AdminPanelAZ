@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field, PositiveInt
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -14,13 +15,14 @@ from app.auth import get_tg_mini_user, require_tg_mini_admin
 from app.config import get_settings
 from app.database import get_db
 from app.models import User, UserMessage
+from app.routers.messages import SendKey
 from app.schemas import (
     MessageThreadOut,
     SendMessageRequest,
     SendMessageResult,
     UserMessageOut,
 )
-from app.services import user_messages as chat
+from app.services import message_attachments, user_messages as chat
 from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.panel_paths import api_prefix
 from app.services.user_message_notify import notify_admins_new_message
@@ -39,20 +41,7 @@ settings = get_settings()
 
 
 def _message_out(user_id: int, row: UserMessage) -> UserMessageOut:
-    return UserMessageOut(
-        id=row.id,
-        direction=row.direction,
-        admin_id=row.admin_id,
-        text=row.text,
-        created_at=row.created_at,
-        read_by_admin_at=row.read_by_admin_at,
-        read_by_user_at=row.read_by_user_at,
-        attachment_url=(
-            f"{api_prefix(settings)}/messages/{user_id}/{row.id}/attachment"
-            if row.attachment_file_id
-            else None
-        ),
-    )
+    return message_attachments.message_out(row, f"{api_prefix(settings)}/messages/{user_id}/{row.id}/attachment")
 
 
 # --- Абонент: свой диалог ---
@@ -125,11 +114,27 @@ def my_unread_count(
     return {"count": chat.unread_for_user_side(db, user_id=user.id)}
 
 
+class VisibleMessages(BaseModel):
+    ids: list[PositiveInt] = Field(min_length=1, max_length=200)
+
+
 @router.post("/me/messages/read")
 def mark_my_messages_read(
-    user: User = Depends(get_tg_mini_user), db: Session = Depends(get_db)
+    payload: VisibleMessages | None = None,
+    user: User = Depends(get_tg_mini_user),
+    db: Session = Depends(get_db),
 ) -> dict[str, int]:
-    return {"marked": chat.mark_read_by_user(db, user_id=user.id)}
+    return {"marked": chat.mark_read_by_user(db, user_id=user.id, ids=payload.ids if payload else None)}
+
+
+@router.post("/messages/{user_id}/read")
+def mark_thread_read(
+    user_id: int,
+    payload: VisibleMessages,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_tg_mini_admin),
+) -> dict[str, int]:
+    return {"marked": chat.mark_read(db, user_id=user_id, ids=payload.ids)}
 
 
 # --- Админ: диалоги и ответы ---
@@ -139,6 +144,7 @@ def mark_my_messages_read(
 def list_threads(
     q: str | None = Query(default=None, max_length=64),
     unread: bool = Query(default=False),
+    pending: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     before_last_message_id: int | None = Query(default=None, ge=1),
@@ -150,6 +156,7 @@ def list_threads(
         db,
         query=q,
         unread_only=unread,
+        awaiting_reply=pending,
         limit=limit,
         offset=offset,
         before_last_message_id=before_last_message_id,
@@ -173,13 +180,13 @@ def admin_messages(
     db: Session = Depends(get_db),
     _: User = Depends(require_tg_mini_admin),
 ):
-    """Лента диалога абонента; открытие помечает ответы админа прочитанными (`mark_read=0` — тихий опрос)."""
+    """Лента диалога абонента; старые клиенты отмечают входящие сообщения полученной страницы (`mark_read=0` — тихий опрос)."""
     if db.get(User, user_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Пользователь не найден")
     rows = chat.list_messages(db, user_id=user_id, limit=limit, before_id=before_id)
     result = [_message_out(user_id, row) for row in rows]
     if mark_read:
-        chat.mark_read(db, user_id=user_id)
+        chat.mark_read(db, user_id=user_id, ids=[row.id for row in rows])
     return result
 
 
@@ -187,6 +194,7 @@ def admin_messages(
 def reply_to_user(
     user_id: int,
     payload: SendMessageRequest,
+    key: SendKey = None,
     db: Session = Depends(get_db),
     admin: User = Depends(require_tg_mini_admin),
 ):
@@ -200,11 +208,11 @@ def reply_to_user(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Текст длиннее {limit} символов — не поместится в сообщение Telegram",
         )
-    message, delivered, warning = chat.send_admin_reply(
-        db, user=user, admin=admin, text=payload.text
+    result = message_attachments.send_reply(
+        db, user=user, admin=admin, text=payload.text, reply_to_id=payload.reply_to_id, key=key,
     )
     return SendMessageResult(
-        message=UserMessageOut.model_validate(message),
-        delivered=delivered,
-        warning=warning,
+        message=UserMessageOut.model_validate(result.message),
+        delivered=result.delivered,
+        warning=result.warning,
     )

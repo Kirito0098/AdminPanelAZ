@@ -12,6 +12,7 @@ from app.schemas import (
     MessageResponse,
 )
 from app.services.action_log import log_action
+from app.services.alert_telemetry import COUNT_METRICS, UNITS, VPN_METRICS
 from app.services.alert_rules import (
     METRICS_REQUIRING_NODE,
     metric_catalog,
@@ -55,8 +56,15 @@ def _validate_rule_payload(
     *,
     metric: AlertRuleMetric,
     node_id: int | None,
+    threshold: float,
     db: Session,
 ) -> None:
+    if metric.value in VPN_METRICS and threshold > 100:
+        raise HTTPException(status_code=400, detail="Порог в процентах должен быть от 0 до 100")
+    if metric.value in COUNT_METRICS | {"cert_days"} and not float(threshold).is_integer():
+        raise HTTPException(status_code=400, detail="Укажите целое число")
+    if metric.value in UNITS and metric.value not in VPN_METRICS and node_id is not None:
+        raise HTTPException(status_code=400, detail="Эта метрика не привязана к отдельному узлу")
     if metric.value in METRICS_REQUIRING_NODE and node_id is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -66,12 +74,14 @@ def _validate_rule_payload(
         node = db.query(Node).filter(Node.id == node_id).first()
         if not node:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Узел не найден")
+        if metric.value in VPN_METRICS and node.node_kind != "vpn":
+            raise HTTPException(status_code=400, detail="Выберите VPN-узел")
 
 
 @router.get("/metrics", response_model=list[AlertMetricInfo])
-def list_alert_metrics(_: User = Depends(require_admin)):
+def list_alert_metrics(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     _ensure_alert_rules_enabled()
-    return [AlertMetricInfo.model_validate(item) for item in metric_catalog()]
+    return [AlertMetricInfo.model_validate(item) for item in metric_catalog(db)]
 
 
 @router.get("", response_model=list[AlertRuleResponse])
@@ -89,7 +99,7 @@ def create_alert_rule(
 ):
     _ensure_alert_rules_enabled()
     metric = _parse_metric(payload.metric)
-    _validate_rule_payload(metric=metric, node_id=payload.node_id, db=db)
+    _validate_rule_payload(metric=metric, node_id=payload.node_id, threshold=payload.threshold, db=db)
     rule = AlertRule(
         name=payload.name,
         metric=metric,
@@ -132,7 +142,7 @@ def update_alert_rule(
         data["node_id"] = payload.node_id
     metric = _parse_metric(data.get("metric", rule.metric))
     node_id = data.get("node_id", rule.node_id)
-    _validate_rule_payload(metric=metric, node_id=node_id, db=db)
+    _validate_rule_payload(metric=metric, node_id=node_id, threshold=data.get("threshold", rule.threshold), db=db)
     if "metric" in data:
         data["metric"] = metric
     if "operator" in data:

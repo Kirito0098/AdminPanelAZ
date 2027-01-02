@@ -47,3 +47,22 @@ def test_parallel_client_deletes_do_not_restore_each_other(tmp_path):
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(service.delete_wireguard_client, names))
     assert conf.read_text().split() == []
+
+
+@pytest.mark.parametrize(
+    ("method", "stream", "code"),
+    [
+        ("list_openvpn_clients", "stderr", 503),
+        ("list_wireguard_clients", "stderr", 503),
+        ("list_wireguard_clients", "stdout", 502),
+    ],
+)
+def test_incomplete_client_list_is_not_imported(tmp_path, method, stream, code):
+    script = tmp_path / "client.sh"
+    redirect = " >&2" if stream == "stderr" else ""
+    script.write_text(f"#!/bin/sh\necho ivan\necho 'grep: /missing: No such file or directory'{redirect}\n")
+    script.chmod(0o700)
+    service = antizapret.AntiZapretService(base_path=tmp_path)
+    with pytest.raises(antizapret.HTTPException) as exc:
+        getattr(service, method)()
+    assert exc.value.status_code == code

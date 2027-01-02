@@ -3,9 +3,10 @@ import re
 from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.models import NodeStatus, SyncStatus, UserRole, VpnType
+from app.services.kresd_dns_choice import ResolverChoice
 
 DATE_ONLY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -330,6 +331,8 @@ class UserUpdate(BaseModel):
     config_quota: int | None = Field(default=None, ge=0, le=1000)
     can_create_configs: bool | None = None
     can_manage_configs: bool | None = None
+    # Все личные напоминания абонента в Telegram сразу.
+    tg_reminders_enabled: bool | None = None
     visible_vpn_profiles: dict | None = None
     panel_login_enabled: bool | None = None
     # Stage 3: лимит трафика пользователя (None — без ограничения).
@@ -372,7 +375,13 @@ class UserHistoryEntry(BaseModel):
     created_at: datetime
 
 
+class UserDeletePreviewRequest(BaseModel):
+    user_ids: list[int] = Field(min_length=1, max_length=200)
+    mode: Literal["bulk", "individual"] = "bulk"
+
+
 class BulkUsersRequest(BaseModel):
+    delete_revision: str | None = Field(default=None, max_length=64)
     action: Literal["extend", "suspend", "resume", "set_traffic_limit", "delete"]
     user_ids: list[int] = Field(default_factory=list, max_length=200)
     days: int | None = Field(default=None, ge=1, le=3650)
@@ -401,6 +410,8 @@ class BulkUsersFailure(BaseModel):
 class BulkUsersResult(BaseModel):
     total: int
     succeeded: int
+    pending: int = 0
+    transferred: int = 0
     failed: list[BulkUsersFailure]
     warnings: list[str] = []
     # Массовые suspend/resume с notify_telegram: сколько получателей ушло в фоновую рассылку.
@@ -521,6 +532,7 @@ class UserProvisionSummary(BaseModel):
     # Права абонента на свои конфиги (панель и Telegram Mini App).
     can_create_configs: bool = True
     can_manage_configs: bool = False
+    tg_reminders_enabled: bool = True
     # Stage 3: приостановка и лимит трафика.
     suspended_at: datetime | None = None
     suspend_reason: str | None = None
@@ -708,7 +720,15 @@ class PasswordChangeResponse(BaseModel):
     access_token: str
 
 
-class VpnConfigCreate(BaseModel):
+class ConfigEquipment(BaseModel):
+    device: Literal["", "router", "desktop", "laptop", "phone", "tablet", "server", "tv", "nas", "other"] | None = None
+    os: Literal[
+        "", "Windows", "Linux", "macOS", "Android", "iOS", "iPadOS", "OpenWrt",
+        "RouterOS", "KeeneticOS", "FreeBSD", "Android TV", "Другая",
+    ] | None = None
+
+
+class VpnConfigCreate(ConfigEquipment):
     client_name: str = Field(min_length=1, max_length=32, pattern=r"^[a-zA-Z0-9_-]+$")
     vpn_type: VpnType
     cert_expire_days: int | None = Field(default=3650, ge=1, le=3650)
@@ -717,7 +737,7 @@ class VpnConfigCreate(BaseModel):
     owner_id: int | None = None
 
 
-class VpnConfigUpdate(BaseModel):
+class VpnConfigUpdate(ConfigEquipment):
     description: str | None = None
     cert_expire_days: int | None = Field(default=None, ge=1, le=3650)
     owner_id: int | None = None
@@ -733,6 +753,8 @@ class VpnConfigHaInfo(BaseModel):
 
 
 class VpnConfigResponse(BaseModel):
+    device: str | None = None
+    os: str | None = None
     id: int
     client_name: str
     vpn_type: VpnType
@@ -796,7 +818,24 @@ class ConfigTagsAssignRequest(BaseModel):
     tag_ids: list[int] = Field(default_factory=list)
 
 
+class BulkConfigTarget(BaseModel):
+    id: int
+    client_name: str
+    vpn_type: VpnType
+    owner_id: int | None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True, "frozen": True}
+
+
+class BulkConfigSelection(BaseModel):
+    node_id: int
+    targets: list[BulkConfigTarget]
+
+
 class BulkConfigOpRequest(BaseModel):
+    expected: BulkConfigSelection | None = None
     operation: Literal["block_temp", "block_perm", "unblock", "delete", "renew_cert", "change_owner"]
     config_ids: list[int] = Field(default_factory=list)
     tag_ids: list[int] = Field(default_factory=list)
@@ -1115,7 +1154,12 @@ class AppSettingsUpdate(BaseModel):
     allow_ips: str | None = None
 
 
-class BackupEntry(BaseModel):
+class BackupLabel(BaseModel):
+    comment: str = Field(default="", max_length=120)
+    pinned: bool = False
+
+
+class BackupEntry(BackupLabel):
     file_name: str
     size_bytes: int
     created_at: str
@@ -1138,7 +1182,7 @@ class PreRestoreSnapshotEntry(BaseModel):
     components: list[str] = []
 
 
-class BackupCreateRequest(BaseModel):
+class BackupCreateRequest(BackupLabel):
     include_configs: bool = False
     include_antizapret_backup: bool = False
     include_awg2_backup: bool = False
@@ -1149,6 +1193,11 @@ class BackupTestTelegramRequest(BaseModel):
     include_configs: bool = False
     include_antizapret_backup: bool = False
     include_awg2_backup: bool = False
+
+
+class BackupRestoreCounts(BaseModel):
+    current: dict[str, int]
+    archive: dict[str, int]
 
 
 class BackupRestoreRequest(BaseModel):
@@ -1202,6 +1251,10 @@ class AlertMetricInfo(BaseModel):
     id: str
     label: str
     requires_node: bool = False
+    unit: str = ""
+    vpn_only: bool = False
+    value: float | None = None
+    node_values: dict[int, float] | None = None
 
 
 class AlertRuleResponse(BaseModel):
@@ -1308,6 +1361,9 @@ class DnsServersStateOut(BaseModel):
     supported: bool
     antizapret: str
     vpn: str
+    custom_supported: bool = False
+    custom: dict[str, list[str]] = Field(default_factory=dict)
+    ipv6_disabled: bool = False
     applied_antizapret: str | None = None
     applied_vpn_dns: str | None = None
     antizapret_options: list[DnsServersOption] = []
@@ -1318,9 +1374,8 @@ class DnsServersStateOut(BaseModel):
     ha_task_id: str | None = None
 
 
-class DnsServersUpdate(BaseModel):
-    antizapret: int = Field(ge=1, le=7)
-    vpn: int = Field(ge=1, le=2)
+class DnsServersUpdate(ResolverChoice):
+    pass
 
 
 class OpenVpnProtocolState(BaseModel):
@@ -1404,11 +1459,22 @@ class GeoIpStatusResponse(BaseModel):
     asn_mmdb_path: str | None = None
     city_mmdb_exists: bool = False
     asn_mmdb_exists: bool = False
+    city_bytes: int | None = None
+    city_mtime: int | None = None
+    city_version: int | None = None
+    asn_version: int | None = None
+    asn_bytes: int | None = None
+    asn_mtime: int | None = None
 
 
 class RetentionSettingsResponse(BaseModel):
     enabled: bool = True
     interval_hours: int = 24
+    first_run: str = ""
+    timezone: str = "UTC"
+    pressure: bool = False
+    threshold: int = 85
+    notify: bool = True
     traffic_sample_retention_days: int = 90
     traffic_session_retention_days: int = 30
     action_log_retention_days: int = 365
@@ -1419,14 +1485,32 @@ class RetentionSettingsResponse(BaseModel):
 class RetentionSettingsUpdate(BaseModel):
     enabled: bool | None = None
     interval_hours: int | None = Field(default=None, ge=1, le=168)
+    first_run: str | None = Field(default=None, pattern=r"^(([01][0-9]|2[0-3]):[0-5][0-9])?$")
+    timezone: str | None = Field(default=None, max_length=64)
+    pressure: bool | None = None
+    threshold: int | None = Field(default=None, ge=50, le=100)
+    notify: bool | None = None
     traffic_sample_retention_days: int | None = Field(default=None, ge=1, le=3650)
     traffic_session_retention_days: int | None = Field(default=None, ge=1, le=3650)
     action_log_retention_days: int | None = Field(default=None, ge=1, le=3650)
     resource_metrics_retention_days: int | None = Field(default=None, ge=1, le=3650)
     panel_resource_metrics_retention_days: int | None = Field(default=None, ge=1, le=3650)
 
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value: str | None) -> str | None:
+        from app.services.notify_time import _normalize_timezone_name
+
+        if value is not None and _normalize_timezone_name(value) != value:
+            raise ValueError("Неизвестный часовой пояс")
+        return value
+
 
 class CidrDbScheduleResponse(BaseModel):
+    source: Literal["server", "github"] = "server"
+    retry: bool = False
+    notify: bool = False
+    retry_at: datetime | None = None
     enabled: bool = True
     hour: int = 2
     minute: int = 30
@@ -1438,6 +1522,9 @@ class CidrDbScheduleResponse(BaseModel):
 
 
 class CidrDbScheduleUpdate(BaseModel):
+    source: Literal["server", "github"] | None = None
+    retry: bool | None = None
+    notify: bool | None = None
     enabled: bool | None = None
     hour: int | None = Field(default=None, ge=0, le=23)
     minute: int | None = Field(default=None, ge=0, le=59)
@@ -1722,6 +1809,28 @@ class AdminNotifyGroupInfo(BaseModel):
     keys: list[str]
 
 
+REMINDER_BOUNDS = {
+    "access_days": (1, 90),
+    "cert_days": (1, 90),
+    "repeat_days": (1, 30),
+    "traffic_percent": (50, 99),
+}
+
+
+def _reminder_field(name: str) -> Any:
+    low, high = REMINDER_BOUNDS[name]
+    return Field(ge=low, le=high)
+
+
+class ReminderSettings(BaseModel):
+    """Напоминания абонентам: за сколько дней, как часто повторять, порог лимита трафика клиента."""
+
+    access_days: int = _reminder_field("access_days")
+    cert_days: int = _reminder_field("cert_days")
+    repeat_days: int = _reminder_field("repeat_days")
+    traffic_percent: int = _reminder_field("traffic_percent")
+
+
 class AdminNotifySettingsResponse(BaseModel):
     telegram_id: str = ""
     recipient_user_ids: list[int] = Field(default_factory=list)
@@ -1733,6 +1842,8 @@ class AdminNotifySettingsResponse(BaseModel):
     events: list[AdminNotifyEventItem]
     groups: list[AdminNotifyGroupInfo] = Field(default_factory=list)
     node_offline_grace_seconds: int = 180
+    # None — абоненту в Mini App настройки панели не показываются.
+    user_reminders: ReminderSettings | None = None
 
 
 class AdminNotifySettingsUpdate(BaseModel):
@@ -1741,6 +1852,7 @@ class AdminNotifySettingsUpdate(BaseModel):
     recipient_user_ids_all: bool | None = None
     events: dict[str, bool] | None = None
     node_offline_grace_seconds: int | None = None
+    user_reminders: ReminderSettings | None = None
 
 
 class NocReportPreviewRequest(BaseModel):
@@ -1775,6 +1887,17 @@ class VpnNetworkSslCertSuggestion(BaseModel):
     key: str
     label: str
     source: str
+
+
+class PublicationDecision(BaseModel):
+    operation_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class PendingPublication(BaseModel):
+    operation_id: str
+    remaining_seconds: int
+    access_url: str
+    can_confirm: bool
 
 
 class VpnNetworkPublishRequest(BaseModel):
@@ -1942,9 +2065,25 @@ class ServiceRestartRequest(BaseModel):
     service_name: str
 
 
+class VpnUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    node_id: int = Field(gt=0)
+    backup_before_update: bool
+
+
 class ServerRebootRequest(BaseModel):
-    node_id: int
+    model_config = ConfigDict(extra="forbid")
+    node_id: int = Field(gt=0, strict=True)
     confirm: str
+    execute_at: AwareDatetime | None = None
+
+    @field_validator("execute_at", mode="before")
+    @classmethod
+    def explicit_timestamp(cls, value):
+        # Only omission means "in 15 seconds"; null or a malformed date must never fall back to it.
+        if not isinstance(value, str) or "T" not in value:
+            raise ValueError("Укажите дату и время с часовым поясом")
+        return value
 
 
 class ServerRebootPendingItem(BaseModel):
@@ -2037,6 +2176,7 @@ class PresetResponse(PresetBase):
 
 
 class AccessRequestResponse(BaseModel):
+    reviewed_by_username: str | None = None
     id: int
     request_type: str
     user_id: int | None = None
@@ -2057,6 +2197,20 @@ class AccessRequestResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class StorageCleanupRequest(BaseModel):
+    selection: dict[str, int] = Field(min_length=1, max_length=5)
+    at: datetime
+    days_override: int | None = Field(default=None, ge=1, le=3650, strict=True)
+
+
+class ThreadStatusUpdate(BaseModel):
+    status: int = Field(ge=0, le=3)
+
+
+class ThreadNoteCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=4096, pattern=r"\S")
+
+
 class UserMessageOut(BaseModel):
     """Строка ленты чата абонент ↔ администратор."""
 
@@ -2069,6 +2223,9 @@ class UserMessageOut(BaseModel):
     created_at: datetime
     read_by_admin_at: datetime | None = None
     read_by_user_at: datetime | None = None
+    reply_text: str | None = None
+    attachment_name: str | None = None
+    attachment_mime: str | None = None
     attachment_url: str | None = None
 
 
@@ -2080,11 +2237,13 @@ class MessageThreadOut(BaseModel):
     last_text: str
     last_at: datetime
     last_direction: str
+    status: int = 0
     last_message_id: int
     unread_count: int
 
 
 class SendMessageRequest(BaseModel):
+    reply_to_id: int | None = Field(default=None, ge=1)
     text: str = Field(min_length=1, max_length=4096)
 
 
@@ -2238,6 +2397,8 @@ class ActiveNodeResponse(BaseModel):
     node: NodeResponse
     active: bool = True
     ha: "NodeHaContext | None" = None
+    # Node regular users work with; an admin may look at another one. None for non-admins.
+    default_node_id: int | None = None
 
 
 class NodeHaContext(BaseModel):
@@ -2457,6 +2618,7 @@ class AntizapretSettingsResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     settings: dict[str, str]
+    restart_keys: list[str] = Field(default_factory=list)
     param_schema: list[AntizapretSettingFieldSchema] = Field(alias="schema")
     node_id: int | None = None
     node_name: str | None = None
@@ -2524,12 +2686,34 @@ class WarperDomainsResponse(BaseModel):
     node_name: str | None = None
 
 
+class WarperDoctorRunResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    node_id: int
+    created_at: datetime
+    version: str | None
+    source: Literal["manual"]
+    ok: int
+    warn: int
+    error: int
+    info: int
+
+
 class WarperDoctorResponse(BaseModel):
     items: list[dict]
     passed: bool | None = None
     summary: dict[str, int] | None = None
+    history_saved: bool = False
     node_id: int | None = None
     node_name: str | None = None
+
+
+class WarperExitResponse(BaseModel):
+    data: dict | list | str | None
+    message: str
+    node_id: int
+    node_name: str
 
 
 class WarperActionResponse(BaseModel):
@@ -2743,6 +2927,7 @@ class WarperUpdatesCheckResponse(BaseModel):
 class TrafficHaNodeBreakdown(BaseModel):
     node_id: int
     node_name: str
+    has_period_samples: bool | None = None
     total_bytes: int = 0
     traffic_period: int = 0
     is_active: bool = False
@@ -2751,6 +2936,7 @@ class TrafficHaNodeBreakdown(BaseModel):
 class TrafficClientRow(BaseModel):
     common_name: str
     protocol_type: str
+    has_period_samples: bool | None = None
     total_received: int = 0
     total_sent: int = 0
     total_bytes: int = 0
@@ -2879,6 +3065,7 @@ class TrafficSessionNodeSummary(BaseModel):
 
 class TrafficClientSessionsResponse(BaseModel):
     client: str
+    protocol_filter: str = "all"
     total_sessions: int = 0
     unique_sources: int = 0
     sources_total: int = 0

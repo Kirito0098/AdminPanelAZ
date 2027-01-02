@@ -3,8 +3,8 @@
 Веб-панель для администрирования VPN-сервера [AntiZapret](https://github.com/GubernievS/AntiZapret-VPN)
 
 [![GitHub](https://img.shields.io/badge/GitHub-Kirito0098%2FAdminPanelAZ-181717?style=for-the-badge&logo=github)](https://github.com/Kirito0098/AdminPanelAZ)
-[![Version](https://img.shields.io/badge/Панель-2.28.0-blue?style=for-the-badge)](CHANGELOG.md)
-[![Node agent](https://img.shields.io/badge/Node_agent-1.18.4-555?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Панель-2.29.0-blue?style=for-the-badge)](CHANGELOG.md)
+[![Node agent](https://img.shields.io/badge/Node_agent-1.20.0-555?style=for-the-badge)](CHANGELOG.md)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](backend/)
 [![React](https://img.shields.io/badge/Frontend-React-61DAFB?style=for-the-badge&logo=react&logoColor=black)](frontend/)
 
@@ -117,11 +117,11 @@ sudo ./install.sh --proxy-only --with-systemd -y
 2. Войдите с логином и паролем из итоговой сводки установщика (блок «Учётные данные») — см. [вход после установки](#вход-после-установки)
 3. **Смените пароль** и включите **2FA** — [Настройки → Мой профиль](docs/nastrojki/profil.md)
 4. **Переключите панель на HTTPS** — **Настройки → Адрес сайта и HTTPS** (домен или DDNS + Let's Encrypt). HTTP удобен для первого входа, но для постоянной работы HTTPS надёжнее и безопаснее — [инструкция](docs/nastrojki/set-i-publikaciya.md)
-5. Если VPN на другом сервере — добавьте узел (HTTP / mTLS / SSH) — [Узлы](docs/uzly.md) · [SSH-транспорт](docs/node-ssh-transport.md)
+5. Если VPN на другом сервере — добавьте узел (HTTP / mTLS / SSH) — [Инфраструктура](docs/uzly.md) · [SSH-транспорт](docs/node-ssh-transport.md)
 6. В разделе **Клиенты** нажмите **Синхронизировать** — [инструкция](docs/konfiguracii.md)
 7. **Абоненты → Портал и коды** — ключи продления и **клиентский портал** (поддомен + «Настроить под текущую публикацию»)
 8. **Telegram** — раздел уже в меню; укажите bot token в UI — [инструкция](docs/Telegram.md)
-9. Для **HA** (два сервера на один домен): создайте группу синхронизации на **Узлах**, нажмите **Синхронизировать** (домен → полная синхронизация → verify) — [Node Sync](docs/NodeSync.md). После обновления панели обновите **node agent** на VPN-узлах (**Узлы** → «Обновить», агент перезапустится сам), чтобы в «Узлах» отображалась версия **1.18.4**
+9. Для **HA** (два сервера на один домен): создайте группу синхронизации в разделе **Инфраструктура**, нажмите **Синхронизировать** (домен → полная синхронизация → verify) — [Node Sync](docs/NodeSync.md). После обновления панели обновите **node agent** на VPN-узлах (**Узлы** → «Обновить», агент перезапустится сам), чтобы в «Инфраструктуре» отображалась версия **1.20.0** или новее.
 
 > [!NOTE]
 > **Авто-бэкап** после install включён (каждые **7** дней) — изменить в [Настройки → Резервные копии](docs/nastrojki/rezervnye-kopii.md).
@@ -166,7 +166,7 @@ AntiZapret и VPN-конфиги при удалении панели **не т�
 - **Все возможности подробно, эксплуатация, команды, версии node agent** — [docs/vozmozhnosti.md](docs/vozmozhnosti.md)
 - **Адрес сайта, DDNS, HTTPS, StatusOpenVPN на одном домене** — [docs/nastrojki/set-i-publikaciya.md](docs/nastrojki/set-i-publikaciya.md)
 - **Безопасность** — [SECURITY.md](SECURITY.md)
-- **Node agent** — **1.18.4**; какая возможность с какой версии агента работает — [docs/vozmozhnosti.md](docs/vozmozhnosti.md#версии-node-agent)
+- **Node agent** — **1.20.0**; какая возможность с какой версии агента работает — [docs/vozmozhnosti.md](docs/vozmozhnosti.md#версии-node-agent)
 
 ## 📝 История изменений
 
@@ -174,9 +174,9 @@ AntiZapret и VPN-конфиги при удалении панели **не т�
   <img src="docs/assets/telegram-promo/05-whats-new.png" alt="Последние обновления AdminPanel AntiZapret" width="900">
 </p>
 
-**Текущая версия: панель 2.28.0 · node agent 1.18.4** (2026-12-28)
+**Текущая версия в этой ветке: панель 2.29.0 · node agent 1.20.0**
 
-> **В 2.28.0:** обновление сначала делает копию и ставит зависимости, а после сбоя показывает команду возврата; срок абонента больше не сбрасывается; блокировка сразу разрывает OpenVPN; лимит маршрутов делят только включённые провайдеры; копия хранит связь с узлами; HA не трогает реплику до первой синхронизации; node agent 1.18.4 — [CHANGELOG 2.28.0](CHANGELOG.md#2280---2026-12-28) · после обновления панели обновите node agent на узлах
+> **В 2.29.0:** обновлён интерфейс панели. В AZ-WARP появились дополнительные выходы и выбор транспорта DNS. В этой ветке для выбора портов AZ-AWG2 и проверки ревизии DNS нужен node agent 1.20.0 — [подробности](CHANGELOG.md).
 
 > **В 2.27.3:** установщик не сбрасывает настройки работающей панели; блокировки WireGuard и AWG 2.0 не теряются; HA показывает, какая настройка не дошла до реплики; зависший узел не тормозит мониторинг и бота; продлённый сертификат работает сразу; база сама освобождает место; node agent 1.18.3 — [CHANGELOG 2.27.3](CHANGELOG.md#2273---2026-12-27) · после обновления панели обновите node agent на узлах
 

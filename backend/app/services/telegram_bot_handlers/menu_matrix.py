@@ -2,10 +2,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-ADMIN_ONLY_ACTIONS = frozenset(
-    {"settings", "nodes", "hub_nodes", "cidr", "warper", "awg2", "unlock"}
+OPERATOR_ACTIONS = frozenset({"summary", "subscribers", "subscriber", "extend30", "extend_confirm", "node_alerts"})
+ADMIN_ONLY_ACTIONS = OPERATOR_ACTIONS | frozenset(
+    {"requests", "request_card", "inbox", "thread", "settings", "nodes", "hub_nodes", "cidr", "warper", "awg2", "unlock"}
 )
 ACTION_FEATURE = {
+    "node_alerts": "nodes",
+    "connect": "qr_downloads",
+    "support_history": "user_messaging",
+    **dict.fromkeys(("subscribers", "subscriber", "extend30", "extend_confirm"), "user_provisioning"),
+    "requests": "user_provisioning",
+    "request_card": "user_provisioning",
+    "inbox": "user_messaging",
+    "thread": "user_messaging",
     "nodes": "nodes",
     "hub_nodes": "nodes",
     "cidr": "routing",

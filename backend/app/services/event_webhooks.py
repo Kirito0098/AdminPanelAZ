@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -125,7 +126,9 @@ class EventWebhookService:
 
     def _delivery_state(self, db: Session) -> dict[str, Any]:
         """Undelivered events of the last week, the audit stream included."""
-        base = db.query(WebhookDelivery).filter(WebhookDelivery.destination_type != TELEGRAM_DESTINATION)
+        base = db.query(WebhookDelivery).filter(
+            WebhookDelivery.destination_type.notin_((TELEGRAM_DESTINATION, "tg_manual", "tg_deferred"))
+        )
         last_failed = base.filter(WebhookDelivery.last_error.isnot(None), WebhookDelivery.status != "delivered")
         row = last_failed.order_by(WebhookDelivery.id.desc()).first()
         return {
@@ -216,20 +219,18 @@ class EventWebhookService:
         return self._post_once(row.url, body, row_secret or secret)
 
     def _deliver_telegram(self, db: Session, row: WebhookDelivery) -> tuple[bool, int | None, str | None]:
-        from app.services.admin_notify import can_send_admin_telegram
+        from app.services.notification_delivery import eligible
         from app.services.telegram import send_tg_message_result
 
-        still_wanted = can_send_admin_telegram(db) and (
-            db.query(User.id)
-            .filter(User.telegram_id == row.url, User.role == UserRole.admin, User.is_active.is_(True))
-            .first()
-        )
-        if not still_wanted:
+        user = db.query(User).filter(User.telegram_id == row.url).first()
+        if not eligible(db, user, row.event_action):
             return False, 403, "Telegram-уведомления выключены или получатель больше не администратор"
         text = json.loads(row.payload_json or "{}").get("text") or ""
+        token, chat = _get_setting(db, "telegram_bot_token").strip(), row.url
+        db.commit()
         ok, code = send_tg_message_result(
-            _get_setting(db, "telegram_bot_token").strip(),
-            row.url,
+            token,
+            chat,
             f"⏱ <i>Доставлено с опозданием: Telegram был недоступен</i>\n\n{text}",
         )
         return ok, code, None if ok else f"Telegram: {code or 'нет связи'}"
@@ -336,6 +337,18 @@ class EventWebhookService:
                     due.filter(WebhookDelivery.url == url).order_by(WebhookDelivery.created_at).limit(limit).all()
                 )
                 for row in rows:
+                    if row.destination_type == "tg_deferred":
+                        from app.services.notification_delivery import retry
+
+                        job_id = row.id
+                        try:
+                            retry(db, None, row.url)
+                        except HTTPException:
+                            db.query(WebhookDelivery).filter_by(id=job_id, status="pending").update(
+                                {"status": "failed", "payload_json": "{}"})
+                            db.commit()
+                        processed += 1
+                        continue
                     ok, status_code, error = self._deliver_row(db, row, secret)
                     self._finish_attempt(db, row, ok=ok, status_code=status_code, error=error)
                     processed += 1
@@ -353,6 +366,10 @@ class EventWebhookService:
         return processed
 
     def _purge_finished(self, db: Session, *, days: int = 7) -> None:
+        db.query(WebhookDelivery).filter(
+            WebhookDelivery.destination_type.in_(("tg_manual", "tg_deferred")),
+            WebhookDelivery.created_at < datetime.utcnow() - TELEGRAM_RETRY_WINDOW,
+        ).delete(synchronize_session=False)
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
         (
             db.query(WebhookDelivery)

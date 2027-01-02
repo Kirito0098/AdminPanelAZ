@@ -117,7 +117,7 @@ export function formatAccessExpiryBadge(accessExpiresAt?: string | null): string
 }
 
 /** Days left on the real certificate, or null while the node has not been read yet. */
-function certDaysLeft(config: Pick<VpnConfig, 'cert_expires_at' | 'cert_days_left'>): number | null {
+export function certDaysLeft(config: Pick<VpnConfig, 'cert_expires_at' | 'cert_days_left'>): number | null {
   const expiresAt = parseTimestamp(config.cert_expires_at)
   if (!expiresAt) return config.cert_days_left ?? null
   const ms = expiresAt.getTime() - Date.now()

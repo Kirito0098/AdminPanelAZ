@@ -14,12 +14,13 @@ const api = vi.hoisted(() => ({
 }))
 
 const usersApi = vi.hoisted(() => ({
+  previewUserDelete: vi.fn(async () => ({mode:'bulk-transfer-v2',revision:'abc',remove:0,transfer:2,nodes:1,planned:0})),
   bulkUsers: vi.fn(),
 }))
 
 const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 
-vi.mock('@/api/client', () => api)
+vi.mock('@/api/client', () => ({...api,...usersApi}))
 vi.mock('@/api/users', () => usersApi)
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
 
@@ -28,6 +29,8 @@ const users = (ids: number[]) => ids.map((id) => ({ id, username: `u${id}` }))
 const okResult = {
   total: 2,
   succeeded: 2,
+  pending: 0,
+  transferred: 0,
   failed: [],
   warnings: [],
   notified: 0,
@@ -44,7 +47,10 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('BulkUsersActionDialog: снимок выборки', () => {
-  it('повторное применение после очистки выбора шлёт исходных абонентов, а не весь фильтр', async () => {
+  it('после частичного успеха разрешает повторить только для неуспешных записей исходной выборки', async () => {
+    usersApi.bulkUsers.mockResolvedValueOnce({
+      ...okResult, succeeded: 1, failed: [{ user_id: 2, username: 'u2', error: 'failed' }],
+    })
     const onDone = vi.fn()
     const view = render(
       <BulkUsersActionDialog open onOpenChange={vi.fn()} targets={users([1, 2])} onDone={onDone} />,
@@ -58,18 +64,19 @@ describe('BulkUsersActionDialog: снимок выборки', () => {
       user_ids: [1, 2],
     })
     expect(onDone).toHaveBeenCalledTimes(1)
-    expect(await screen.findByText(/Успешно: 2/)).toBeTruthy()
+    expect(await screen.findByText(/failed/)).toBeTruthy()
 
     view.rerender(
       <BulkUsersActionDialog open onOpenChange={vi.fn()} targets={users([1, 2, 3, 4])} onDone={onDone} />,
     )
 
-    expect(screen.getByText('Абонентов в выборке: 2')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /: \d+$/ }))
+    expect(screen.queryByRole('button', { name: /: \d+$/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /· 1$/ }))
+    fireEvent.click(screen.getByRole('button', { name: /: 1$/ }))
     await waitFor(() => expect(usersApi.bulkUsers).toHaveBeenCalledTimes(2))
     expect(usersApi.bulkUsers.mock.calls[1][0]).toMatchObject({
       action: 'extend',
-      user_ids: [1, 2],
+      user_ids: [2],
     })
   })
 })
@@ -129,6 +136,28 @@ describe('BulkUsersActionDialog: удаление', () => {
   const submitButton = () =>
     screen.getByRole('button', { name: /^Удалить/ }) as HTMLButtonElement
 
+  it('не разрешает удаление по устаревшему предпросмотру', async () => {
+    usersApi.previewUserDelete.mockResolvedValueOnce({mode:'individual',revision:'old',remove:1,transfer:0,nodes:1,planned:0})
+    render(<BulkUsersActionDialog open onOpenChange={vi.fn()} targets={users([1])} onDone={vi.fn()} />)
+    chooseDelete()
+    fireEvent.change(document.getElementById('bulkDeletePhrase')!, { target: { value: 'УДАЛИТЬ' } })
+    await waitFor(() => expect(usersApi.previewUserDelete).toHaveBeenCalledWith([1], 'bulk'))
+    expect(submitButton().disabled).toBe(true)
+    expect(usersApi.bulkUsers).not.toHaveBeenCalled()
+  })
+
+  it('обновляет список при фоновой очистке без уведомления о завершении', async () => {
+    const onDone = vi.fn()
+    usersApi.bulkUsers.mockResolvedValueOnce({ ...okResult, total: 1, succeeded: 0, pending: 1 })
+    render(<BulkUsersActionDialog open onOpenChange={vi.fn()} targets={users([2])} onDone={onDone} />)
+    chooseDelete()
+    fireEvent.change(document.getElementById('bulkDeletePhrase')!, { target: { value: 'УДАЛИТЬ' } })
+    await waitFor(() => expect(submitButton().disabled).toBe(false))
+    fireEvent.click(submitButton())
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    expect(notif.success).not.toHaveBeenCalled()
+  })
+
   it('отправляет число и фразу только после ввода фразы, а при новом открытии сбрасывает действие', async () => {
     const props = { onOpenChange: vi.fn(), targets: users([1, 2]), onDone: vi.fn() }
     const view = render(<BulkUsersActionDialog open {...props} />)
@@ -136,11 +165,13 @@ describe('BulkUsersActionDialog: удаление', () => {
     expect(submitButton().disabled).toBe(true)
 
     fireEvent.change(document.getElementById('bulkDeletePhrase')!, { target: { value: 'УДАЛИТЬ' } })
+    await waitFor(() => expect(submitButton().disabled).toBe(false))
     fireEvent.click(submitButton())
     await waitFor(() => expect(usersApi.bulkUsers).toHaveBeenCalledTimes(1))
     expect(usersApi.bulkUsers.mock.calls[0][0]).toMatchObject({
       action: 'delete',
       user_ids: [1, 2],
+      delete_revision:'abc',
       confirm_count: 2,
       confirm_phrase: 'УДАЛИТЬ',
     })

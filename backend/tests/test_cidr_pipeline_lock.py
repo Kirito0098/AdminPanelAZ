@@ -206,3 +206,53 @@ def test_cron_claims_the_pipeline_and_repeats_the_last_manual_build(monkeypatch)
     assert summary["compile"] == {"success": True}
     assert built == [{"selected_files": ["akamai-ips.txt"], "filter_by_antifilter": True}]
     assert cidr_tasks.find_active_pipeline_task() is None
+
+
+def test_cron_github_failure_does_not_fall_back_to_provider_downloads(monkeypatch):
+    cfg = SimpleNamespace(cidr_db_refresh_source="github", cidr_db_compile_after_refresh=True)
+    fetch = MagicMock(return_value={"status": "error", "message": "offline", "success": False})
+    ingest = MagicMock()
+    compile_ = MagicMock()
+    monkeypatch.setattr(cidr_scheduler.snapshot_status, "fetch_snapshot", fetch)
+    monkeypatch.setattr(cidr_scheduler, "run_ingest", ingest)
+    monkeypatch.setattr(cidr_scheduler, "run_compile", compile_)
+    summary = {}
+    cidr_scheduler._run_pipeline_stages(MagicMock(), MagicMock(), cfg, summary, None)
+    fetch.assert_called_once()
+    ingest.assert_not_called()
+    compile_.assert_not_called()
+    assert summary["refresh"]["status"] == "error"
+
+
+def test_cron_github_retries_once_and_keeps_last_version_on_failure(cidr_task_store, monkeypatch, tmp_path):
+    from app.services.app_setting_store import _set_setting
+    from app.services.cidr import snapshot, snapshot_status
+
+    cfg = SimpleNamespace(
+        cidr_db_refresh_source="github", cidr_db_refresh_interval_days=1,
+        cidr_db_refresh_enabled=True, cidr_db_refresh_retry=True,
+    )
+    monkeypatch.setattr(cidr_scheduler, "SessionLocal", cidr_task_store)
+    monkeypatch.setattr(snapshot, "get_snapshot_temp_root", lambda: tmp_path)
+    download = MagicMock(side_effect=snapshot.SnapshotError("offline"))
+    monkeypatch.setattr(snapshot, "download_snapshot", download)
+
+    def nightly(db, settings):
+        return {"refresh": snapshot_status.fetch_snapshot(db, triggered_by="snapshot:cron")}
+
+    monkeypatch.setattr(cidr_scheduler, "run_nightly_cidr_pipeline", nightly)
+    with cidr_task_store() as db:
+        _set_setting(db, snapshot_status.INSTALLED, json.dumps({"version": "old"}), commit=True)
+    cidr_scheduler._run_scheduled_refresh(cfg)
+    with cidr_task_store() as db:
+        due = cidr_scheduler.retry_time(db, cfg)
+        assert due and timedelta(minutes=59) < due - datetime.now(timezone.utc) <= timedelta(hours=1)
+        _set_setting(db, snapshot_status.RETRY, datetime.now(timezone.utc).isoformat(), commit=True)
+    cidr_scheduler._run_scheduled_refresh(cfg, retry=True)
+    cidr_scheduler._run_scheduled_refresh(cfg, retry=True)
+    assert download.call_count == 2
+    with cidr_task_store() as db:
+        assert cidr_scheduler.retry_time(db, cfg) is None
+        info = snapshot_status.snapshot_info(db)
+        assert info["installed"]["version"] == "old"
+        assert info["last_error"] == "offline"

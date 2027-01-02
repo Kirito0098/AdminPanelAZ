@@ -9,6 +9,7 @@ import type {
   BackgroundTaskAcceptedResponse,
   CidrDbStatus,
   CidrDbSchedule,
+  CidrSnapshotInfo,
   CidrDbScheduleUpdate,
   CidrPipelineTask,
   AntifilterStatus,
@@ -30,6 +31,21 @@ export interface CidrPipelineActionResponse {
 
 export async function getRoutingOverview() {
   return apiFetch<RoutingOverview>('/routing/overview')
+}
+
+export interface RouteForecast {
+  node_id: number
+  limit: number
+  incomplete: string[]
+  current_count: number | null
+  prepared_count: number | null
+  added: string[] | null
+  removed: string[] | null
+  unchanged: string[] | null
+}
+
+export function getRouteForecast(nodeId: number) {
+  return apiFetch<RouteForecast>(`/routing/forecast?node_id=${nodeId}`, { cache: 'no-store' })
 }
 
 export async function toggleRoutingProvider(filename: string, enabled: boolean) {
@@ -124,6 +140,14 @@ export async function refreshCidrDb(options?: {
       dry_run: options?.dryRun ?? false,
     }),
   })
+}
+
+export async function getCidrSnapshotInfo() {
+  return apiFetch<CidrSnapshotInfo>('/routing/cidr-db/snapshot/info')
+}
+
+export async function checkCidrSnapshot() {
+  return apiFetch<CidrSnapshotInfo>('/routing/cidr-db/snapshot/check', { method: 'POST' })
 }
 
 export async function downloadCidrSnapshot() {

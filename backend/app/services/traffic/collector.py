@@ -479,6 +479,7 @@ class TrafficCollectorService:
                     "rx_az": 0,
                     "tx_az": 0,
                     "traffic_period": 0,
+                    "has_period_samples": False,
                     "period_rx": 0,
                     "period_tx": 0,
                     "total_sessions": 0,
@@ -507,6 +508,7 @@ class TrafficCollectorService:
 
             # Samples keep transport-specific protocol_type; look up raw key.
             recent = recent_usage.get((row.node_id, client_lower, row.protocol_type), {})
+            agg["has_period_samples"] |= bool(recent)
             node_period = int(recent.get("period", 0))
             agg["traffic_period"] += node_period
             agg["period_rx"] += int(recent.get("rx", 0))
@@ -530,6 +532,7 @@ class TrafficCollectorService:
                         "node_name": node_names.get(row.node_id) or f"node-{row.node_id}",
                         "total_bytes": row_total,
                         "traffic_period": node_period,
+                        "has_period_samples": bool(recent),
                         "is_active": node_active,
                     }
                 )
@@ -580,6 +583,7 @@ class TrafficCollectorService:
                     total_sent_antizapret=tx_az,
                     total_bytes_antizapret=rx_az + tx_az,
                     traffic_period=agg["traffic_period"],
+                    has_period_samples=agg["has_period_samples"],
                     period_received=agg["period_rx"],
                     period_sent=agg["period_tx"],
                     total_sessions=agg["total_sessions"],

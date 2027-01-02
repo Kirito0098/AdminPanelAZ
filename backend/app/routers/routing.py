@@ -19,7 +19,7 @@ from app.schemas import (
     AntizapretSettingsUpdateResponse,
     RoutingOverview,
 )
-from app.services.antizapret_params import needs_antizapret_restart
+from app.services.antizapret_params import RUNTIME_RESTART_KEYS, needs_antizapret_restart
 from app.services.action_log import log_action
 from app.services.antizapret_settings import (
     VERIFIED_WRITE_TYPES,
@@ -37,11 +37,12 @@ from app.services.background_tasks import (
 )
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
+from app.services.cidr.route_forecast import route_forecast
 from app.services.env_file import EnvFileService
 from app.services.ip_restriction import ip_restriction_service
 from app.services.kresd_subnets import refuse_client_subnet_switch
 from app.services.file_editor import normalize_ip_list
-from app.services.node_manager import get_active_adapter, get_active_node
+from app.services.node_manager import get_active_adapter, get_active_node, get_adapter_for_node
 from app.services.node_sync.antizapret_sync import enqueue_ha_routing_apply_replicas, replicate_antizapret_settings
 from app.services.node_sync.groups import find_sync_group_for_primary, is_auto_sync_enabled, require_ha_primary_for_config_ops
 from app.services.node_sync.provider_sync import (
@@ -188,6 +189,16 @@ def routing_overview(_: User = Depends(require_admin), db: Session = Depends(get
     )
 
 
+@router.get("/forecast")
+def routing_forecast(node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    node = get_active_node(db)
+    if node.id != node_id:
+        raise HTTPException(409, "Узел изменился. Обновите обзор.")
+    adapter = get_adapter_for_node(node)
+    db.rollback()
+    return route_forecast(adapter, node_id)
+
+
 @router.get("/providers/{filename}")
 def get_provider(filename: str, _: User = Depends(require_admin), db: Session = Depends(get_db)):
     return get_active_adapter(db).get_provider_content(filename)
@@ -331,6 +342,37 @@ def result_content(key: str, _: User = Depends(require_admin), db: Session = Dep
     return get_active_adapter(db).get_route_result_content(key)
 
 
+@router.get("/antizapret-settings/updates")
+def list_update_status(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from app.services.antizapret_updates import update_status
+
+    return update_status(db)
+
+
+@router.post("/antizapret-settings/retry/{replica_id}", status_code=202)
+def retry_list_apply(replica_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    from app.services.node_sync.replica_apply import ROUTING_APPLY, pending_changes
+
+    require_ha_primary_for_config_ops(db)
+    group = find_sync_group_for_primary(db, get_active_node(db).id)
+    if not group or not is_auto_sync_enabled(group) or not any(
+        item.node_id == replica_id and item.operation == ROUTING_APPLY for item in pending_changes(db, group)
+    ):
+        raise HTTPException(409, "Нет неудачного применения для этой реплики")
+    assert_heavy_apply_idle(db)
+    if background_task_service.find_active_task("routing_apply_replica"):
+        raise HTTPException(409, "Дождитесь завершения применения на репликах")
+    entries: list[dict[str, Any]] = []
+    enqueue_ha_routing_apply_replicas(
+        db, group, created_by_username=admin.username, replica_ids={replica_id}, entries=entries,
+    )
+    if not entries:
+        raise HTTPException(409, "Состав группы изменился")
+    log_action(db, action="routing_apply_queued", user_id=admin.id, username=admin.username,
+               details=f"replica_id={replica_id} task_id={entries[0]['task_id']}")
+    return entries[0]
+
+
 @router.get("/antizapret-settings", response_model=AntizapretSettingsResponse)
 def get_antizapret_settings(_: User = Depends(require_admin), db: Session = Depends(get_db)):
     adapter = get_active_adapter(db)
@@ -338,6 +380,7 @@ def get_antizapret_settings(_: User = Depends(require_admin), db: Session = Depe
     settings = normalize_choice_settings(adapter.get_antizapret_settings())
     return AntizapretSettingsResponse(
         settings=settings,
+        restart_keys=sorted(RUNTIME_RESTART_KEYS),
         param_schema=[AntizapretSettingFieldSchema(**item) for item in build_schema()],
         node_id=node.id,
         node_name=node.name,
@@ -506,8 +549,12 @@ def put_antizapret_settings(
                 *(result.get("warnings") or []),
                 *_replica_error_warnings(replication.errors),
             ]
-        if apply:
-            _enqueue_routing_apply_tasks(db, created_by_username=admin.username)
+        if apply and _enqueue_routing_apply_tasks(db, created_by_username=admin.username) is None:
+            result["warnings"] = [
+                *(result.get("warnings") or []),
+                "Настройки сохранены, но не применены: уже выполняется другое применение. "
+                "Дождитесь его окончания и примените ещё раз.",
+            ]
 
     log_action(
         db,
