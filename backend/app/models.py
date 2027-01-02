@@ -422,6 +422,24 @@ class Node(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class WarperDoctorRun(Base):
+    """Only numeric outcomes, never raw doctor output or proxy configuration."""
+
+    __tablename__ = "warper_doctor_runs"
+    __table_args__ = (Index("ix_warper_doctor_node_time", "node_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"))
+    node_created_at: Mapped[datetime] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    version: Mapped[str | None] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(16))
+    ok: Mapped[int] = mapped_column(Integer)
+    warn: Mapped[int] = mapped_column(Integer)
+    error: Mapped[int] = mapped_column(Integer)
+    info: Mapped[int] = mapped_column(Integer)
+
+
 class AppSetting(Base):
     __tablename__ = "app_settings"
 
@@ -962,6 +980,13 @@ class AlertRuleMetric(str, enum.Enum):
     nodes_offline = "nodes_offline"
     node_offline_seconds = "node_offline_seconds"
     traffic_collector_lag_seconds = "traffic_collector_lag_seconds"
+    cpu_sustained = "cpu_sustained"
+    disk_free = "disk_free"
+    connections_drop = "connections_drop"
+    ha_error = "ha_error"
+    proxy_offline = "proxy_offline"
+    cert_days = "cert_days"
+    backup_age = "backup_age"
 
 
 class AlertRule(Base):
@@ -1240,6 +1265,20 @@ class UserMessage(Base):
     attachment: Mapped["UserMessageAttachment | None"] = relationship(
         cascade="all, delete-orphan", passive_deletes=True, uselist=False
     )
+
+
+class MessageSendReceipt(Base):
+    """Одна попытка доставки на сохранённый ответ. Срок жизни — как у сообщения."""
+
+    __tablename__ = "message_send_receipts"
+
+    admin_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    message_id: Mapped[int] = mapped_column(ForeignKey("user_messages.id", ondelete="CASCADE"), unique=True)
+    delivered: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    warning: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class UserMessageAttachment(Base):

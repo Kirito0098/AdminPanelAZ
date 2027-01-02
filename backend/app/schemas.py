@@ -3,7 +3,7 @@ import re
 from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.models import NodeStatus, SyncStatus, UserRole, VpnType
 from app.services.kresd_dns_choice import ResolverChoice
@@ -377,6 +377,7 @@ class UserHistoryEntry(BaseModel):
 
 class UserDeletePreviewRequest(BaseModel):
     user_ids: list[int] = Field(min_length=1, max_length=200)
+    mode: Literal["bulk", "individual"] = "bulk"
 
 
 class BulkUsersRequest(BaseModel):
@@ -409,6 +410,8 @@ class BulkUsersFailure(BaseModel):
 class BulkUsersResult(BaseModel):
     total: int
     succeeded: int
+    pending: int = 0
+    transferred: int = 0
     failed: list[BulkUsersFailure]
     warnings: list[str] = []
     # Массовые suspend/resume с notify_telegram: сколько получателей ушло в фоновую рассылку.
@@ -815,7 +818,24 @@ class ConfigTagsAssignRequest(BaseModel):
     tag_ids: list[int] = Field(default_factory=list)
 
 
+class BulkConfigTarget(BaseModel):
+    id: int
+    client_name: str
+    vpn_type: VpnType
+    owner_id: int | None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True, "frozen": True}
+
+
+class BulkConfigSelection(BaseModel):
+    node_id: int
+    targets: list[BulkConfigTarget]
+
+
 class BulkConfigOpRequest(BaseModel):
+    expected: BulkConfigSelection | None = None
     operation: Literal["block_temp", "block_perm", "unblock", "delete", "renew_cert", "change_owner"]
     config_ids: list[int] = Field(default_factory=list)
     tag_ids: list[int] = Field(default_factory=list)
@@ -1175,6 +1195,11 @@ class BackupTestTelegramRequest(BaseModel):
     include_awg2_backup: bool = False
 
 
+class BackupRestoreCounts(BaseModel):
+    current: dict[str, int]
+    archive: dict[str, int]
+
+
 class BackupRestoreRequest(BaseModel):
     file_name: str
     password: str | None = None
@@ -1226,6 +1251,10 @@ class AlertMetricInfo(BaseModel):
     id: str
     label: str
     requires_node: bool = False
+    unit: str = ""
+    vpn_only: bool = False
+    value: float | None = None
+    node_values: dict[int, float] | None = None
 
 
 class AlertRuleResponse(BaseModel):
@@ -1432,6 +1461,8 @@ class GeoIpStatusResponse(BaseModel):
     asn_mmdb_exists: bool = False
     city_bytes: int | None = None
     city_mtime: int | None = None
+    city_version: int | None = None
+    asn_version: int | None = None
     asn_bytes: int | None = None
     asn_mtime: int | None = None
 
@@ -1439,6 +1470,11 @@ class GeoIpStatusResponse(BaseModel):
 class RetentionSettingsResponse(BaseModel):
     enabled: bool = True
     interval_hours: int = 24
+    first_run: str = ""
+    timezone: str = "UTC"
+    pressure: bool = False
+    threshold: int = 85
+    notify: bool = True
     traffic_sample_retention_days: int = 90
     traffic_session_retention_days: int = 30
     action_log_retention_days: int = 365
@@ -1449,11 +1485,25 @@ class RetentionSettingsResponse(BaseModel):
 class RetentionSettingsUpdate(BaseModel):
     enabled: bool | None = None
     interval_hours: int | None = Field(default=None, ge=1, le=168)
+    first_run: str | None = Field(default=None, pattern=r"^(([01][0-9]|2[0-3]):[0-5][0-9])?$")
+    timezone: str | None = Field(default=None, max_length=64)
+    pressure: bool | None = None
+    threshold: int | None = Field(default=None, ge=50, le=100)
+    notify: bool | None = None
     traffic_sample_retention_days: int | None = Field(default=None, ge=1, le=3650)
     traffic_session_retention_days: int | None = Field(default=None, ge=1, le=3650)
     action_log_retention_days: int | None = Field(default=None, ge=1, le=3650)
     resource_metrics_retention_days: int | None = Field(default=None, ge=1, le=3650)
     panel_resource_metrics_retention_days: int | None = Field(default=None, ge=1, le=3650)
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value: str | None) -> str | None:
+        from app.services.notify_time import _normalize_timezone_name
+
+        if value is not None and _normalize_timezone_name(value) != value:
+            raise ValueError("Неизвестный часовой пояс")
+        return value
 
 
 class CidrDbScheduleResponse(BaseModel):
@@ -1839,6 +1889,17 @@ class VpnNetworkSslCertSuggestion(BaseModel):
     source: str
 
 
+class PublicationDecision(BaseModel):
+    operation_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class PendingPublication(BaseModel):
+    operation_id: str
+    remaining_seconds: int
+    access_url: str
+    can_confirm: bool
+
+
 class VpnNetworkPublishRequest(BaseModel):
     mode: str = Field(
         pattern=r"^(http_direct|nginx_le|nginx_selfsigned|nginx_custom|uvicorn_le|uvicorn_selfsigned|uvicorn_custom)$"
@@ -2004,9 +2065,25 @@ class ServiceRestartRequest(BaseModel):
     service_name: str
 
 
+class VpnUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    node_id: int = Field(gt=0)
+    backup_before_update: bool
+
+
 class ServerRebootRequest(BaseModel):
-    node_id: int
+    model_config = ConfigDict(extra="forbid")
+    node_id: int = Field(gt=0, strict=True)
     confirm: str
+    execute_at: AwareDatetime | None = None
+
+    @field_validator("execute_at", mode="before")
+    @classmethod
+    def explicit_timestamp(cls, value):
+        # Only omission means "in 15 seconds"; null or a malformed date must never fall back to it.
+        if not isinstance(value, str) or "T" not in value:
+            raise ValueError("Укажите дату и время с часовым поясом")
+        return value
 
 
 class ServerRebootPendingItem(BaseModel):
@@ -2123,6 +2200,7 @@ class AccessRequestResponse(BaseModel):
 class StorageCleanupRequest(BaseModel):
     selection: dict[str, int] = Field(min_length=1, max_length=5)
     at: datetime
+    days_override: int | None = Field(default=None, ge=1, le=3650, strict=True)
 
 
 class ThreadStatusUpdate(BaseModel):
@@ -2608,10 +2686,25 @@ class WarperDomainsResponse(BaseModel):
     node_name: str | None = None
 
 
+class WarperDoctorRunResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    node_id: int
+    created_at: datetime
+    version: str | None
+    source: Literal["manual"]
+    ok: int
+    warn: int
+    error: int
+    info: int
+
+
 class WarperDoctorResponse(BaseModel):
     items: list[dict]
     passed: bool | None = None
     summary: dict[str, int] | None = None
+    history_saved: bool = False
     node_id: int | None = None
     node_name: str | None = None
 
@@ -2834,6 +2927,7 @@ class WarperUpdatesCheckResponse(BaseModel):
 class TrafficHaNodeBreakdown(BaseModel):
     node_id: int
     node_name: str
+    has_period_samples: bool | None = None
     total_bytes: int = 0
     traffic_period: int = 0
     is_active: bool = False
@@ -2842,6 +2936,7 @@ class TrafficHaNodeBreakdown(BaseModel):
 class TrafficClientRow(BaseModel):
     common_name: str
     protocol_type: str
+    has_period_samples: bool | None = None
     total_received: int = 0
     total_sent: int = 0
     total_bytes: int = 0
@@ -2970,6 +3065,7 @@ class TrafficSessionNodeSummary(BaseModel):
 
 class TrafficClientSessionsResponse(BaseModel):
     client: str
+    protocol_filter: str = "all"
     total_sessions: int = 0
     unique_sources: int = 0
     sources_total: int = 0

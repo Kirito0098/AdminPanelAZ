@@ -164,6 +164,11 @@ class Settings(BaseSettings):
     )
     retention_enabled: bool = True
     retention_interval_hours: int = 24
+    retention_first_run: str = ""
+    retention_timezone: str = "UTC"
+    retention_pressure: bool = False
+    retention_threshold: int = Field(default=85, ge=50, le=100)
+    retention_notify: bool = True
     traffic_sample_retention_days: int = 90
     traffic_sample_raw_days: int = 7
     traffic_session_retention_days: int = 30

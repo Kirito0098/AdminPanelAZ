@@ -654,6 +654,7 @@ export interface DashboardSummary {
 }
 
 export interface BackupRestoreDetail {
+  snapshot_id?: string
   warnings?: string[]
   hint?: string
   restart_scheduled?: boolean
@@ -719,6 +720,10 @@ export interface AlertMetricInfo {
   id: string
   label: string
   requires_node: boolean
+  unit?: string
+  vpn_only?: boolean
+  value?: number | null
+  node_values?: Record<string, number> | null
 }
 
 export interface AlertRule {
@@ -750,6 +755,11 @@ export interface AlertRuleCreatePayload {
 export interface RetentionSettings {
   enabled: boolean
   interval_hours: number
+  first_run?: string
+  timezone?: string
+  pressure?: boolean
+  threshold?: number
+  notify?: boolean
   traffic_sample_retention_days: number
   traffic_session_retention_days: number
   action_log_retention_days: number
@@ -766,6 +776,8 @@ export interface GeoIpStatus {
   asn_mmdb_exists: boolean
   city_bytes?: number | null
   city_mtime?: number | null
+  city_version?: number | null
+  asn_version?: number | null
   asn_bytes?: number | null
   asn_mtime?: number | null
 }
@@ -1722,6 +1734,7 @@ export interface AuditStreamSettings {
 
 interface TrafficHaNodeBreakdown {
   node_id: number
+  has_period_samples?: boolean | null
   node_name: string
   total_bytes: number
   traffic_period: number
@@ -1730,6 +1743,7 @@ interface TrafficHaNodeBreakdown {
 
 export interface TrafficClientRow {
   common_name: string
+  has_period_samples?: boolean | null
   protocol_type: string
   total_received: number
   total_sent: number
@@ -2131,6 +2145,7 @@ export interface ScannerBan {
 
 export interface ActionLogEntry {
   id: number
+  outcome?: 'ok' | 'error' | 'pending' | 'unknown'
   username?: string | null
   action: string
   details?: string | null
@@ -2160,6 +2175,8 @@ export interface RoutingProviderContent {
 
 export interface TrafficChartData {
   client: string
+  node_id?: number
+  ha_aggregated?: boolean
   range: string
   bucket: string
   protocol_filter: string
@@ -2220,6 +2237,7 @@ interface TrafficSessionNodeSummary {
 
 export interface TrafficClientSessions {
   client: string
+  protocol_filter?: string
   total_sessions: number
   unique_sources: number
   sources_total: number
@@ -2415,6 +2433,8 @@ export interface WarperHealthResponse {
 
 export interface Awg2HealthResponse {
   installed: boolean
+  install_ports_supported?: boolean
+  ports_pinned?: boolean
   awg_client?: boolean
   overlay_dir?: boolean
   amnezia_dir?: boolean
@@ -2567,10 +2587,23 @@ export interface WarperDoctorItem {
 
 export interface WarperDoctorResponse {
   items: WarperDoctorItem[]
+  history_saved?: boolean
   passed?: boolean | null
   summary?: Record<string, number> | null
   node_id?: number | null
   node_name?: string | null
+}
+
+export interface WarperDoctorRun {
+  id: number
+  node_id: number
+  created_at: string
+  version: string | null
+  source: 'manual'
+  ok: number
+  warn: number
+  error: number
+  info: number
 }
 
 export interface WarperActionResponse {
@@ -2731,6 +2764,7 @@ export interface SiteDiagnosticsCheck {
 
 export interface SiteDiagnosticsStep {
   id: string
+  duration_ms?: number | null
   title: string
   description: string
   status: SiteDiagnosticsStatus
@@ -3092,6 +3126,8 @@ interface BulkUsersFailure {
 export interface BulkUsersResult {
   total: number
   succeeded: number
+  pending: number
+  transferred: number
   failed: BulkUsersFailure[]
   warnings?: string[]
   /** Сколько абонентов ушло в фоновую рассылку (массовые приостановка/возобновление). */
