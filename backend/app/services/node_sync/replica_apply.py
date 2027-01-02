@@ -210,7 +210,11 @@ def _remember_change(
                 )
             )
             continue
-        row.params = json.dumps(_merge_params(json.loads(row.params), params))
+        # A complete DNS selection supersedes all previous custom addresses, even omitted scopes.
+        if operation == "dns_servers" and params.get("antizapret") and params.get("vpn"):
+            row.params = json.dumps(params)
+        else:
+            row.params = json.dumps(_merge_params(json.loads(row.params), params))
         row.revision += 1
         row.error = None
     db.commit()
@@ -306,7 +310,26 @@ def apply_pending_changes(
                 adapter = get_adapter_for_node(node)
                 # Сеть до реплики не должна держать транзакцию SQLite.
                 db.commit()
-                returned = spec.apply(adapter, params)
+                revision_token = None
+                if name == "dns_servers":
+                    from app.services import dns_restore
+
+                    params, preset, revision_token = dns_restore.prepare_replica_dns(adapter, params)
+                elif name in ("openvpn_mtu", "openvpn_dco"):
+                    from app.services import openvpn_comparison
+
+                    if not openvpn_comparison.before_change(db, node_id, adapter):
+                        raise HTTPException(409, "Не удалось сохранить исходные MTU и DCO реплики. Проверьте узел.")
+                if name in ("dns_servers", "openvpn_mtu", "openvpn_dco"):
+                    # The choice may have been replaced while reading the replica.
+                    current = db.query(ReplicaPendingChange.id).filter_by(id=row_id, revision=revision).first()
+                    db.commit()
+                    if not current:
+                        continue
+                returned = spec.apply(adapter, {**params, "expected_revision": revision_token} if revision_token else params)
+                if name == "dns_servers" and not _result_warnings(returned, failures_only=True):
+                    dns_restore.confirm_replica_dns(params, preset, returned)
+                    dns_restore.remember_dns(db, node, params, returned)
             except HTTPException as exc:
                 failures = [_detail_text(exc)]
             except Exception as exc:  # noqa: BLE001 - одна реплика не должна ломать остальные
@@ -437,6 +460,7 @@ def make_retry_settings_callable(group_id: int) -> Callable[..., dict[str, Any]]
                 raise RuntimeError("; ".join(errors))
             return {
                 "success": True,
+                "output": json.dumps({"verify_ready": result.get("ready")}),
                 "message": "Настройки отправлены на реплики. " + str(result.get("summary") or ""),
             }
         finally:

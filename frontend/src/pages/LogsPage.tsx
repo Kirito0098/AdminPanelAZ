@@ -541,7 +541,7 @@ export default function LogsPage() {
   const { isEnabled } = useFeatureModules()
   const logsDashboardEnabled = isEnabled('logs_dashboard')
   const actionLogsEnabled = isEnabled('action_logs')
-  const { activeNode, loading: nodeLoading } = useNode()
+  const { activeNode, nodes, loading: nodeLoading } = useNode()
   const { success, error: notifyError } = useNotifications()
   const { startGlobal, doneGlobal } = useProgress()
   const [actions, setActions] = useState<ActionLogEntry[]>([])
@@ -554,7 +554,9 @@ export default function LogsPage() {
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [refreshSeq, setRefreshSeq] = useState(0)
   const [selectedProfile, setSelectedProfile] = useState<string>('all')
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
+  const service = params.get('service')
+  const serviceNode = params.get('node')
   const [actionSearch, setActionSearch] = useState(() => params.get('signal') ?? '')
   const [expandedActionGroups, setExpandedActionGroups] = useState<Set<string>>(() => new Set())
   const [exportingActions, setExportingActions] = useState(false)
@@ -685,10 +687,18 @@ export default function LogsPage() {
     }
   }, [activeEvents, selectedProfile])
 
+  const scopedActions = useMemo(() => {
+    if (service === null) return actions
+    // The audit is panel-wide. Only structured restart records identify both the node and unit.
+    if (!serviceNode || !/^[1-9]\d*$/.test(serviceNode) || !service || /\s/.test(service)) return []
+    return actions.filter(a => a.action === 'settings_restart_service' &&
+      a.details === `service=${service} node_id=${serviceNode}`)
+  }, [actions, service, serviceNode])
+
   const filteredActions = useMemo(() => {
     const q = actionSearch.trim().toLowerCase()
-    if (!q) return actions
-    return actions.filter(
+    if (!q) return scopedActions
+    return scopedActions.filter(
       (a) =>
         (a.username ?? '').toLowerCase().includes(q) ||
         (a.remote_addr ?? '').toLowerCase().includes(q) ||
@@ -697,7 +707,7 @@ export default function LogsPage() {
         (a.details ?? '').toLowerCase().includes(q) ||
         (actionLogDetailsLabel(a.action, a.details) ?? '').toLowerCase().includes(q),
     )
-  }, [actions, actionSearch])
+  }, [scopedActions, actionSearch])
 
   const groupedActions = useMemo(
     () => groupConsecutiveActionLogs(filteredActions),
@@ -800,9 +810,9 @@ export default function LogsPage() {
             <TabsTrigger value="actions" className="gap-1.5">
               <ClipboardList size={14} />
               Действия
-              {actions.length > 0 && (
+              {scopedActions.length > 0 && (
                 <Badge variant="secondary" className="h-4 px-1 text-[10px]">
-                  {actions.length}
+                  {scopedActions.length}
                 </Badge>
               )}
             </TabsTrigger>
@@ -912,6 +922,14 @@ export default function LogsPage() {
 
         {showActionTab && (
           <TabsContent value="actions" className="space-y-4">
+            {service !== null && (
+              <p role="status" className="break-all rounded-lg border p-3 text-sm">
+                <strong>{nodes.find(n => String(n.id) === serviceNode)?.name ?? `Узел №${serviceNode ?? '—'}`} · {service}</strong>
+                <br />Перезапуски среди последних {ACTION_LOG_LIMIT} действий панели. Это не журнал событий службы.
+                <button type="button" className="mt-1 block text-primary hover:underline"
+                  onClick={() => setParams({ tab: 'logs', log: 'actions' })}>Все действия панели</button>
+              </p>
+            )}
             {tabStatus('actions')}
             {tabStates.actions?.loaded && (
             <Card>
@@ -933,7 +951,7 @@ export default function LogsPage() {
                     disabled={exportingActions}
                   >
                     <Download size={14} />
-                    {exportingActions ? 'Экспорт…' : 'Экспорт CSV'}
+                    {exportingActions ? 'Экспорт…' : service !== null ? 'Все действия CSV' : 'Экспорт CSV'}
                   </Button>
                 </div>
               </CardHeader>
@@ -965,7 +983,9 @@ export default function LogsPage() {
                   <EmptyState
                     icon={Search}
                     title="Нет совпадений"
-                    description="Измените поисковый запрос"
+                    description={service !== null && !scopedActions.length
+                      ? 'В загруженной части журнала нет перезапусков этой службы на указанном узле.'
+                      : 'Измените поисковый запрос'}
                     className="py-8"
                   />
                 ) : (

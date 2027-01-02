@@ -40,9 +40,12 @@ export default function OpenVpnComparisonPanel({ id, disabled, dirty, reload, tr
   }, [open, id, tick])
 
   const primary = data?.current
+  const installed = data?.baseline_source === 'install'
+  const baselineLabel = installed ? 'При установке' : 'Первое чтение'
   const rows = data ? [
     { name: data.name, values: data.current }, ...data.replicas,
     { name: 'Выбор панели', values: data.desired },
+    ...(data.baseline ? [{ name: baselineLabel + ' · ' + formatDateTime(data.baseline_at), values: data.baseline }] : []),
     ...(data.snapshot ? [{ name: 'Снимок · ' + formatDateTime(data.captured_at), values: data.snapshot }] : []),
   ] : []
   const differs = (source: OpenVpnValues | null) => !!source &&
@@ -50,9 +53,10 @@ export default function OpenVpnComparisonPanel({ id, disabled, dirty, reload, tr
   const drift = data?.replicas.some(r => r.values && fields.some(([k]) => r.values?.[k] !== primary?.[k]))
   const unavailable = data?.replicas.some(r => !r.values)
   const locked = disabled || dirty
-  function ask(source: 'snapshot' | 'desired' | 'capture' | 'align', label: string) {
+  const restoreLocked = locked || (data?.auto && unavailable)
+  function ask(source: 'snapshot' | 'desired' | 'capture' | 'align' | 'baseline', label: string) {
     if (!data || locked) return
-    const target = source === 'desired' || source === 'snapshot' ? data[source] : data.current
+    const target = source === 'align' || source === 'capture' ? data.current : data[source]
     if (!target) return
     const capture = source === 'capture'
     const affected = [
@@ -67,7 +71,8 @@ export default function OpenVpnComparisonPanel({ id, disabled, dirty, reload, tr
           {fields.filter(([k]) => restorable(target[k]) && (capture || r.values?.[k] !== target[k])).map(([k, title]) =>
             <span className="block" key={k}>{title} · {!capture && <>{fmt(r.values?.[k])} → </>}{fmt(target[k])}</span>)}
         </span>)}
-        <small>{capture ? 'Снимок заменит предыдущую контрольную точку. Службы продолжат работу.'
+        {source === 'baseline' && <small>{baselineLabel} · {formatDateTime(data.baseline_at)}. Изменится выбор панели. Ручной снимок сохранится.</small>}
+        <small>{capture ? 'Снимок заменит только ручную контрольную точку. Службы продолжат работу.'
           : 'При смене MTU или DCO службы перезапустятся. Клиенты переподключатся.'}</small>
         {!capture && target.dco === 'on' && <small>Перед включением DCO проверьте поддержку модуля и шифров в профилях.</small>}
       </span>,
@@ -83,8 +88,8 @@ export default function OpenVpnComparisonPanel({ id, disabled, dirty, reload, tr
           notify(e instanceof ApiError ? e.message : 'Не удалось выполнить операцию')
         } finally {
           lock(false)
-          if (capture) retry(n => n + 1)
-          else await reload()
+          retry(n => n + 1)
+          if (!capture) await reload()
         }
       },
     })
@@ -92,8 +97,8 @@ export default function OpenVpnComparisonPanel({ id, disabled, dirty, reload, tr
   return <section className="ov-card ov-wide">
     <details className="ov-compare" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
       <summary><strong>Сравнение и восстановление</strong>
-        {open && data && <span className={drift || unavailable || differs(data.desired) ? 'ov-warn' : 'ov-ok'}>
-          {drift ? 'Узлы различаются' : unavailable ? 'Часть узлов недоступна' : differs(data.desired) ? 'Есть отличия от панели' : 'Нет известных отличий'}
+        {open && data && <span className={drift || unavailable || differs(data.desired) || differs(data.baseline) ? 'ov-warn' : 'ov-ok'}>
+          {unavailable ? 'Часть узлов недоступна' : drift ? 'Узлы различаются' : differs(data.desired) ? 'Есть отличия от панели' : differs(data.baseline) ? 'Есть отличия от исходных значений' : 'Нет известных отличий'}
         </span>}
       </summary>
       <div className="ov-pad">
@@ -106,7 +111,10 @@ export default function OpenVpnComparisonPanel({ id, disabled, dirty, reload, tr
               </span>)}
             </div>)}
           </div>
-          {!data.snapshot && <p>Исходный снимок отсутствует. Сохраните текущие значения как контрольную точку.</p>}
+          {!installed && <p>{data.baseline
+            ? 'Снимка установки нет. Первое чтение — настройки, которые панель увидела впервые, уже после установки.'
+            : 'Нет исходных значений для восстановления.'}</p>}
+          {data.auto && unavailable && <p>Восстановление требует связи со всеми репликами. Проверьте узлы и обновите сравнение.</p>}
           {dirty && <p>Сначала примените или сбросьте изменения формы.</p>}
           <p>Сохраняются известные значения DCO и MTU в диапазоне 1280–1420. Прочерк означает отсутствие данных.</p>
         </>}
@@ -114,9 +122,13 @@ export default function OpenVpnComparisonPanel({ id, disabled, dirty, reload, tr
       <footer>
         <Button variant="outline" disabled={disabled} onClick={() => retry(n => n + 1)}>Обновить</Button>
         {data && <>
-          <Button disabled={locked || !differs(data.desired)} onClick={() => ask('desired', 'Вернуть настройки панели?')}>Вернуть настройки панели</Button>
-          {drift && data.auto && <Button variant="outline" disabled={locked} onClick={() => ask('align', 'Обновить реплики?')}>Как на основном узле</Button>}
-          {data.snapshot && <Button variant="outline" disabled={locked || !differs(data.snapshot)} onClick={() => ask('snapshot', 'Вернуть контрольные значения?')}>Восстановить снимок</Button>}
+          <Button disabled={restoreLocked || !differs(data.desired)} onClick={() => ask('desired', 'Вернуть настройки панели?')}>Вернуть настройки панели</Button>
+          {drift && data.auto && <Button variant="outline" disabled={restoreLocked} onClick={() => ask('align', 'Обновить реплики?')}>Как на основном узле</Button>}
+          {data.baseline && <Button variant="outline" disabled={restoreLocked || !differs(data.baseline)}
+            onClick={() => ask('baseline', installed ? 'Вернуть настройки установки?' : 'Вернуть значения первого чтения?')}>
+            {installed ? 'Вернуть настройки установки' : 'Вернуть первое чтение'}
+          </Button>}
+          {data.snapshot && <Button variant="outline" disabled={restoreLocked || !differs(data.snapshot)} onClick={() => ask('snapshot', 'Вернуть контрольные значения?')}>Восстановить снимок</Button>}
           <Button variant="outline" disabled={locked || !fields.some(([k]) => restorable(data.current[k]))} onClick={() => ask('capture', 'Сохранить контрольный снимок?')}>Сохранить снимок</Button>
         </>}
       </footer>

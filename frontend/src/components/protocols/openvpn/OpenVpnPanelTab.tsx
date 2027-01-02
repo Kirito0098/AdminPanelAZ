@@ -32,7 +32,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 function OpenVpnMultihomeToggle({ nodeId, disabled }: { nodeId: number | null; disabled: boolean }) {
   const { success, error: notifyError, warning: notifyWarning } = useNotifications()
-  const [enabled, setEnabled] = useState(false)
+  const [enabled, setEnabled] = useState<boolean | null>(null)
   const [onDisk, setOnDisk] = useState<boolean | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -68,9 +68,9 @@ function OpenVpnMultihomeToggle({ nodeId, disabled }: { nodeId: number | null; d
   }
 
   const load = useCallback(async () => {
+    setEnabled(null)
+    setOnDisk(null)
     if (nodeId == null) {
-      setEnabled(false)
-      setOnDisk(null)
       setLoadError(null)
       return
     }
@@ -162,16 +162,20 @@ function OpenVpnMultihomeToggle({ nodeId, disabled }: { nodeId: number | null; d
             Если у узла несколько публичных IP, ответ придёт с того же адреса, к которому подключился клиент.
           </p>
         </div>
-        <Switch
-          id="openvpn-multihome"
-          checked={enabled}
-          disabled={busy || loadError != null}
-          className="mt-0.5"
-          aria-label={`OpenVPN multihome: ${enabled ? 'включено' : 'выключено'}`}
-          onCheckedChange={(checked) => {
-            askToggle(checked)
-          }}
-        />
+        {enabled === null ? (
+          <span role="status" className="text-xs text-muted-foreground">
+            {loadError ? 'Состояние неизвестно' : 'Проверяем…'}
+          </span>
+        ) : (
+          <Switch
+            id="openvpn-multihome"
+            checked={enabled}
+            disabled={busy}
+            className="mt-0.5"
+            aria-label={`OpenVPN multihome: ${enabled ? 'включено' : 'выключено'}`}
+            onCheckedChange={askToggle}
+          />
+        )}
       </div>
       {enabled && onDisk === false && !loadError && (
         <div className="flex flex-wrap items-center gap-2">

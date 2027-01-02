@@ -13,7 +13,14 @@ the resolvers instead of writing setup keys that nothing would pick up.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
+import secrets
+import socket
+import stat
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from ipaddress import ip_address
 from typing import Annotated, Any, Literal
 
@@ -261,3 +268,43 @@ def with_custom_dns(content: str, custom: dict[str, list[str]] | None, vpn: int)
         return match["indent"] + line + match["end"]
 
     return _DNS_POLICY.sub(replace, content)
+
+
+def dns_revision(content: str, setup: str) -> str:
+    return hashlib.sha256(f"{content}\0{setup}".encode()).hexdigest()
+
+
+def replace_kresd(path: Path, content: str) -> None:
+    """Atomic replacement without turning the resolver's readable file into root-only 0600."""
+    target = path.resolve(strict=True)
+    old = target.stat()
+    with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+        try:
+            tmp.write(content.encode())
+            tmp.flush()
+            os.fchown(tmp.fileno(), old.st_uid, old.st_gid)
+            os.fchmod(tmp.fileno(), stat.S_IMODE(old.st_mode))
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, target)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+def probe_resolver(unit: str) -> str | None:
+    """Check the local AntiZapret listener, not the controller's system resolver."""
+    address = {"kresd@1": "127.1.1.1", "kresd@2": "127.2.2.2"}[unit]
+    request_id = secrets.token_bytes(2)
+    question = b"\x07example\x03org\x00\x00\x01\x00\x01"
+    query = request_id + b"\x01\x00\x00\x01" + bytes(6) + question
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(3)
+            sock.connect((address, 53))
+            sock.send(query)
+            reply = sock.recv(4096)
+    except OSError as exc:
+        return f"{address}: {exc}"
+    if (reply[:2] != request_id or reply[12:12 + len(question)] != question
+            or not reply[2] & 0x80 or reply[3] & 15 or reply[6:8] == b"\0\0"):
+        return f"{address}: нет ответа A для example.org"
+    return None

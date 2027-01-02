@@ -6,8 +6,9 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import ForeignKey, JSON
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.database import Base
@@ -32,6 +33,14 @@ class OpenVpnCheckpoint(Base):
     captured_at: Mapped[datetime | None]
 
 
+class OpenVpnBaseline(Base):
+    __tablename__ = "openvpn_baselines"
+    node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), primary_key=True)
+    values: Mapped[dict] = mapped_column(JSON)
+    captured_at: Mapped[datetime]
+    installed: Mapped[bool]
+
+
 class Values(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mtu_openvpn: int | Literal["mixed"] | None = None
@@ -41,11 +50,14 @@ class Values(BaseModel):
 
 class SnapshotAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    source: Literal["capture", "snapshot", "desired", "align"]
+    source: Literal["capture", "snapshot", "desired", "align", "baseline"]
     node_id: int
     current: Values
     target: Values
     replicas: list[int]
+    auto: bool = False
+    replica_values: dict[int, Values | None] = Field(default_factory=dict)
+    captured_at: datetime | None = None
 
 
 def summary(state: dict) -> dict:
@@ -61,6 +73,42 @@ def valid(values: dict) -> dict:
     if values.get("dco") in ("on", "off"):
         result["dco"] = values["dco"]
     return result
+
+
+def observe(db: Session, node_id: int, state: dict) -> OpenVpnBaseline | None:
+    """First successful observation wins, including concurrent reads by different workers."""
+    row = db.get(OpenVpnBaseline, node_id)
+    if row:
+        return row
+    installed = False
+    values, captured_at = valid(state), utcnow_naive()
+    record = state.get("openvpn_install")
+    if isinstance(record, dict):
+        try:
+            original = valid(Values.model_validate(record.get("values"), strict=True).model_dump())
+            when = datetime.fromisoformat(record["captured_at"])
+            if original and when.tzinfo is None:
+                values, captured_at, installed = original, when, True
+        except (KeyError, TypeError, ValueError):
+            pass  # An unreadable installation record is not proof of installation values.
+    if not values:
+        return None
+    db.execute(
+        insert(OpenVpnBaseline)
+        .values(node_id=node_id, values=values, captured_at=captured_at, installed=installed)
+        .on_conflict_do_nothing(index_elements=["node_id"])
+    )
+    db.commit()
+    return db.get(OpenVpnBaseline, node_id)
+
+
+def before_change(db: Session, node_id: int, adapter) -> bool:
+    baseline = db.get(OpenVpnBaseline, node_id)
+    db.commit()
+    if baseline is None:
+        baseline = observe(db, node_id, adapter.get_openvpn_tuning())
+        db.commit()
+    return baseline is not None
 
 
 def remember(db: Session, node_id: int, state: dict) -> None:
@@ -84,14 +132,21 @@ def comparison(db: Session) -> dict:
     primary = get_adapter_for_node(node)
     peers = [(n.id, n.name, get_adapter_for_node(n)) for n in (get_replica_nodes(db, group) if group else [])]
     db.commit()
-    current = summary(primary.get_openvpn_tuning())
+    state = primary.get_openvpn_tuning()
+    current = summary(state)
+    observed = [(node_id, state)]
     rows = []
     for replica_id, replica_name, adapter in peers:
         try:
-            values = summary(adapter.get_openvpn_tuning())
+            peer_state = adapter.get_openvpn_tuning()
+            values = summary(peer_state)
+            observed.append((replica_id, peer_state))
         except Exception:  # noqa: BLE001 - offline or older agents do not invalidate healthy nodes.
             values = None
         rows.append({"id": replica_id, "name": replica_name, "values": values})
+    for observed_id, observed_state in observed:
+        observe(db, observed_id, observed_state)
+    baseline = db.get(OpenVpnBaseline, node_id)
     return {
         "node_id": node_id,
         "name": name,
@@ -101,6 +156,9 @@ def comparison(db: Session) -> dict:
         "desired": panel,
         "snapshot": checkpoint,
         "captured_at": captured,
+        "baseline": baseline.values if baseline else None,
+        "baseline_at": baseline.captured_at if baseline else None,
+        "baseline_source": ("install" if baseline.installed else "observed") if baseline else None,
     }
 
 
@@ -111,27 +169,64 @@ def restore(db: Session, user: User, payload: SnapshotAction) -> dict:
     adapter = get_adapter_for_node(node)
     group = find_sync_group_for_primary(db, node_id)
     auto = bool(group and is_auto_sync_enabled(group))
-    peers = sorted(n.id for n in get_replica_nodes(db, group)) if group else []
-    if payload.node_id != node_id or peers != sorted(payload.replicas):
+    replicas = get_replica_nodes(db, group) if group else []
+    peers = sorted(n.id for n in replicas)
+    if payload.node_id != node_id or peers != sorted(payload.replicas) or auto != payload.auto:
+        raise HTTPException(409, "Состав узлов изменился. Обновите сравнение.")
+    source = payload.source
+    check_peers = auto and source != "capture"
+    adapters = {n.id: get_adapter_for_node(n) for n in replicas} if check_peers else {}
+    db.commit()
+    observed = []
+    for peer_id, peer in adapters.items():
+        preview = payload.replica_values.get(peer_id)
+        if not preview:
+            raise HTTPException(409, "Реплика недоступна. Обновите сравнение.")
+        try:
+            peer_state = peer.get_openvpn_tuning()
+        except Exception as exc:  # noqa: BLE001 - reject before mutating the primary.
+            raise HTTPException(409, "Реплика недоступна. Обновите сравнение.") from exc
+        if summary(peer_state) != preview.model_dump():
+            raise HTTPException(409, "Значения на реплике изменились. Обновите сравнение.")
+        observed.append((peer_id, peer_state))
+    state = adapter.get_openvpn_tuning()
+    current = summary(state)
+    if current != payload.current.model_dump():
+        raise HTTPException(409, "Значения на узле изменились. Обновите сравнение.")
+    for observed_id, observed_state in [*observed, (node_id, state)]:
+        observe(db, observed_id, observed_state)
+    db.expire_all()
+    node = get_active_node(db)
+    require_ha_primary_for_config_ops(db, node=node)
+    group = find_sync_group_for_primary(db, node_id)
+    latest = sorted(n.id for n in get_replica_nodes(db, group)) if group else []
+    if node.id != node_id or latest != peers or bool(group and is_auto_sync_enabled(group)) != auto:
         raise HTTPException(409, "Состав узлов изменился. Обновите сравнение.")
     row = db.get(OpenVpnCheckpoint, node_id)
-    source = payload.source
+    if source in ("capture", "snapshot") and payload.captured_at != (row.captured_at if row else None):
+        raise HTTPException(409, "Контрольная точка изменилась. Обновите сравнение.")
     expected = getattr(row, source, None) if source in ("snapshot", "desired") else payload.current.model_dump()
+    if source == "baseline":
+        baseline = db.get(OpenVpnBaseline, node_id)
+        expected = baseline.values if baseline else None
     if not expected or valid(expected) != valid(payload.target.model_dump()) or not valid(expected):
         raise HTTPException(409, "Сохранённые значения изменились или недоступны. Обновите сравнение.")
     target = valid(expected)
     db.commit()
-    current = summary(adapter.get_openvpn_tuning())
-    if current != payload.current.model_dump():
-        raise HTTPException(409, "Значения на узле изменились. Обновите сравнение.")
     tasks = []
     if source == "capture":
-        row = db.get(OpenVpnCheckpoint, node_id)
-        if row is None:
-            row = OpenVpnCheckpoint(node_id=node_id)
-            db.add(row)
-        row.snapshot = target
-        row.captured_at = utcnow_naive()
+        # Compare and swap in one statement: a concurrent capture must not overwrite a newer point.
+        point = {"snapshot": target, "captured_at": utcnow_naive()}
+        result = db.execute(
+            insert(OpenVpnCheckpoint)
+            .values(node_id=node_id, **point)
+            .on_conflict_do_update(
+                index_elements=["node_id"], set_=point, where=OpenVpnCheckpoint.captured_at == payload.captured_at
+            )
+        )
+        if not result.rowcount:
+            db.rollback()
+            raise HTTPException(409, "Контрольная точка изменилась. Обновите сравнение.")
         db.commit()
     else:
         if source == "align" and not (auto and peers):
@@ -148,6 +243,10 @@ def restore(db: Session, user: User, payload: SnapshotAction) -> dict:
                     raise HTTPException(502, "MTU применён, но DCO изменить не удалось. Проверьте узел.") from exc
                 raise
         if source != "align":
+            if changes:
+                actual = summary(adapter.get_openvpn_tuning())
+                if any(actual[key] != value for key, value in target.items()):
+                    raise HTTPException(502, "Узел не подтвердил все изменения. Проверьте конфигурацию.")
             remember(db, node_id, target)
         if auto:
             if any(mtu.values()):

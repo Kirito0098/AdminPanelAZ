@@ -38,6 +38,40 @@ const targets = [
 
 type Scope = 'vpn' | 'antizapret'
 
+// Номера зависят от установленного kresd.conf: под 6 встречаются и Comss, и GeoHide.
+// Неизвестные подписи агента оставляем без изменений.
+function preset(label: string) {
+  switch (label) {
+    case 'MSK-IX + NSDI + BI.ZONE + TransTeleCom (по умолчанию, для РФ)':
+    case 'Для России':
+      return { title: 'Для России', hint: 'MSK-IX, NSDI, BI.ZONE и ТТК' }
+    case 'Cloudflare + Quad9 + ControlD + UltraDNS':
+    case 'Международные DNS':
+      return { title: 'Международные DNS', hint: 'Cloudflare, Quad9, Control D и UltraDNS' }
+    case 'Яндекс (EDNS Client Subnet)':
+    case 'Google (EDNS Client Subnet)':
+    case 'Яндекс':
+    case 'Google':
+      return { title: label.split(' ')[0], hint: 'DNS с поддержкой EDNS Client Subnet' }
+    case 'AdGuard (блокировка рекламы и фишинга)':
+    case 'AdGuard':
+      return { title: 'AdGuard', hint: 'Блокировка рекламы и фишинга' }
+    case 'Comss (доп. проксирование)':
+    case 'GeoHide (доп. проксирование)':
+    case 'Comss':
+    case 'GeoHide':
+      return { title: label.split(' ')[0], hint: 'Дополнительное проксирование для части сайтов' }
+    default:
+      return { title: label, hint: undefined }
+  }
+}
+
+function vpnTitle(label: string) {
+  if (label === 'Как у AntiZapret (self-hosted)') return 'Использовать DNS AntiZapret'
+  if (label === 'Cloudflare/Quad9 — разрешает свой DNS в vpn-*') return 'Разрешить свой DNS на клиенте'
+  return label
+}
+
 function dnsAddressErrors(values: string[], ipv6Disabled?: boolean) {
   const seen = new Set<string>()
   return values.map((raw) => {
@@ -116,8 +150,13 @@ export default function DnsServersCard({
   }, [load, activeNodeId, requests])
 
   const choice = draft ?? state
+  const options = (key: Scope) =>
+    state?.[`${key}_options`].map(({ value, label }) => ({
+      value,
+      ...(key === 'antizapret' ? preset(label) : { title: vpnTitle(label), hint: undefined }),
+    }))
   const label = (value: string) =>
-    state?.antizapret_options.find((option) => option.value === value)?.label ?? `Набор ${value}`
+    preset(state?.antizapret_options.find((option) => option.value === value)?.label ?? `Набор ${value}`).title
   function display(cfg: DnsChoice, key: Scope, value = key === 'vpn' ? vpnResolver(cfg) : cfg.antizapret) {
     if (value !== 'custom') return label(value)
     return listFor(cfg, key === 'vpn' && cfg.vpn === '1' ? 'antizapret' : key).join(', ')
@@ -159,9 +198,10 @@ export default function DnsServersCard({
   }
   function askApply() {
     if (!canApply || !state || !choice || !currentAz || !currentVpn) return
-    const vpnLabel = state?.vpn_options.find((option) => option.value === choice.vpn)?.label
+    const vpnLabel = options('vpn')?.find((option) => option.value === choice.vpn)?.title
     confirm({
       title: `Применить DNS на узле «${nodeName}»?`,
+      className: 'z-[110]',
       children: (
         <div className="dn-review">
           <strong>AntiZapret</strong>
@@ -313,37 +353,38 @@ export default function DnsServersCard({
                 <code>{resolver}</code>
               </header>
               <fieldset aria-label={`DNS · ${name}`}>
-                {state[`${key}_options`].map((option) => (
-                  <label key={option.value} className="dn-option">
+                {options(key)?.map(({ value, title, hint }) => (
+                  <label key={value} className="dn-option">
                     <input
                       type="radio"
                       name={key}
-                      value={option.value}
-                      checked={choice[key] === option.value}
+                      value={value}
+                      checked={choice[key] === value}
                       disabled={locked}
                       onChange={() =>
                         change({
                           antizapret: choice.antizapret,
                           vpn: choice.vpn,
                           custom: choice.custom,
-                          [key]: option.value,
+                          [key]: value,
                         })
                       }
                     />
                     <span>
                       <strong>
-                        {option.label}
-                        {(key === 'antizapret' ? currentAz : state.vpn) === option.value && (
+                        {title}
+                        {(key === 'antizapret' ? currentAz : state.vpn) === value && (
                           <em>{key === 'vpn' && mismatch ? 'В setup' : 'Действует'}</em>
                         )}
                       </strong>
+                      {hint && <small>{hint}</small>}
                       {key === 'vpn' && (
                         <small>
-                          {option.value === '1'
+                          {value === '1'
                             ? choice.antizapret === '1'
-                              ? 'Для первого набора сохраняются международные DNS.'
+                              ? `Для первого набора сохраняется вариант «${label('2')}».`
                               : `Итоговый набор — ${display(choice, 'antizapret')}`
-                            : 'Клиенты могут указывать собственный DNS.'}
+                            : `Набор на узле — «${label('2')}».`}
                         </small>
                       )}
                     </span>

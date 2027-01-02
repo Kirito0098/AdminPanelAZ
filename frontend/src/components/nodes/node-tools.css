@@ -6,7 +6,7 @@
 .nx-actions>div{display:flex;align-items:flex-start;align-content:flex-start;gap:7px;flex-wrap:wrap;border:1px solid var(--edge);background:var(--panel);padding:14px;border-radius:13px}
 .nx-actions h4{width:100%;font-size:13px;font-weight:600;margin-bottom:5px}
 .nx-actions .nx-risk h4{color:#ef9661}
-.fl-page .nx-actions button{font-size:12px;min-height:36px;padding:7px 10px}
+.fl-page .nx-actions button{font-size:12px;min-height:36px;padding:7px 10px;max-width:100%;height:auto;white-space:normal}
 .nx-actions button[title="Удалить"]{color:#f07777}
 .fl-page .fl-bulk{padding:14px 16px 0}
 .nx-batch{border-radius:12px 12px 0 0;background:hsl(var(--primary)/.055);padding:13px;border:1px solid hsl(var(--primary)/.25);border-bottom:0}
@@ -17,7 +17,7 @@
 .nx-proxy{padding:16px;margin-top:14px;border:1px solid var(--edge);border-radius:14px;background:var(--panel);display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
 .nx-proxy>*{grid-column:1/-1}
 .nx-proxy>div:has([id^=proxy-link-]),.nx-proxy>div:has([id^=proxy-dest-]){grid-column:auto}
-.nx-proxy input,.nx-proxy button[role=combobox]{background:var(--base);height:40px;border-radius:10px;max-width:100%}
+.nx-proxy input,.nx-proxy button[role=combobox]{background:var(--base);height:40px;border-radius:10px;min-width:0;max-width:100%}
 .nx-proxy [id^=proxy-dest-]{flex:1;min-width:120px}
 .nx-proxy label{font-size:13px}
 .nx-proxy>div:first-child>div>div{background:hsl(var(--muted));color:var(--soft)}

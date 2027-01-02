@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -288,6 +289,53 @@ def test_awg2_install_stream_primary_logs_start_and_finish(db, topology, monkeyp
     assert start["remote_addr"] == "203.0.113.5"
     complete = next(call for call in calls if call["action"] == "awg2_install_complete")
     assert complete["remote_addr"] == "203.0.113.5"
+    assert "outcome=completed;operation_continues=false" in complete["details"]
+
+
+@pytest.mark.parametrize(
+    ("events", "close_early", "expected", "continues"),
+    [
+        ([{"event": "start"}, {"event": "done", "success": True, "return_code": 0}], False, "completed", "false"),
+        ([{"event": "done", "success": False, "return_code": 2}], False, "error", "false"),
+        ([{"event": "error", "detail": "lock busy"}], False, "error", "false"),
+        ([{"event": "error", "code": "node_timeout", "detail": "timeout"}], False, "error", "unknown"),
+        ([{"event": "done", "return_code": 0}], False, "completed", "false"),
+        ([{"event": "done", "success": False}], False, "error", "false"),
+        ([{"event": "done", "return_code": 2}], False, "error", "false"),
+        ([{"event": "done", "success": True, "return_code": 2}], False, "error", "false"),
+        ([{"event": "done"}], False, "unknown", "unknown"),
+        ([{"event": "done", "success": "false"}], False, "unknown", "unknown"),
+        ([{"event": "log", "line": "starting"}], False, "unknown", "unknown"),
+        ([], False, "unknown", "unknown"),
+        ([{"event": "start"}, {"event": "done", "success": True}], True, "cancelled", "true"),
+        ([{"event": "done", "success": True, "return_code": 0}], True, "completed", "false"),
+        ([{"event": "error", "detail": "failed"}], True, "error", "false"),
+    ],
+)
+def test_awg2_install_audit_preserves_sse(db, topology, monkeypatch, events, close_early, expected, continues):
+    primary, _replica, admin = topology
+    calls = _collect_log(monkeypatch)
+    _trusted_proxy_settings(monkeypatch)
+    adapter = SimpleNamespace(awg2_iter_install_stream=lambda *a, **k: iter(events))
+    _wire_install_stream(monkeypatch, db, primary, adapter, admin)
+
+    async def consume():
+        response = awg2_router.awg2_install_stream(
+            request=_StreamRequest(), ticket="ticket", mode="install", preset=None, template=None, mtu=None,
+        )
+        assert response.media_type == "text/event-stream"
+        stream = response.body_iterator
+        try:
+            if close_early:
+                return [await anext(stream)]
+            return [chunk async for chunk in stream]
+        finally:
+            await stream.aclose()
+
+    chunks = asyncio.run(consume())
+    assert chunks == [f"data: {json.dumps(event)}\n\n" for event in (events[:1] if close_early else events)]
+    assert [call["action"] for call in calls] == ["awg2_install", "awg2_install_complete"]
+    assert f"outcome={expected};operation_continues={continues}" in calls[-1]["details"]
 
 
 def test_awg2_install_stream_access_revoked_logs_outcome_and_continues(db, topology, monkeypatch):

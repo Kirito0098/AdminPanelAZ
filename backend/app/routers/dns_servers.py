@@ -13,7 +13,8 @@ from app.database import get_db
 from app.models import User
 from app.schemas import DnsServersStateOut, DnsServersUpdate
 from app.services.action_log import log_action
-from app.services.node_manager import get_active_adapter, get_active_node
+from app.services.dns_restore import remember_dns, replica_choice, show_saved_dns
+from app.services.node_manager import get_active_node, get_adapter_for_node
 from app.services.node_sync.groups import require_ha_primary_for_config_ops
 from app.services.node_sync.replica_apply import enqueue_replica_apply
 
@@ -32,7 +33,11 @@ def _proxy_node_error() -> HTTPException:
 @router.get("", response_model=DnsServersStateOut)
 def get_dns_servers(db: Session = Depends(get_db), _: User = Depends(require_admin)):
     try:
-        state = get_active_adapter(db).get_dns_servers()
+        node = get_active_node(db)
+        adapter = get_adapter_for_node(node)
+        db.commit()
+        state = adapter.get_dns_servers()
+        show_saved_dns(db, node, state)
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
     return DnsServersStateOut(**state)
@@ -44,17 +49,19 @@ def apply_dns_servers(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    require_ha_primary_for_config_ops(db)
     node = get_active_node(db)
+    require_ha_primary_for_config_ops(db, node=node)
     try:
-        result: dict[str, Any] = get_active_adapter(db).apply_dns_servers(
-            **payload.model_dump(exclude_none=True)
-        )
+        adapter = get_adapter_for_node(node)
+        db.commit()
+        params = payload.model_dump(exclude_none=True)
+        result: dict[str, Any] = adapter.apply_dns_servers(**params)
+        remember_dns(db, node, params, result)
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
 
     result["warnings"] = [*(result.get("warnings") or [])]
-    replica_task_id = _replicate_to_replicas(db, node.id, payload)
+    replica_task_id = _replicate_to_replicas(db, node.id, payload, result)
     log_action(
         db,
         action="dns_servers_choice",
@@ -68,11 +75,11 @@ def apply_dns_servers(
     return DnsServersStateOut(**{**result, "ha_task_id": replica_task_id})
 
 
-def _replicate_to_replicas(db: Session, node_id: int, payload: DnsServersUpdate) -> str | None:
+def _replicate_to_replicas(db: Session, node_id: int, payload: DnsServersUpdate, result: dict) -> str | None:
     """DNS на репликах — фоновой задачей; kresd.conf не входит в файловую синхронизацию."""
     return enqueue_replica_apply(
         db,
         node_id,
         "dns_servers",
-        payload.model_dump(exclude_none=True),
+        replica_choice(payload.model_dump(exclude_none=True), result),
     )

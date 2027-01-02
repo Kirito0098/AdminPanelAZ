@@ -214,7 +214,7 @@ def rolling_node_update(
             user_id=admin.id,
             username=admin.username,
             remote_addr=ip_restriction_service.get_client_ip(request),
-            details=f"nodes={','.join(str(x) for x in payload.node_ids)}",
+            details=f"task_id={task_id}, nodes={','.join(str(x) for x in payload.node_ids)}",
         )
 
     return background_task_service.build_accepted_payload(
@@ -903,9 +903,10 @@ def _require_proxy_node(node_id: int, db: Session) -> Node:
 
 
 def _sync_destination_ip(node: Node, status_payload: dict, db: Session) -> None:
-    dest = status_payload.get("destination_ip") if isinstance(status_payload, dict) else None
-    if dest is None:
+    # Older agents may omit the field. An explicit null means no destination was detected.
+    if not isinstance(status_payload, dict) or "destination_ip" not in status_payload:
         return
+    dest = status_payload["destination_ip"]
     if getattr(node, "destination_ip", None) == dest:
         return
     node.destination_ip = dest
@@ -917,6 +918,7 @@ def _sync_destination_ip(node: Node, status_payload: dict, db: Session) -> None:
 
 def _proxy_status_response(node: Node, *, sync: bool, db: Session) -> ProxyStatusResponse:
     adapter = get_proxy_adapter(node)
+    db.commit()
     payload = adapter.proxy_status()
     if sync:
         _sync_destination_ip(node, payload, db)
@@ -924,6 +926,7 @@ def _proxy_status_response(node: Node, *, sync: bool, db: Session) -> ProxyStatu
         installed=bool(payload.get("installed")),
         destination_ip=payload.get("destination_ip"),
         detail=payload.get("detail"),
+        warn=payload.get("warn") if isinstance(payload.get("warn"), str) else None,
     )
 
 
@@ -969,15 +972,14 @@ def put_proxy_destination(
         ) from exc
 
     adapter = get_proxy_adapter(node)
+    db.commit()
     status_payload = adapter.set_destination(destination_ip)
+    actual = status_payload.get("destination_ip")
     _sync_destination_ip(node, status_payload, db)
-    # Always persist requested IP on success (agent may return same status shape).
-    if getattr(node, "destination_ip", None) != destination_ip:
-        node.destination_ip = destination_ip
-        node.updated_at = datetime.utcnow()
-        db.add(node)
-        db.commit()
-        db.refresh(node)
+    problem = (
+        actual != destination_ip or not status_payload.get("installed")
+        or status_payload.get("persisted") is False or status_payload.get("warn")
+    )
     if settings.audit_log_enabled:
         log_action(
             db,
@@ -985,11 +987,14 @@ def put_proxy_destination(
             user_id=admin.id,
             username=admin.username,
             remote_addr=ip_restriction_service.get_client_ip(request),
-            details=f"node_id={node_id} destination_ip={destination_ip}",
+            details=(
+                f"outcome={'error' if problem else 'ok'}, node_id={node_id} requested_ip={destination_ip} "
+                f"destination_ip={status_payload.get('destination_ip', 'unknown') or 'null'}"
+            ),
         )
     return ProxyStatusResponse(
         installed=bool(status_payload.get("installed")),
-        destination_ip=status_payload.get("destination_ip"),
+        destination_ip=actual,
         detail=status_payload.get("detail"),
         persisted=status_payload.get("persisted") if isinstance(status_payload.get("persisted"), bool) else None,
         warn=status_payload.get("warn") if isinstance(status_payload.get("warn"), str) else None,
@@ -1133,12 +1138,17 @@ def preflight_node_transport(
     )
 
 
+def _require_vpn_node(db: Session, node_id: int) -> Node:
+    node = _get_node_or_404(node_id, db)
+    if node.node_kind != NODE_KIND_VPN:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="VPN-узел не найден")
+    return node
+
+
 @router.get("/{node_id}/remote-hosts", response_model=NodeRemoteHostsResponse)
 def get_remote_hosts(node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
     _require_openvpn_module()
-    node = db.query(Node).filter(Node.id == node_id).first()
-    if not node:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    node = _require_vpn_node(db, node_id)
     return NodeRemoteHostsResponse(
         hosts=parse_hosts_json(node.openvpn_remote_hosts),
         apply_to_wireguard=node.wireguard_use_first_remote,
@@ -1155,9 +1165,7 @@ def put_remote_hosts(
 ):
     _require_openvpn_module()
     _require_nodes_module(db)
-    node = db.query(Node).filter(Node.id == node_id).first()
-    if not node:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    node = _require_vpn_node(db, node_id)
     require_ha_primary_for_config_ops(db, node=node)
     try:
         hosts = normalize_hosts(payload.hosts)
@@ -1182,7 +1190,7 @@ def put_remote_hosts(
             user_id=admin.id,
             username=admin.username,
             remote_addr=ip_restriction_service.get_client_ip(request),
-            details=f"node_id={node_id} hosts={hosts}",
+            details=f"outcome={'error' if warnings else 'ok'}, node_id={node_id} hosts={hosts}",
         )
     return NodeRemoteHostsResponse(
         hosts=hosts,
@@ -1204,9 +1212,7 @@ def allow_first_remote_host(
     """Append the first saved remote host to allow-ips.txt on the VPN node."""
     _require_openvpn_module()
     _require_nodes_module(db)
-    node = db.query(Node).filter(Node.id == node_id).first()
-    if not node:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    node = _require_vpn_node(db, node_id)
     require_ha_primary_for_config_ops(db, node=node)
     hosts = parse_hosts_json(node.openvpn_remote_hosts)
     if not hosts:
@@ -1256,9 +1262,7 @@ def get_openvpn_multihome(
     node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)
 ):
     _require_openvpn_module()
-    node = db.query(Node).filter(Node.id == node_id).first()
-    if not node:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    node = _require_vpn_node(db, node_id)
     _detach_node_for_network(db, node)
     warnings: list[str] = []
     on_disk: bool | None = None
@@ -1287,9 +1291,7 @@ def put_openvpn_multihome(
 ):
     _require_openvpn_module()
     _require_nodes_module(db)
-    node = db.query(Node).filter(Node.id == node_id).first()
-    if not node:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Узел не найден")
+    node = _require_vpn_node(db, node_id)
     require_ha_primary_for_config_ops(db, node=node)
     enabled = payload.enabled
     node.openvpn_multihome = enabled
@@ -1330,7 +1332,7 @@ def put_openvpn_multihome(
             user_id=admin.id,
             username=admin.username,
             remote_addr=ip_restriction_service.get_client_ip(request),
-            details=f"node_id={node_id} enabled={enabled}",
+            details=f"outcome={'error' if warnings else 'ok'}, node_id={node_id} enabled={enabled}",
         )
     return NodeOpenVpnMultihomeResponse(enabled=enabled, on_disk=on_disk, warnings=warnings)
 

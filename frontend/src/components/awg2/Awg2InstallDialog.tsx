@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
+import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useNotifications } from '@/context/NotificationContext'
 import { AWG2_PRESETS, AWG2_TEMPLATES } from './utils'
@@ -31,6 +32,9 @@ export function isStreamStalled(lastEventAt: number, now: number, timeoutMs = AW
 interface Awg2InstallDialogProps {
   mode: 'install' | 'update'
   triggerLabel: string
+  nodeId?: number | null
+  nodeLabel?: string
+  portsSupported?: boolean
   triggerVariant?: ButtonProps['variant']
   /** HA replica: установка/обновление слоя недоступны. */
   disabled?: boolean
@@ -40,11 +44,19 @@ interface Awg2InstallDialogProps {
 export default function Awg2InstallDialog({
   mode,
   triggerLabel,
+  nodeId,
+  nodeLabel,
+  portsSupported = false,
   triggerVariant = 'default',
   disabled = false,
   onCompleted,
 }: Awg2InstallDialogProps) {
-  const { success, error: notifyError } = useNotifications()
+  const { success } = useNotifications()
+  const [azPort, setAzPort] = useState('')
+  const [vpnPort, setVpnPort] = useState('')
+  const manual = mode === 'install' && portsSupported && Boolean(azPort || vpnPort)
+  const invalid = manual && (Number(azPort) === Number(vpnPort) ||
+    [azPort, vpnPort].some((p) => !/^\d{4,5}$/.test(p) || Number(p) < 1024 || Number(p) > 65535))
   const streamRef = useRef<StreamHandle | null>(null)
   const [open, setOpen] = useState(false)
   const [running, setRunning] = useState(false)
@@ -55,6 +67,11 @@ export default function Awg2InstallDialog({
   const [finished, setFinished] = useState<{ success: boolean; returnCode?: number | null } | null>(null)
   const [stalled, setStalled] = useState(false)
   const lastEventAtRef = useRef(Date.now())
+  const errorRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (lastError || finished?.success === false) errorRef.current?.focus()
+  }, [lastError, finished])
 
   const closeStream = useCallback(() => {
     streamRef.current?.close()
@@ -75,6 +92,8 @@ export default function Awg2InstallDialog({
       setLastError(null)
       setFinished(null)
       setLogLines([])
+      setAzPort('')
+      setVpnPort('')
     }
   }
 
@@ -87,6 +106,7 @@ export default function Awg2InstallDialog({
   }, [running])
 
   const handleStart = () => {
+    if (invalid || disabled || running || finished?.success) return
     closeStream()
     setLastError(null)
     setFinished(null)
@@ -99,12 +119,15 @@ export default function Awg2InstallDialog({
       mode === 'install'
         ? {
             mode,
+            expectedNodeId: nodeId,
+            ports: manual ? [Number(azPort), Number(vpnPort)] : undefined,
             preset,
             template,
           }
-        : { mode },
+        : { mode, expectedNodeId: nodeId },
       (event) => {
         lastEventAtRef.current = Date.now()
+        setStalled(false)
         if (event.event === 'start') {
           const argv = event.argv
           if (argv?.length) {
@@ -124,10 +147,8 @@ export default function Awg2InstallDialog({
           setRunning(false)
           setFinished({ success: event.success, returnCode: event.return_code })
           if (event.success) {
-            success(mode === 'install' ? 'AWG 2.0 успешно установлен' : 'AWG 2.0 успешно обновлён')
+            if (mode === 'install') success('AWG 2.0 успешно установлен')
             onCompleted?.()
-          } else {
-            notifyError(`Операция завершилась с кодом ${event.return_code ?? '—'}`)
           }
           return
         }
@@ -135,14 +156,13 @@ export default function Awg2InstallDialog({
           closeStream()
           setRunning(false)
           setLastError(event.detail || 'Ошибка потока AWG 2.0')
-          notifyError(event.detail || 'Ошибка потока AWG 2.0')
         }
       },
       (message) => {
         closeStream()
+        setStalled(false)
         setRunning(false)
         setLastError(message)
-        notifyError(message)
       },
     )
   }
@@ -160,16 +180,30 @@ export default function Awg2InstallDialog({
             <DialogTitle>{mode === 'install' ? 'Установить AWG 2.0 из панели' : 'Обновить слой AWG 2.0'}</DialogTitle>
             <DialogDescription>
               {mode === 'install'
-                ? 'Панель запускает upstream install.sh на активном узле и показывает live-лог выполнения.'
-                : 'Панель запускает обновление слоя на активном узле и показывает live-лог выполнения.'}
+                ? 'Базовую установку AntiZapret и перезагрузку выполняйте по SSH.'
+                : 'Профили и UDP-порты сохранятся. Реплики обновляются отдельно.'}
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4">
-            <SettingsAlert variant="warning" title="Только через SSH">
-              Перезагрузка узла и базовая установка AntiZapret остаются только в SSH. Панель не запускает базовую
-              установку.
-            </SettingsAlert>
+          <div className="space-y-4 [overflow-wrap:anywhere]">
+            {nodeLabel && <p className="text-sm">Только этот узел: <strong>{nodeLabel}</strong></p>}
+            {mode === 'install' && (portsSupported ? (
+              <fieldset className="aw-ports space-y-2" disabled={running}>
+                <legend className="text-sm font-medium">UDP-порты</legend>
+                <p className="text-sm text-muted-foreground">Оставьте оба поля пустыми для автоматического выбора.</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <Label className="grid min-w-0 gap-2">AntiZapret
+                    <Input inputMode="numeric" placeholder="Авто" value={azPort}
+                      onChange={(e) => setAzPort(e.target.value)} />
+                  </Label>
+                  <Label className="grid min-w-0 gap-2">VPN
+                    <Input inputMode="numeric" placeholder="Авто" value={vpnPort}
+                      onChange={(e) => setVpnPort(e.target.value)} />
+                  </Label>
+                </div>
+                {invalid && <p role="alert" className="text-sm text-destructive">Укажите два разных порта от 1024 до 65535.</p>}
+              </fieldset>
+            ) : <p className="text-sm">Порты выберет установщик. Для ручного выбора обновите агент узла.</p>)}
 
             {mode === 'install' && (
               <div className="grid gap-3 sm:grid-cols-2">
@@ -213,10 +247,12 @@ export default function Awg2InstallDialog({
               </SettingsAlert>
             )}
 
-            {lastError && (
-              <SettingsAlert variant="danger" title="Ошибка">
-                {lastError}
-              </SettingsAlert>
+            {(lastError || finished?.success === false) && (
+              <div ref={errorRef} tabIndex={-1} role="alert">
+                <SettingsAlert variant="danger" title="Ошибка">
+                  {lastError || `Операция завершилась с кодом ${finished?.returnCode ?? '—'}`}
+                </SettingsAlert>
+              </div>
             )}
 
             {finished?.success && (
@@ -226,12 +262,7 @@ export default function Awg2InstallDialog({
             )}
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-medium">Лог выполнения</p>
-                {finished && !finished.success && (
-                  <span className="text-xs text-destructive">Код завершения: {finished.returnCode ?? '—'}</span>
-                )}
-              </div>
+              <p className="text-sm font-medium">Лог выполнения</p>
               <pre className="aw-log overflow-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
                 {logLines.length > 0
                   ? logLines.join('\n')
@@ -252,15 +283,11 @@ export default function Awg2InstallDialog({
               type="button"
               variant="outline"
               disabled={running && !stalled}
-              onClick={() => {
-                if (running) closeStream()
-                setRunning(false)
-                setOpen(false)
-              }}
+              onClick={() => handleOpenChange(false)}
             >
               Закрыть
             </Button>
-            <Button type="button" disabled={running} onClick={handleStart}>
+            <Button type="button" disabled={running || invalid || disabled || finished?.success} onClick={handleStart}>
               {running ? (
                 <>
                   <Loader2 className="animate-spin" />

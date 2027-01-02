@@ -34,11 +34,16 @@ export default function Awg2InstallPrompt({
         по SSH.
       </p>
       {!!health?.missing_components?.length && <p>Отсутствуют {health.missing_components.join(', ')}</p>}
+      {health?.ports_pinned && <p>На узле уже есть services.env. Проверьте неполную установку по SSH.</p>}
       <div className="aw-buttons">
         <Awg2InstallDialog
+          key={health?.node_id}
+          nodeLabel={nodeLabel}
+          nodeId={health?.node_id}
+          portsSupported={health?.install_ports_supported}
           mode="install"
           triggerLabel="Установить из панели"
-          disabled={readonly}
+          disabled={readonly || health?.ports_pinned}
           onCompleted={onInstalled}
         />
         <Button variant="outline" size="sm" asChild>

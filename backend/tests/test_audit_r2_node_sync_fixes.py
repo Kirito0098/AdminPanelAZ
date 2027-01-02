@@ -59,6 +59,7 @@ from app.services.node_sync import (
     verify,
 )
 from app.services.openvpn_pki import ProfileValidationResult
+from app.services.openvpn_comparison import OpenVpnBaseline
 from app.services.access_policy import AccessPolicyService
 
 
@@ -219,6 +220,7 @@ def test_replica_apply_late_warning_does_not_overwrite_newer_sync(db, monkeypatc
 
     monkeypatch.setattr(background_task_service, "enqueue_background_task", fake_enqueue)
     adapter = MagicMock()
+    adapter.get_openvpn_tuning.return_value = {"dco": "off"}
     adapter.apply_dco.side_effect = RuntimeError("late replica warning")
     monkeypatch.setattr(replica_apply, "get_adapter_for_node", lambda _node: adapter)
 
@@ -232,8 +234,10 @@ def test_replica_apply_late_warning_does_not_overwrite_newer_sync(db, monkeypatc
 
     result = captured["callable"]()
 
+    adapter.apply_dco.assert_called_once_with(True)
     assert result["success"] is False
     with factory() as fresh:
+        assert fresh.get(OpenVpnBaseline, replica.id).values["dco"] == "off"
         g = fresh.get(NodeSyncGroup, group.id)
         assert g.sync_status == SyncStatus.synced
         assert g.last_sync_error is None
@@ -253,6 +257,7 @@ def test_replica_apply_warnings_mark_group_failed(db, monkeypatch):
 
     monkeypatch.setattr(background_task_service, "enqueue_background_task", fake_enqueue)
     adapter = MagicMock()
+    adapter.get_openvpn_tuning.return_value = {"dco": "off"}
     adapter.apply_dco.return_value = {
         "success": True,
         "warnings": ["warn-200"],

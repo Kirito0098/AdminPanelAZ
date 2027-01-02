@@ -4,7 +4,9 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NodesPage from '@/pages/NodesPage'
 import { RouteCheck, type RouteReport } from '@/components/nodes/Fleet'
-import type { BackgroundTask, Node, NodeSyncGroup } from '@/types'
+import { loadReports, saveReport } from '@/components/nodes/routeReports'
+import { routeTarget } from '@/components/nodes/infrastructure'
+import type { BackgroundTask, Node, NodeSyncGroup, User } from '@/types'
 
 const api = vi.hoisted(() => ({
   ApiError: class ApiError extends Error {
@@ -255,6 +257,17 @@ describe('NodesPage: массовое включение mTLS проверяет
 })
 
 describe('NodesPage: ошибка загрузки списка узлов', () => {
+  it('показывает отказ HA один раз и сохраняет доступный список узлов', async () => {
+    nodeCtx.nodes = [makeNode({ id: 1, name: 'node-alpha' })]
+    nodeCtx.syncGroupsError = 'HA unavailable'
+    nodeCtx.refreshSyncGroups.mockRejectedValue(new api.ApiError(nodeCtx.syncGroupsError, 503))
+
+    renderPage()
+
+    expect(await screen.findByText('node-alpha')).toBeTruthy()
+    expect(screen.getAllByText('HA unavailable')).toHaveLength(1)
+  })
+
   it('показывает ошибку с «Повторить», а не пустое состояние «Нет узлов»', async () => {
     nodeCtx.refreshNodes.mockRejectedValue(new api.ApiError('Список узлов недоступен', 502))
 
@@ -479,4 +492,48 @@ it('records a failed HA replica separately from primary health and the last succ
   const { checks } = report.mock.calls[0][0]
   expect(checks.map((item) => item.result)).toEqual(['ok', 'error', 'ok'])
   expect(checks[1].detail).toContain('qa-failure')
+})
+
+it('retains the original failure after recovery, scoped to the administrator and entry node', async () => {
+  const admin = { id: 10, username: 'operator' } as User
+  const primary = makeNode({ created_at: '2026-10-10', name: 'vpn' })
+  const replica = makeNode({ id: 2, name: 'secondary' })
+  const group = {
+    name: 'pair', primary_node_id: 1, replica_node_ids: [2], sync_status: 'failed',
+    ready: false, last_sync_error: 'secret-ha',
+  } as NodeSyncGroup
+  api.checkNodeHealth.mockResolvedValueOnce({ status: 'online', health: {} })
+    .mockResolvedValueOnce({ status: 'offline', health: { error_code: 'node_timeout', last_error: 'secret-key' } })
+  const check = () => (
+    <RouteCheck groupsKnown nodes={[primary, replica]} groups={[group]} active={primary}
+      close={vi.fn()} refresh={vi.fn()} onReport={(report) => saveReport(admin, report)} />
+  )
+  const view = render(check())
+  const start = () => fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Проверить/ }))
+  start()
+  await waitFor(() => expect(loadReports(admin, primary)).toHaveLength(1))
+  const first = loadReports(admin, primary)[0]
+  expect(first.checks.map((c) => c.result)).toEqual(['ok', 'error', 'error'])
+  expect(JSON.stringify(first)).not.toContain('secret-')
+  group.sync_status = 'synced'
+  group.ready = true
+  view.rerender(check())
+  start()
+  await waitFor(() => expect(loadReports(admin, primary)).toHaveLength(2))
+  view.unmount()
+  const stored = loadReports(admin, primary)
+  expect(stored[1]).toEqual(first)
+  expect(stored[0].checks.map((c) => c.result)).toEqual(['ok', 'ok', 'ok'])
+  expect(loadReports({ ...admin, id: 11 }, primary)).toEqual([])
+  expect(loadReports(admin, { ...primary, id: 3 })).toEqual([])
+  expect(loadReports(admin, { ...primary, created_at: '2026-11-11' })).toEqual([])
+})
+
+it('does not infer traffic from a monitoring link, DNS or an ambiguous IP', () => {
+  const proxy = makeNode({ id: 3, node_kind: 'proxy', destination_ip: '192.0.2.2', linked_vpn_node_id: 1 })
+  const observed = makeNode({ id: 1, host: 'vpn.example.org' })
+  const target = makeNode({ id: 2, metadata: { server_ip: '192.0.2.2' } })
+  expect(routeTarget(proxy, [observed])).toBeNull()
+  expect(routeTarget(proxy, [observed, target])).toBe(target)
+  expect(routeTarget(proxy, [{ ...observed, host: '192.0.2.2' }, target])).toBeNull()
 })

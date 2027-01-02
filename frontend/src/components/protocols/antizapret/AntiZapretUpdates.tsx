@@ -47,7 +47,7 @@ export default function UpdateStatus({ id, name, disabled, blocked, onBusy }: {
     if (busy || disabled || blocked || running) return
     setBusy(true)
     try {
-      const task = await runDoall()
+      const task = await runDoall({ node_id: id, backup_before_update: false })
       open(null)
       retry(n => n + 1)
       trackBackgroundTask(task.task_id, {

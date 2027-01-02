@@ -5,7 +5,11 @@ import type { Node, ProxyStatusResponse } from '@/types'
 
 /** Строка прокси в списке узлов; настройка целиком живёт в разделе «Прокси». */
 export default function ProxyDestinationLine({ node }: { node: Node }) {
-  const [status, setStatus] = useState<ProxyStatusResponse | null>(null)
+  return <Destination key={`${node.id}:${node.host}:${node.port}`} node={node} />
+}
+
+function Destination({ node }: { node: Node }) {
+  const [status, setStatus] = useState<ProxyStatusResponse | null>()
 
   useEffect(() => {
     let cancelled = false
@@ -13,8 +17,9 @@ export default function ProxyDestinationLine({ node }: { node: Node }) {
       .then((payload) => {
         if (!cancelled) setStatus(payload)
       })
-      // Агент не ответил: остаётся сохранённый адрес, причину показывает статус узла.
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled) setStatus(null)
+      })
     return () => {
       cancelled = true
     }
@@ -22,9 +27,18 @@ export default function ProxyDestinationLine({ node }: { node: Node }) {
 
   return (
     <p className="flex flex-wrap items-center gap-x-2 text-xs font-normal text-muted-foreground">
-      <span>
+      <span role="status">
         DESTINATION{' '}
-        <span className="font-mono">{status?.destination_ip ?? node.destination_ip ?? '—'}</span>
+        {status === undefined ? (
+          'Проверяем…'
+        ) : status === null ? (
+          <span className="text-amber-700 dark:text-amber-300">
+            Статус недоступен
+            {node.destination_ip && <> · устаревшие данные: <code>{node.destination_ip}</code></>}
+          </span>
+        ) : (
+          <span className="font-mono">{status.destination_ip || 'Не настроено'}</span>
+        )}
       </span>
       {status?.installed === false && (
         <span className="text-amber-700 dark:text-amber-300">proxy.sh не найден</span>

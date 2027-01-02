@@ -8,6 +8,10 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 export LOG="$TMP/calls.log"
+export BACKEND_DIR="$TMP/backend" VENV_DIR="$TMP/venv"
+export ENV_FILE="$BACKEND_DIR/.env" NODE_ENV_FILE="$BACKEND_DIR/node_agent.env"
+mkdir -p "$BACKEND_DIR"
+touch "$ENV_FILE" "$NODE_ENV_FILE"
 
 FNS="$(for fn in run_install_flow restart_services_after_nginx; do
   sed -n "/^${fn}() {/,/^}/p" "$ROOT_DIR/install.sh"

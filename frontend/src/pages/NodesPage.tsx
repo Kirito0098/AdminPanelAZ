@@ -1,6 +1,7 @@
 import '@/components/nodes/infrastructure.css'
 import '@/components/nodes/node-tools.css'
 import { FleetNav, FleetOverview, RouteCheck, type RouteReport } from '@/components/nodes/Fleet'
+import { loadReports, saveReport } from '@/components/nodes/routeReports'
 import { Topology } from '@/components/nodes/Topology'
 import FleetHistory from '@/components/nodes/FleetHistory'
 import { fleetTabs, type FleetTab } from '@/components/nodes/infrastructure'
@@ -151,7 +152,7 @@ export default function NodesPage() {
   const { isEnabled, features } = useFeatureModules()
   if (user?.role !== 'admin') return <Navigate to="/" replace />
   if (!isEnabled('nodes')) return features.proxy_nodes === true ? <ProxyHubView /> : <Navigate to="/" replace />
-  return <Infrastructure />
+  return <Infrastructure key={JSON.stringify([user.id, user.username])} />
 }
 
 function Infrastructure() {
@@ -176,7 +177,7 @@ function Infrastructure() {
   // Default-off toggle: treat missing key as disabled (isEnabled() falls back to true).
   const proxyNodesEnabled = features.proxy_nodes === true
   const nodes = proxyNodesEnabled ? rawNodes : rawNodes.filter((n) => !isProxyNode(n))
-  const [reports, setReports] = useState<RouteReport[]>([])
+  const [reports, setReports] = useState<Record<number, RouteReport[]>>({})
   const historyEnabled = isEnabled('action_logs')
   const [params, setParams] = useSearchParams()
   const [query, setQuery] = useState('')
@@ -301,7 +302,9 @@ function Infrastructure() {
   const reloadNodes = useCallback(async () => {
     setRefreshing(true)
     try {
-      await Promise.all([refreshNodes(), refreshSyncGroups()])
+      // Ошибку HA отдельно показывает syncGroupsError из NodeContext.
+      const [list] = await Promise.allSettled([refreshNodes(), refreshSyncGroups()])
+      if (list.status === 'rejected') throw list.reason
       setNodesError(null)
     } catch (err) {
       setNodesError(err instanceof ApiError ? err.message : 'Не удалось загрузить список узлов')
@@ -1167,6 +1170,9 @@ function Infrastructure() {
       {syncGroupsError && view !== 'ha' && (
         <SettingsAlert variant="warning" title="Не удалось обновить HA-группы">
           {syncGroupsError}
+          <Button variant="outline" size="sm" disabled={refreshing} onClick={() => void reloadNodes()}>
+            Повторить
+          </Button>
         </SettingsAlert>
       )}
       {loading && view !== 'nodes' && view !== 'proxy' && <Spinner label="Загрузка узлов…" />}
@@ -1180,7 +1186,12 @@ function Infrastructure() {
       {diagnose && !loading && (
         <RouteCheck
           groupsKnown={syncGroupsLoaded && !syncGroupsError}
-          onReport={report => setReports(prev=>[report,...prev.slice(0,99)])}
+          onReport={(report) => {
+            if (!historyEnabled) return
+            const result = saveReport(user, report)
+            if (!result.saved) warning('Браузер не сохранил отчёт. После перезагрузки он будет недоступен.')
+            setReports((prev) => ({ ...prev, [report.nodeId]: result.reports }))
+          }}
           nodes={nodes}
           groups={syncGroups}
           active={activeNode}
@@ -1196,7 +1207,17 @@ function Infrastructure() {
         !loading &&
         !syncGroupsError &&
         (syncGroupsLoaded ? <Topology {...fleet} /> : <Spinner label="Проверка состава HA-групп…" />)}
-      {view === 'history' && <FleetHistory refreshing={refreshing} reports={reports} nodes={nodes} />}
+      {view === 'history' && (
+        <FleetHistory
+          refreshing={refreshing}
+          reports={nodes.flatMap((node) =>
+            reports[node.id]?.[0]?.createdAt === node.created_at && reports[node.id]
+              ? reports[node.id]
+              : loadReports(user, node),
+          )}
+          nodes={nodes}
+        />
+      )}
       {view === 'settings' && (
         <div className="fl-settings">
           {showMtlsStatus && mtlsStatus && <MtlsCaStatusAlert status={mtlsStatus} />}

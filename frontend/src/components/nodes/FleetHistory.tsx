@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getActionLogs } from '@/api/client'
 import { actionLogLabel } from '@/lib/actionLogLabels'
-import { formatDateTime } from '@/lib/datetime'
+import { formatDateTime, parseTimestamp } from '@/lib/datetime'
 import type { ActionLogEntry, Node } from '@/types'
 import { Input } from '@/components/ui/input'
 import Spinner from '@/components/ui/Spinner'
@@ -9,9 +9,10 @@ import LoadError from '@/components/shared/LoadError'
 
 import AppDialog from '@/components/shared/AppDialog'
 import { ReportLines, type RouteReport } from './Fleet'
+import { reportLimit } from './routeReports'
 import { Button } from '@/components/ui/button'
 
-const outcomes = { ok: 'Успешно', error: 'Проблема', unknown: 'Нет данных' }
+const outcomes = { ok: 'Успешно', error: 'Проблема', pending: 'В работе', unknown: 'Нет данных' }
 type Outcome = keyof typeof outcomes
 
 function logObject(details: string, nodes: Node[]) {
@@ -75,10 +76,12 @@ export default function FleetHistory({
     action: actionLogLabel(item.action),
     title: actionLogLabel(item.action) + ' · ' + (item.username || 'Система'),
     detail: item.details || '',
-    result: 'unknown' as Outcome,
+    result: item.outcome ?? 'unknown',
     report: null,
   }))
-  const all = [...checks, ...log]
+  const all = [...checks, ...log].sort((a, b) =>
+    (parseTimestamp(b.at)?.getTime() ?? 0) - (parseTimestamp(a.at)?.getTime() ?? 0),
+  )
   const items = all.filter(
     (row) =>
       (!object || object === row.name) &&
@@ -90,8 +93,8 @@ export default function FleetHistory({
     <section className="fl-box space-y-3 fi-history">
       <h2>История действий · {items.length}</h2>
       <p className="text-sm text-muted-foreground">
-        Проверки маршрутов за время просмотра страницы и события из последних 100 записей журнала. Журнал не сообщает
-        результат операции.
+        В этом браузере хранится до {reportLimit} проверок для каждой точки входа. События панели — из последних
+        100 записей журнала. «Нет данных» означает, что итог не подтверждён.
       </p>
       <div className="fi-history-controls">
         <select aria-label="Объект" value={object} onChange={(e) => setObject(e.target.value)}>
@@ -158,7 +161,7 @@ export default function FleetHistory({
               <small>Подробнее</small>
             </button>
           ) : (
-            <small>Нет данных</small>
+            <small data-result={row.result}>{outcomes[row.result]}</small>
           )}
         </div>
       ))}
@@ -167,12 +170,13 @@ export default function FleetHistory({
         <AppDialog
           open
           size="md"
-          title={'Проверка маршрута · ' + selected.path}
+          title="Проверка маршрута"
           description={'На момент проверки · ' + formatDateTime(selected.at)}
           onOpenChange={(open) => {
             if (!open) select(null)
           }}
         >
+          <p className="mb-3 text-sm [overflow-wrap:anywhere]">{selected.path}</p>
           <ReportLines checks={selected.checks} />
         </AppDialog>
       )}

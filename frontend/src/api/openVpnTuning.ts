@@ -51,6 +51,9 @@ export interface OpenVpnComparison {
   auto: boolean
   captured_at: string | null
   snapshot: OpenVpnValues | null
+  baseline: OpenVpnValues | null
+  baseline_at: string | null
+  baseline_source: 'install' | 'observed' | null
   desired: OpenVpnValues | null
   replicas: { id: number; name: string; values: OpenVpnValues | null }[]
 }
@@ -59,13 +62,15 @@ export function getOpenVpnComparison() {
 }
 export function applyOpenVpnSnapshot(
   data: OpenVpnComparison,
-  source: 'snapshot' | 'desired' | 'align' | 'capture',
+  source: 'snapshot' | 'desired' | 'align' | 'capture' | 'baseline',
   target: OpenVpnValues,
 ) {
   return apiFetch<{ tasks: string[] }>('/openvpn-tuning/snapshot', {
     method: 'PUT',
     body: JSON.stringify({
       node_id: data.node_id, current: data.current, replicas: data.replicas.map(r => r.id), source, target,
+      auto: data.auto, captured_at: data.captured_at,
+      replica_values: Object.fromEntries(data.replicas.map(r => [r.id, r.values])),
     }),
   })
 }

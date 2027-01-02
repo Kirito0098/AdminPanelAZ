@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
+import { useLatestRequest } from '@/hooks/useLatestRequest'
 import {
   PROXY_LINK_NONE,
   linkedVpnNodeIdFromSelectorValue,
@@ -18,6 +19,7 @@ import {
 } from '@/lib/proxyLinkTarget'
 import type { Node, NodeSyncGroup, ProxyStatusResponse } from '@/types'
 import { AZ_PROXY_SH_DOCS_URL } from '@/lib/docsUrls'
+import { routeTarget } from './infrastructure'
 
 /** AntiZapret upstream docs — admin installs proxy.sh manually; panel never does. */
 export { AZ_PROXY_SH_DOCS_URL } from '@/lib/docsUrls'
@@ -29,14 +31,21 @@ type ProxyNodePanelProps = {
   onUpdated?: () => void | Promise<void>
 }
 
-export default function ProxyNodePanel({ node, nodes = [], syncGroups = [], onUpdated }: ProxyNodePanelProps) {
-  const { success, error: notifyError } = useNotifications()
+export default function ProxyNodePanel(props: ProxyNodePanelProps) {
+  const { id, host, port } = props.node
+  return <ProxyRoute key={`${id}:${host}:${port}`} {...props} />
+}
+
+function ProxyRoute({ node, nodes = [], syncGroups = [], onUpdated }: ProxyNodePanelProps) {
+  const { success, warning, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
+  const requests = useLatestRequest(node.id)
   const [status, setStatus] = useState<ProxyStatusResponse | null>(null)
+  const [statusError, setStatusError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [savingLink, setSavingLink] = useState(false)
-  const [destination, setDestination] = useState(node.destination_ip ?? '')
+  const [destination, setDestination] = useState('')
   const destinationTouchedRef = useRef(false)
   const [linkValue, setLinkValue] = useState(() =>
     resolveProxyLinkSelectorValue(node.linked_vpn_node_id, nodes, syncGroups),
@@ -44,42 +53,55 @@ export default function ProxyNodePanel({ node, nodes = [], syncGroups = [], onUp
 
   const applyStatus = useCallback((payload: ProxyStatusResponse, { forceDestination = false } = {}) => {
     setStatus(payload)
-    if (payload.destination_ip != null && (forceDestination || !destinationTouchedRef.current)) {
-      setDestination(payload.destination_ip)
+    setStatusError(null)
+    if (forceDestination || !destinationTouchedRef.current) {
+      setDestination(payload.destination_ip ?? '')
       destinationTouchedRef.current = false
     }
   }, [])
 
-  const loadStatus = useCallback(async () => {
-    setLoading(true)
-    try {
-      applyStatus(await getProxyNodeStatus(node.id))
-    } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось получить статус прокси')
-      setStatus(null)
-    } finally {
-      setLoading(false)
-    }
-  }, [applyStatus, node.id, notifyError])
+  const failStatus = useCallback((err: unknown) => {
+    setStatus(null)
+    setStatusError((err instanceof ApiError && err.message) || 'Агент не вернул данные о маршруте.')
+  }, [])
 
   useEffect(() => {
-    void loadStatus()
-  }, [loadStatus])
+    const current = requests.begin()
+    void getProxyNodeStatus(node.id)
+      .then((payload) => {
+        if (current()) applyStatus(payload)
+      })
+      .catch((err: unknown) => {
+        if (current()) failStatus(err)
+      })
+      .finally(() => {
+        if (current()) setLoading(false)
+      })
+    return () => requests.reset(node.id)
+  }, [applyStatus, failStatus, node.id, requests])
 
   useEffect(() => {
     setLinkValue(resolveProxyLinkSelectorValue(node.linked_vpn_node_id, nodes, syncGroups))
   }, [node.linked_vpn_node_id, node.id, nodes, syncGroups])
 
   const handleRefresh = async () => {
+    const current = requests.begin()
     setLoading(true)
     try {
-      applyStatus(await putProxyNodeStatus(node.id))
-      await onUpdated?.()
-      success('Статус прокси обновлён')
+      const payload = await putProxyNodeStatus(node.id)
+      if (!current()) return
+      applyStatus(payload)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Не удалось обновить статус')
+      if (current()) failStatus(err)
+      return
     } finally {
-      setLoading(false)
+      if (current()) setLoading(false)
+    }
+    try {
+      await onUpdated?.()
+      if (current()) success('Статус прокси обновлён')
+    } catch (err) {
+      if (current()) notifyError(err instanceof ApiError ? err.message : 'Не удалось обновить список узлов')
     }
   }
 
@@ -93,12 +115,11 @@ export default function ProxyNodePanel({ node, nodes = [], syncGroups = [], onUp
       notifyError('Введите корректный IPv4-адрес')
       return
     }
-    const current = status?.destination_ip ?? node.destination_ip
     confirm({
       title: 'Сменить адрес назначения прокси?',
       description: (
         <>
-          Узел <strong>{node.name}</strong>: было <code>{current || 'не задан'}</code>, станет <code>{trimmed}</code>
+          Узел <strong>{node.name}</strong>: было <code>{currentIp || 'не задан'}</code>, станет <code>{trimmed}</code>
         </>
       ),
       alert: {
@@ -106,7 +127,7 @@ export default function ProxyNodePanel({ node, nodes = [], syncGroups = [], onUp
         children: (
           <span>
             Маршрут изменится для всех клиентов прокси «{node.name}». Число подключений через него неизвестно.{' '}
-            {nodes.find((n) => n.host === trimmed && n.node_kind !== 'proxy')?.status === 'online'
+            {targetFor(trimmed)?.status === 'online'
               ? 'Узел в сети · ' + labelFor(trimmed)
               : 'Доступность нового назначения не подтверждена. Клиенты могут потерять связь.'}
           </span>
@@ -120,9 +141,14 @@ export default function ProxyNodePanel({ node, nodes = [], syncGroups = [], onUp
   const saveDestination = async (trimmed: string) => {
     setSaving(true)
     try {
-      applyStatus(await putProxyDestination(node.id, trimmed), { forceDestination: true })
+      const result = await putProxyDestination(node.id, trimmed)
+      applyStatus(result, { forceDestination: true })
       await onUpdated?.()
-      success('Адрес назначения обновлён')
+      if (!result.installed || result.destination_ip !== trimmed)
+        warning('Агент не подтвердил новый адрес назначения')
+      else if (result.warn || result.persisted === false)
+        warning('Адрес применён с предупреждением. Проверьте сохранение правил прокси.')
+      else success('Адрес назначения обновлён')
     } catch (err) {
       notifyError(err instanceof ApiError ? err.message : 'Не удалось сохранить DESTINATION')
     } finally {
@@ -150,9 +176,10 @@ export default function ProxyNodePanel({ node, nodes = [], syncGroups = [], onUp
     }
   }
 
-  const currentIp = status?.destination_ip ?? node.destination_ip
-  const labelFor = (ip: string) => nodes.find((n) => n.host === ip && n.node_kind !== 'proxy')?.name || 'Внешний адрес'
-  const changed = !!destination.trim() && destination.trim() !== currentIp
+  const currentIp = status?.destination_ip
+  const targetFor = (ip: string) => routeTarget({ ...node, destination_ip: ip }, nodes)
+  const labelFor = (ip: string) => targetFor(ip)?.name || 'Внешний или неоднозначный адрес'
+  const changed = !!status && !!destination.trim() && destination.trim() !== currentIp
   const showLinkSelect = nodes.length > 0
 
   return (
@@ -179,24 +206,31 @@ export default function ProxyNodePanel({ node, nodes = [], syncGroups = [], onUp
         </Button>
       </div>
 
-      <div className="nx-routes">
-        <div>
-          <small>Сейчас</small>
-          <b>
-            {node.name} → {currentIp ? labelFor(currentIp) : 'Не настроено'}
-          </b>
-          <code>{currentIp}</code>
+      {statusError && !loading && (
+        <div role="alert" className="min-w-0 [overflow-wrap:anywhere]">
+          <SettingsAlert variant="warning" title="Статус прокси недоступен">
+            {statusError} Нажмите «Статус», чтобы повторить проверку.
+          </SettingsAlert>
         </div>
-        {changed && (
+      )}
+      {status && (
+        <div className="nx-routes">
           <div>
-            <small>После сохранения</small>
-            <b>
-              {node.name} → {labelFor(destination.trim())}
-            </b>
-            <code>{destination.trim()}</code>
+            <small>Сейчас</small>
+            <b>{node.name} → {currentIp ? labelFor(currentIp) : 'Не настроено'}</b>
+            {currentIp && <code>{currentIp}</code>}
           </div>
-        )}
-      </div>
+          {changed && (
+            <div>
+              <small>После сохранения</small>
+              <b>
+                {node.name} → {labelFor(destination.trim())}
+              </b>
+              <code>{destination.trim()}</code>
+            </div>
+          )}
+        </div>
+      )}
       {showLinkSelect && (
         <ProxyLinkSelect
           id={`proxy-link-${node.id}`}
@@ -214,9 +248,9 @@ export default function ProxyNodePanel({ node, nodes = [], syncGroups = [], onUp
           <Loader2 size={14} className="animate-spin" />
           Загрузка статуса…
         </p>
-      ) : (
+      ) : status && (
         <>
-          {status && !status.installed && (
+          {!status.installed && (
             <SettingsAlert variant="warning" title="proxy.sh не установлен на этом сервере">
               Установите прокси сами по инструкции AntiZapret, затем обновите статус. Панель не ставит и не запускает
               proxy.sh.{' '}

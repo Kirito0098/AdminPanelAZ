@@ -16,6 +16,8 @@ import AppDialog from '@/components/shared/AppDialog'
 import { Button } from '@/components/ui/button'
 import { statusLabels } from '@/components/NodeSelector'
 import { isProxyNode } from './nodeKind'
+import { linkReason, type RouteReport } from './routeReports'
+export type { RouteReport } from './routeReports'
 import { groupFor, haState, nodeIssue, routeTarget, fleetTabs, type FleetProps, type FleetTab } from './infrastructure'
 import type { Node } from '@/types'
 
@@ -181,20 +183,19 @@ export function FleetOverview({
   )
 }
 
-export interface RouteReport {
-  at: string
-  node: string
-  path: string
-  checks: { name: string; detail: string; result: 'ok' | 'error' | 'unknown' }[]
+function requestFailure(error: unknown) {
+  return error instanceof ApiError
+    ? `${linkReason(error.payload, 'Ошибка запроса')} · HTTP ${error.status}`
+    : 'Ошибка связи с агентом'
 }
 
 export function ReportLines({ checks }: Pick<RouteReport, 'checks'>) {
   return (
     <div role="status">
-      {checks.map(({ name, detail, result }, i) => (
+      {checks.map(({ name, snapshot, result }, i) => (
         <div key={i} className="fi-report-line" data-result={result}>
           <strong>{name}</strong>
-          <p>{detail}</p>
+          <p>{snapshot}</p>
         </div>
       ))}
     </div>
@@ -230,17 +231,18 @@ export function RouteCheck({
       if (isProxyNode(start)) {
         const status = await getProxyNodeStatus(start.id)
         target = routeTarget({ ...start, destination_ip: status.destination_ip }, nodes)
+        const destination = status.destination_ip
+        const snapshot = [
+          status.installed ? 'Прокси установлен' : 'Прокси не установлен',
+          destination && /^\d{1,3}(\.\d{1,3}){3}$/.test(destination) ? destination : null,
+          !destination ? 'Адрес не задан' : !target && 'Внешний или неоднозначный адрес назначения',
+          status.warn && 'Предупреждение агента прокси',
+        ].filter(Boolean).join(' · ')
         checks.push({
           name: 'Прокси · ' + start.name,
+          snapshot,
           result: !status.installed || status.warn || !status.destination_ip ? 'error' : target ? 'ok' : 'unknown',
-          detail: [
-            status.installed ? 'Прокси установлен' : 'Прокси не установлен',
-            status.destination_ip || 'Адрес не задан',
-            status.warn || status.detail,
-            !target && 'Адрес назначения не совпадает с единственным VPN-узлом. Проверка VPN недоступна.',
-          ]
-            .filter(Boolean)
-            .join(' · '),
+          detail: snapshot,
         })
         if (target) path += ' → ' + target.name
       }
@@ -259,16 +261,22 @@ export function RouteCheck({
             node.name
           try {
             const result = await checkNodeHealth(node.id)
-            const issue = nodeIssue({ ...node, status: result.status, metadata: result.health }, nodes)
+            const health = result.health
+            const status = health.status === 'busy' ? 'unknown' : result.status
+            const issue = nodeIssue({ ...node, status, metadata: health }, nodes)
+            const reason = linkReason(health, linkReason(health.link_error ?? health.last_link_error, statusLabels[status]))
+            const snapshot = status === 'online' && issue ? `${reason} · ${issue}` : reason
             checks.push({
               name,
-              detail: statusLabels[result.status] + (issue ? ' · ' + issue : ''),
-              result: result.status === 'unknown' ? 'unknown' : issue ? 'error' : 'ok',
+              snapshot,
+              detail: status !== 'online' && health.last_error ? `${reason} · ${issue}` : snapshot,
+              result: status === 'unknown' ? 'unknown' : issue ? 'error' : 'ok',
             })
           } catch (error) {
             checks.push({
               name,
-              detail: error instanceof ApiError ? error.message : 'Ошибка связи с агентом',
+              detail: requestFailure(error),
+              snapshot: requestFailure(error),
               result: 'error',
             })
           }
@@ -276,15 +284,27 @@ export function RouteCheck({
         if (!groupsKnown)
           checks.push({
             name: 'HA',
+            snapshot: 'Состав групп недоступен. Резервирование не проверено.',
             detail: 'Состав групп недоступен. Резервирование не проверено.',
             result: 'unknown',
           })
         else if (group) {
           const missing = members.length !== group.replica_node_ids.length + 1
           const issue = group.sync_status === 'failed' || group.sync_status === 'drift' || group.ready === false
+          const state = haState({ ...group, last_sync_error: null, last_verify_result: null })
+          const replicas = group.last_verify_result?.replicas ?? []
+          const snapshot = [
+            'Последний статус · ' + state,
+            missing && 'Нет данных обо всех участниках',
+            replicas.some((r) => !r.online) && 'При сверке не было связи с резервом',
+            replicas.some((r) => r.mismatches.some((m) =>
+              ['antizapret_settings', 'replica_change', 'host_settings'].includes(m.kind),
+            )) && 'При сверке различались настройки',
+          ].filter(Boolean).join(' · ')
           checks.push({
             name: 'HA · ' + group.name,
-            detail: 'Последний статус · ' + haState(group) + (missing ? ' · Нет данных обо всех участниках' : ''),
+            snapshot,
+            detail: snapshot,
             result: issue
               ? 'error'
               : missing || group.sync_status !== 'synced' || group.awaiting_first_sync
@@ -296,12 +316,13 @@ export function RouteCheck({
     } catch (error) {
       checks.push({
         name: start.name,
-        detail: error instanceof ApiError ? error.message : 'Не удалось получить состояние прокси',
+        detail: requestFailure(error),
+        snapshot: requestFailure(error),
         result: 'error',
       })
     } finally {
       setLines(checks)
-      onReport({ at: new Date().toISOString(), node: start.name, path, checks })
+      onReport({ at: new Date().toISOString(), nodeId: start.id, createdAt: start.created_at, node: start.name, path, checks })
       setBusy(false)
       void refresh()
     }

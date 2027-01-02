@@ -15,9 +15,11 @@ import app.database as database_module
 from app.database import Base
 from app.models import Node, NodeStatus, NodeSyncGroup, ReplicaPendingChange, SyncStatus
 from app.services.background_tasks import background_task_service
+from app.services.kresd_dns_choice import ANTIZAPRET_DNS_OPTIONS
 from app.services.node_sync import client_sync, replica_apply, verify
 from app.services.node_sync.dissolve import clear_shadow_links_for_group
 from app.services.node_sync.verify import _replica_change_mismatches
+from app.services.openvpn_comparison import OpenVpnBaseline
 
 
 @pytest.fixture()
@@ -88,12 +90,16 @@ class _Adapter:
         self.calls: list[dict] = []
         self.error: str | None = None
         self.answer: dict = {}
+        self.options = [dict(value=v, label=label) for v, label in ANTIZAPRET_DNS_OPTIONS]
+
+    def get_dns_servers(self):
+        return {"supported": True, "antizapret_options": self.options}
 
     def apply_dns_servers(self, **kwargs):
         self.calls.append(kwargs)
         if self.error:
             raise RuntimeError(self.error)
-        return self.answer
+        return {"antizapret": str(kwargs["antizapret"]), "antizapret_options": self.options, **self.answer}
 
 
 @pytest.fixture()
@@ -190,6 +196,169 @@ def test_a_warning_from_the_replica_is_not_a_missed_change(topology, dns_change)
 
     assert run()["success"] is False
     assert _unapplied(topology) == []
+
+
+def test_preset_supersedes_custom_after_replica_failure(topology, dns_change):
+    dns_change.adapter.error = "offline"
+    _, first = dns_change.change(antizapret="custom", vpn=1, custom={"antizapret": ["2001:db8::1"]})
+    assert not first()["success"]
+    dns_change.adapter.error = None
+    _, retry = dns_change.change(antizapret=2, vpn=2)
+    assert retry()["success"]
+    assert dns_change.adapter.calls[-1] == {"antizapret": 2, "vpn": 2}
+    assert _unapplied(topology) == []
+
+
+@pytest.mark.parametrize("old_primary", [False, True])
+def test_dns_retry_resolves_the_original_preset_on_the_current_replica(topology, dns_change, old_primary, monkeypatch):
+    from app.routers import dns_servers
+    from app.schemas import DnsServersUpdate
+    from app.services import dns_restore
+
+    adapter = dns_change.adapter
+    old = adapter.options
+    new = [*old[:5], dict(old[6], value="6")]
+    source, target = (old, new) if old_primary else (new, old)
+    addresses = {"vpn": ["192.0.2.1"]}
+    payload = DnsServersUpdate(antizapret=int(source[-1]["value"]), vpn="custom", custom=addresses)
+    dns_servers._replicate_to_replicas(topology.db, topology.primary.id, payload, {"antizapret_options": source})
+    run = dns_change.captured["callable"]
+    adapter.options = source
+    adapter.error = "offline"
+    assert not run()["success"]
+    adapter.error = None
+    adapter.options = target
+    value = target[-1]["value"]
+    adapter.answer = {
+        "vpn": "custom", "custom": addresses, "applied_vpn_dns": "custom",
+        "applied_antizapret": value, "dns_revision": "new", "setup_date": "2027",
+    }
+    assert run()["success"]
+    assert adapter.calls[-1] == {"antizapret": int(value), "vpn": "custom", "custom": addresses}
+    assert _unapplied(topology) == []
+    saved = json.loads(dns_restore._get_setting(topology.db, dns_restore._key(topology.replica)))
+    assert saved["choice"] == adapter.calls[-1]
+    assert saved["preset"] == source[-1]["label"]
+    preview = {"antizapret_options": source}
+    dns_restore.show_saved_dns(topology.db, topology.replica, preview)
+    assert preview["antizapret"] == source[-1]["value"]
+    # A reinstall can switch the numbering back. Re-resolve the stored identity before replay.
+    adapter.options = source
+    adapter.get_dns_servers = lambda: {
+        "supported": True, "stock_dns": True, "antizapret_options": source,
+        "setup_date": "2028", "dns_revision": "next",
+    }
+    adapter.answer.update(applied_antizapret=source[-1]["value"], setup_date="2028")
+    monkeypatch.setattr(dns_restore, "get_adapter_for_node", lambda _: adapter)
+    dns_restore._restore(topology.db, topology.replica, json.dumps(saved))
+    assert adapter.calls[-1] == {**payload.model_dump(), "expected_revision": "next"}
+
+
+@pytest.mark.parametrize("case", ["missing", "ambiguous", "legacy6", "legacy7", "unknown", "changed"])
+def test_dns_unconfirmed_identity_keeps_pending_change(topology, dns_change, case):
+    adapter = dns_change.adapter
+    label = adapter.options[5]["label"]
+    params = {"antizapret": 7 if case == "legacy7" else 6, "vpn": 2}
+    if not case.startswith("legacy"):
+        params["preset"] = None if case == "unknown" else label
+    if case == "missing":
+        adapter.options = [*adapter.options[:5], dict(adapter.options[6], value="6")]
+    elif case == "ambiguous":
+        adapter.options[6]["label"] = label
+    elif case == "changed":
+        adapter.answer = {"antizapret_options": []}
+    _, run = dns_change.change(**params)
+    assert not run()["success"]
+    assert len(adapter.calls) == int(case == "changed")
+    assert _unapplied(topology)[0][2]
+    if case.startswith("legacy"):
+        assert not run()["success"]
+        assert not adapter.calls
+        assert _unapplied(topology)[0][2]
+
+
+def test_newer_dns_choice_replaces_inflight_replica_preflight(topology, dns_change):
+    adapter = dns_change.adapter
+    read = adapter.get_dns_servers
+
+    def replace_choice():
+        adapter.get_dns_servers = read
+        dns_change.change(antizapret=2, vpn=2)
+        return read()
+
+    adapter.get_dns_servers = replace_choice
+    _, first = dns_change.change(antizapret=1, vpn=2)
+    first()
+    assert not adapter.calls
+    assert dns_change.captured["callable"]()["success"]
+    assert adapter.calls == [{"antizapret": 2, "vpn": 2}]
+    assert _unapplied(topology) == []
+
+
+@pytest.mark.parametrize("operation", ["openvpn_mtu", "openvpn_dco"])
+@pytest.mark.parametrize("offline", [True, False])
+def test_replica_baseline_precedes_the_first_write_and_survives_retry(topology, dns_change, operation, offline):
+    adapter = dns_change.adapter
+    node_id = topology.replica.id
+    state = {"mtu_openvpn": 1380, "dco": "off"}
+    reads = []
+    writes = []
+
+    def read_state():
+        reads.append(True)
+        if len(reads) == 1:
+            if offline:
+                raise HTTPException(503, "offline")
+            return {"mtu_openvpn": "mixed", "dco": "unknown"}
+        return dict(state)
+
+    def write(*args, **kwargs):
+        with topology.factory() as fresh:
+            assert fresh.get(OpenVpnBaseline, node_id).values == {"mtu_openvpn": 1380, "dco": "off"}
+        writes.append(True)
+        state.update(mtu_openvpn=1300, dco="on")
+        if len(writes) == 1:
+            raise HTTPException(503, "response lost")
+        return state
+
+    adapter.get_openvpn_tuning = read_state
+    adapter.apply_mtu = adapter.apply_dco = write
+    params = {"openvpn_mtu": 1300} if operation == "openvpn_mtu" else {"enabled": True}
+    replica_apply.enqueue_replica_apply(topology.db, topology.primary.id, operation, params)
+    run = dns_change.captured["callable"]
+    assert not run()["success"] and not writes
+    assert not run()["success"] and len(writes) == 1
+    assert run()["success"] and len(writes) == 2
+    assert len(reads) == 2
+    assert _unapplied(topology) == []
+
+
+def test_dns_restore_checks_replica_mode_and_actual_installation(topology, dns_change, monkeypatch):
+    from app.services import dns_restore
+
+    custom = {"antizapret": ["2001:db8::1", "192.0.2.1"]}
+    adapter = dns_change.adapter
+    adapter.answer = {
+        "antizapret": "custom", "vpn": "1", "custom": custom, "applied_antizapret": "custom",
+        "applied_vpn_dns": "custom", "dns_revision": "a", "setup_date": "2026",
+    }
+    _, first = dns_change.change(antizapret="custom", vpn=1, custom=custom)
+    assert first()["success"]
+    monkeypatch.setattr(dns_restore, "is_nodes_enabled", lambda: True)
+    monkeypatch.setattr(dns_restore, "is_openvpn_enabled", lambda: True)
+    monkeypatch.setattr(dns_restore, "get_adapter_for_node", lambda _: adapter)
+    adapter.get_dns_servers = lambda: {
+        "supported": True, "stock_dns": True, "dns_revision": "b", "setup_date": "2027",
+    }
+    topology.db.query(NodeSyncGroup).update({"sync_mode": "manual_full"})
+    topology.db.commit()
+    dns_restore.check_dns()
+    assert len(adapter.calls) == 1
+    topology.db.query(NodeSyncGroup).update({"sync_mode": "auto"})
+    topology.db.commit()
+    adapter.answer["setup_date"] = "2027"
+    dns_restore.check_dns()
+    assert adapter.calls[1] == {**adapter.calls[0], "expected_revision": "b"}
 
 
 def test_manual_full_group_is_not_scheduled(topology, dns_change):

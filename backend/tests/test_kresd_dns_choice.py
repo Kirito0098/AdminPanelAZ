@@ -132,6 +132,7 @@ def service(tmp_path: Path, monkeypatch):
     svc.knot_resolver_dir = knot
     monkeypatch.setattr(svc, "_restart_kresd", lambda unit: None)
     monkeypatch.setattr(svc, "_restart_antizapret", lambda: None)
+    monkeypatch.setattr(choice, "probe_resolver", lambda unit: None)
     return svc
 
 
@@ -202,3 +203,79 @@ def test_custom_dns_requires_supported_resolver(service):
         service.apply_dns_servers(antizapret=2, vpn="custom", custom={"vpn": ["192.0.2.1"]})
     assert exc.value.status_code == 409
     assert (service.knot_resolver_dir / "kresd.conf").read_text() == KRESD_CONF
+
+
+@pytest.mark.parametrize("vpn", [1, "custom"])
+def test_restore_after_setup_only_once(service, monkeypatch, vpn):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.database import Base
+    from app.models import Node
+    from app.services import dns_restore
+
+    path = service.knot_resolver_dir / "kresd.conf"
+    stock = KRESD_CONF + UPSTREAM_NEW + (
+        "policy.add(policy.all(upstream(antizapret_dns)))\n"
+        "policy.add(policy.all(upstream(vpn_dns)))\n"
+    )
+    path.write_text(stock)
+    if vpn == "custom":
+        (service.base_path / "setup").write_text(SETUP.split("\n", 1)[1])
+        (service.base_path / "client.sh").write_text("v1")
+    addresses = {"antizapret": ["2001:db8::1", "192.0.2.1"]}
+    if vpn == "custom":
+        addresses["vpn"] = ["192.0.2.2", "2001:db8::2"]
+    params = {"antizapret": "custom", "vpn": vpn, "custom": addresses}
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(dns_restore, "get_adapter_for_node", lambda _: service)
+    with Session(engine) as db:
+        node = Node(name="test", host="localhost")
+        db.add(node)
+        db.commit()
+        dns_restore.remember_dns(db, node, params, service.apply_dns_servers(**params))
+        key = dns_restore._key(node)
+        saved = dns_restore._get_setting(db, key)
+        path.write_text(stock)
+        if vpn == "custom":
+            (service.base_path / "setup").write_text(SETUP.split("\n", 1)[1])
+            (service.base_path / "replacement").write_text("v2")
+            (service.base_path / "replacement").replace(service.base_path / "client.sh")
+        else:
+            (service.base_path / "setup").write_text(SETUP.replace("2026", "2027"))
+        preview = service.get_dns_servers()
+        dns_restore.show_saved_dns(db, node, preview)
+        assert preview["custom"] == addresses and preview["applied_antizapret"] == "1"
+        assert path.read_text() == stock
+        dns_restore._restore(db, node, saved)
+        assert service.get_dns_servers()["custom"] == addresses
+        assert path.read_text().count("AdminPanelAZ:inherit") == int(vpn == 1)
+        monkeypatch.setattr(service, "_restart_kresd", lambda _: pytest.fail("unexpected restart"))
+        dns_restore._restore(db, node, dns_restore._get_setting(db, key))
+        path.write_text(stock)
+        dns_restore._restore(db, node, dns_restore._get_setting(db, key))
+        assert path.read_text() == stock  # Same installation: respect manual changes.
+        dns_restore.remember_dns(db, node, {"antizapret": 1, "vpn": 2}, service.get_dns_servers())
+        assert not dns_restore._get_setting(db, key)
+
+
+def test_custom_dns_restore_detects_race_and_rolls_back_no_answers(service, monkeypatch):
+    path = service.knot_resolver_dir / "kresd.conf"
+    stock = KRESD_CONF + (
+        "policy.add(policy.all(upstream(antizapret_dns)))\n"
+        "policy.add(policy.all(upstream(vpn_dns)))\n"
+    )
+    path.write_text(stock)
+    params = dict(antizapret="custom", vpn=1, custom={"antizapret": ["2001:db8::1"]})
+    revision = service.get_dns_servers()["dns_revision"]
+    path.write_text(stock + "-- manual\n")
+    with pytest.raises(HTTPException) as conflict:
+        service.apply_dns_servers(**params, expected_revision=revision)
+    assert conflict.value.status_code == 409
+    monkeypatch.setattr(choice, "probe_resolver", lambda unit: "SERVFAIL" if unit == "kresd@2" else None)
+    with pytest.raises(HTTPException) as failure:
+        service.apply_dns_servers(**params)
+    assert failure.value.status_code == 400
+    assert path.read_text() == stock + "-- manual\n"
+    assert (service.base_path / "setup").read_text() == SETUP

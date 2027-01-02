@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import io
 import logging
 import os
 import queue
 import re
-import shlex
+import secrets
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -287,6 +289,61 @@ def _flock_prefix() -> list[str]:
     return []
 
 
+# Includes AntiZapret REDIRECT ports, which do not have a listening socket.
+AWG2_RESERVED_PORTS = frozenset({22, 53, 80, 443, 504, 508, 540, 580, 1194, 50080, 50443, 51080, 51443, 52080, 52443})
+
+
+def _udp_port_free(port: int) -> bool:
+    for family, address in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as probe:
+                probe.bind((address, port))
+        except OSError as exc:
+            if family == socket.AF_INET6 and exc.errno in {errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL}:
+                continue
+            if exc.errno == errno.EADDRINUSE:
+                return False
+            raise
+    return True
+
+
+def _install_ports(az_port: int | None, vpn_port: int | None) -> tuple[int, int]:
+    if az_port is None and vpn_port is None:
+        chosen: list[int] = []
+        for _ in range(400):
+            port = 20000 + secrets.randbelow(40000)
+            if port not in AWG2_RESERVED_PORTS and port not in chosen and _udp_port_free(port):
+                chosen.append(port)
+                if len(chosen) == 2:
+                    return chosen[0], chosen[1]
+        raise ValueError("На узле не удалось подобрать два свободных UDP-порта")
+    if az_port is None or vpn_port is None or az_port == vpn_port:
+        raise ValueError("Укажите два разных UDP-порта или оставьте оба поля пустыми")
+    for port in (az_port, vpn_port):
+        if type(port) is not int or not 1024 <= port <= 65535:
+            raise ValueError("Допустимы UDP-порты от 1024 до 65535")
+        if port in AWG2_RESERVED_PORTS:
+            raise ValueError(f"UDP-порт {port} зарезервирован для базовых служб")
+        if not _udp_port_free(port):
+            raise ValueError(f"UDP-порт {port} занят на узле")
+    return az_port, vpn_port
+
+
+# Use the same checkout for the capability check and execution. The upstream
+# curl bootstrap otherwise clones main again, and a failed curl can exit 0.
+_AWG2_RUN_INSTALLER = """set -eu
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+git clone --depth 1 --branch "${AWG_REPO_BRANCH:-main}" https://github.com/blindtechnique/az-awg2 "$work/repo"
+script="$work/repo/install.sh"
+if [ "$1" != --update ] && ! grep -Eq '^[[:space:]]*--awg-ports\\)' "$script"; then
+    echo 'Установщик AZ-AWG2 не поддерживает --awg-ports' >&2
+    exit 2
+fi
+bash "$script" "$@"
+"""
+
+
 def build_install_argv(
     mode: Literal["install", "update"],
     *,
@@ -294,14 +351,19 @@ def build_install_argv(
     template: str | None = None,
     mtu: int | None = None,
     fp: str = "chrome",
+    az_port: int | None = None,
+    vpn_port: int | None = None,
 ) -> list[str]:
     if mode not in {"install", "update"}:
         raise ValueError(f"unknown AWG2 install mode: {mode}")
 
+    args = ["bash", "-c", _AWG2_RUN_INSTALLER, "az-awg2"]
     if mode == "update":
-        return ["bash", "-lc", AWG2_UPDATE_CMD]
+        if az_port is not None or vpn_port is not None:
+            raise ValueError("UDP-порты можно выбрать только при первой установке")
+        return [*args, "--update"]
 
-    args = [AWG2_INSTALL_CMD, "--no-bot"]
+    args.append("--no-bot")
     preset_value = (preset or "").strip().lower()
     template_value = (template or "").strip().lower()
     fp_value = (fp or "chrome").strip().lower()
@@ -318,17 +380,20 @@ def build_install_argv(
         args.extend(
             [
                 "--preset",
-                shlex.quote(preset_value),
+                preset_value,
                 "--template",
-                shlex.quote(template_value),
+                template_value,
                 "--fp",
-                shlex.quote(fp_value),
+                fp_value,
             ]
         )
 
     # Upstream install.sh has no --mtu CLI flag; surface mtu in the start event only.
     _ = mtu
-    return ["bash", "-lc", " ".join(args)]
+    if AWG2_SERVICES_ENV.exists() or is_awg2_installed():
+        raise ValueError("Слой AWG 2.0 уже настроен. Обновите данные и используйте обновление слоя")
+    az_port, vpn_port = _install_ports(az_port, vpn_port)
+    return [*args, "--awg-ports", f"{az_port},{vpn_port}"]
 
 
 def base_installed() -> bool:
@@ -404,6 +469,8 @@ class _Awg2InstallJob:
         template: str | None = None,
         mtu: int | None = None,
         fp: str = "chrome",
+        az_port: int | None = None,
+        vpn_port: int | None = None,
         timeout: float | None = None,
         timeout_detail: str | None = None,
     ) -> None:
@@ -412,6 +479,8 @@ class _Awg2InstallJob:
         self._template = template
         self._mtu = mtu
         self._fp = fp
+        self._az_port = az_port
+        self._vpn_port = vpn_port
         self._timeout = timeout
         self._timeout_detail = timeout_detail
         self._events: list[dict[str, Any]] = []
@@ -468,12 +537,19 @@ class _Awg2InstallJob:
                         template=self._template,
                         mtu=self._mtu,
                         fp=self._fp,
+                        az_port=self._az_port,
+                        vpn_port=self._vpn_port,
+                    )
+                    before = _read_services_env()
+                    expected = (
+                        tuple(argv[-1].split(",")) if self._mode == "install"
+                        else (before.get("AZ_PORT"), before.get("VPN_PORT"))
                     )
                     self._emit(
                         {
                             "event": "start",
                             "mode": self._mode,
-                            "argv": argv,
+                            "argv": ["bash", "install.sh", *argv[4:]],
                             "mtu": self._mtu,
                         }
                     )
@@ -506,6 +582,10 @@ class _Awg2InstallJob:
                             )
                         else:
                             rc = proc.returncode
+                        if rc == 0:
+                            after = _read_services_env()
+                            if not all(expected) or (after.get("AZ_PORT"), after.get("VPN_PORT")) != expected:
+                                raise ValueError("После операции не удалось подтвердить UDP-порты AWG 2.0 на узле")
                         final = {"event": "done", "return_code": rc, "success": rc == 0}
             except TimeoutError as exc:
                 final = {
@@ -550,6 +630,8 @@ def iter_install_stream_events(
     template: str | None = None,
     mtu: int | None = None,
     fp: str = "chrome",
+    az_port: int | None = None,
+    vpn_port: int | None = None,
     timeout: float | None = None,
     timeout_detail: str | None = None,
 ) -> Iterator[dict[str, Any]]:
@@ -559,6 +641,8 @@ def iter_install_stream_events(
         template=template,
         mtu=mtu,
         fp=fp,
+        az_port=az_port,
+        vpn_port=vpn_port,
         timeout=timeout,
         timeout_detail=timeout_detail,
     )
@@ -1184,6 +1268,8 @@ class Awg2Service:
         template: str | None = None,
         mtu: int | None = None,
         fp: str = "chrome",
+        az_port: int | None = None,
+        vpn_port: int | None = None,
     ) -> Iterator[dict[str, Any]]:
         return iter_install_stream_events(
             mode,
@@ -1191,6 +1277,8 @@ class Awg2Service:
             template=template,
             mtu=mtu,
             fp=fp,
+            az_port=az_port,
+            vpn_port=vpn_port,
         )
 
     def read_expiry_map(self) -> dict[str, datetime]:
@@ -1245,6 +1333,8 @@ class Awg2Service:
             **detected,
             "install_command": AWG2_INSTALL_CMD,
             "update_command": AWG2_UPDATE_CMD,
+            "install_ports_supported": True,
+            "ports_pinned": AWG2_SERVICES_ENV.exists(),
         }
 
     def get_status(self) -> dict[str, Any]:

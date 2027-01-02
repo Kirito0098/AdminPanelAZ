@@ -287,6 +287,7 @@ function RemoteHostsListBody({
           type="button"
           variant="outline"
           size="sm"
+          className="h-auto min-h-9 whitespace-normal py-2"
           disabled={!canAllowFirst}
           onClick={onAllowFirst}
           title={

@@ -1,4 +1,4 @@
-.fl-page{--edge:hsl(var(--border));--soft:hsl(var(--muted-foreground));--panel:hsl(var(--card));--accent-f:hsl(var(--primary));--base:hsl(var(--background));container-type:inline-size;font-size:14px;min-width:0}
+.fl-page{--edge:hsl(var(--border));--soft:hsl(var(--muted-foreground));--panel:hsl(var(--card));--accent-f:hsl(var(--primary));--base:hsl(var(--background));container-type:inline-size;font-size:14px;min-width:0;overflow-wrap:anywhere}
 .fl-page [hidden]{display:none!important}
 
 .fl-nav button{border-radius:10px}
@@ -51,7 +51,7 @@
 .fi-routes small[data-status=offline]::before{background:#ee7560}
 @container(max-width:735px){
  .fl-nav{display:flex;flex-wrap:wrap}
- .fl-nav button{flex:1 0 24%}
+ .fl-nav button{flex:1 0 calc((100% - 12px) / 4)}
  .fi-summary{gap:6px}
  .fi-summary button{grid-template-columns:auto 1fr auto auto;padding:12px;gap:7px;font-size:12px}
  .fi-summary button span{grid-column:3;grid-row:1;font-size:12px}
@@ -192,19 +192,23 @@ button.nt-group svg:last-child{margin-left:auto}
 .fl-page .fl-settings {display:grid;min-width:0;gap:14px}
 .fl-page .fl-settings > * {min-width:0}
 .fl-page .fl-tools label:focus-within {outline:2px solid hsl(var(--ring))}
-.fl-page .fl-tools label {max-width:100%}
+@container(max-width:735px){.fl-page .fl-tools label{max-width:100%}}
 .fl-page .nt-note,.fl-page .nt-state {overflow-wrap:anywhere;white-space:normal}
 .fl-nav button:focus-visible {outline:2px solid hsl(var(--ring))}
 .fl-page .fl-bar button[aria-pressed=true] {background:hsl(var(--primary)/.12);color:hsl(var(--primary))}
 @container(max-width:540px){
  .fl-page .fl-head, .fl-page .fl-box {padding:12px}
  .fl-page .fl-bar > * {width:100%}
+ .fl-bar [role=group] button{flex:auto;padding-inline:5px}
  .fl-page .fi-summary button {grid-template-columns: auto minmax(0,1fr) auto; gap:5px}
  .fl-page .fi-summary button span {grid-column:2/-1;grid-row:auto}
  .fl-page .fi-summary button svg:last-of-type {grid-column:3}
  .fl-page .fi-alert button {grid-template-columns: 1fr auto}
  .fl-page .fi-alert button span {grid-column: 1/-1}
  .fl-page .fi-alert button svg {grid-column:2;grid-row:1}
+}
+@container(max-width:335px){
+ .fl-bar [role=group]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 .fl-page .fl-ha {overflow-wrap:anywhere}
 .fl-page .fl-ha button {white-space:normal;max-width:100%;height:auto;min-height:34px}

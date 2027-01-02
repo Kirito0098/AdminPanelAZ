@@ -7,6 +7,51 @@ from fastapi import HTTPException
 from app.services import awg2
 
 
+@pytest.mark.parametrize("ports", [
+    (1023, 65535), (65536, 1024), (12000, None), (None, 12000),
+    (12000, 12000), (52443, 21000), (21000, 22000),
+])
+def test_install_rejects_bad_ports_before_launch(tmp_path, monkeypatch, ports):
+    monkeypatch.setattr(awg2, "AWG2_INSTALL_LOCK", tmp_path / "lock")
+    monkeypatch.setattr(awg2, "AWG2_SERVICES_ENV", tmp_path / "services.env")
+    monkeypatch.setattr(awg2, "base_installed", lambda: True)
+    monkeypatch.setattr(awg2, "is_awg2_installed", lambda: False)
+    monkeypatch.setattr(awg2, "_udp_port_free", lambda port: port != 22000)
+    with patch.object(awg2.subprocess, "Popen") as launch:
+        events = list(awg2.iter_install_stream_events("install", az_port=ports[0], vpn_port=ports[1]))
+        assert [e["event"] for e in events] == ["error"]
+        launch.assert_not_called()
+
+
+@pytest.mark.parametrize("ports,expected", [((None, None), "20001,20002"), ((1024, 65535), "1024,65535")])
+def test_install_pins_free_ports_and_verifies_update(tmp_path, monkeypatch, ports, expected):
+    env = tmp_path / "services.env"
+    monkeypatch.setattr(awg2, "AWG2_INSTALL_LOCK", tmp_path / "lock")
+    monkeypatch.setattr(awg2, "AWG2_SERVICES_ENV", env)
+    monkeypatch.setattr(awg2, "base_installed", lambda: True)
+    monkeypatch.setattr(awg2, "is_awg2_installed", lambda: False)
+    monkeypatch.setattr(awg2, "_udp_port_free", lambda port: port != 20000)
+    choices = iter([32443, 0, 1, 1, 2])
+    monkeypatch.setattr(awg2.secrets, "randbelow", lambda _: next(choices))
+    az, vpn = expected.split(",")
+    with patch.object(awg2.subprocess, "Popen") as launch:
+        proc = launch.return_value
+        proc.stdout.readline.return_value = ""
+        proc.poll.return_value = proc.returncode = 0
+        proc.poll.side_effect = lambda: env.write_text(f"AZ_PORT={az}\nVPN_PORT={vpn}\n") and 0
+        events = list(awg2.iter_install_stream_events("install", az_port=ports[0], vpn_port=ports[1]))
+        assert events[-1]["success"]
+        assert launch.call_args.args[0][-2:] == ["--awg-ports", expected]
+        proc.poll.side_effect = None
+        assert list(awg2.iter_install_stream_events("install"))[-1]["event"] == "error"
+        assert list(awg2.iter_install_stream_events("update", az_port=1234, vpn_port=2345))[-1]["event"] == "error"
+        assert launch.call_count == 1
+        assert list(awg2.iter_install_stream_events("update"))[-1]["success"]
+        assert launch.call_args.args[0][4:] == ["--update"]
+        proc.poll.side_effect = lambda: env.write_text("AZ_PORT=5555\nVPN_PORT=6666\n") and 0
+        assert list(awg2.iter_install_stream_events("update"))[-1]["event"] == "error"
+
+
 def test_add_client_runs_both_tunnels_and_rolls_back(tmp_path: Path):
     bin_path = tmp_path / "awg-client"
     bin_path.write_text("#!/bin/sh\n")

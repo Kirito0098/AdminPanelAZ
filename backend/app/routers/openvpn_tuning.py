@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import require_admin
 from app.database import get_db
-from app.models import User
+from app.models import Node, User
 from app.schemas import (
     OpenVpnDcoUpdate,
     OpenVpnMtuUpdate,
@@ -20,7 +20,8 @@ from app.schemas import (
 )
 from app.services.action_log import log_action
 from app.services import openvpn_comparison
-from app.services.node_manager import get_active_adapter, get_active_node
+from app.services.node_adapter import NodeAdapter
+from app.services.node_manager import get_active_node, get_adapter_for_node
 from app.services.node_sync.groups import (
     find_sync_group_for_primary,
     get_replica_nodes,
@@ -41,6 +42,17 @@ def _proxy_node_error() -> HTTPException:
     )
 
 
+def _tuning_target(db: Session, *, write: bool) -> tuple[Node, int, NodeAdapter]:
+    """Без заголовка выбора узла повторное чтение после сетевого вызова может вернуть другой сервер."""
+    node = get_active_node(db)
+    if write:
+        require_ha_primary_for_config_ops(db, node=node)
+    node_id = node.id
+    adapter = get_adapter_for_node(node)
+    db.commit()
+    return node, node_id, adapter
+
+
 def _write_setup_tuning(adapter, duplicate: bool, logs: bool) -> list[str]:
     """Best-effort: без записи setup следующий setup.sh вернёт значения по умолчанию."""
     try:
@@ -54,9 +66,9 @@ def _write_setup_tuning(adapter, duplicate: bool, logs: bool) -> list[str]:
     return []
 
 
-def _store_tuning_intent(db: Session, duplicate: bool, logs: bool) -> None:
-    """Запомнить выбор панели на активном узле и репликах HA."""
-    active = get_active_node(db)
+def _store_tuning_intent(db: Session, duplicate: bool, logs: bool, *, node: Node | None = None) -> None:
+    """Запомнить выбор панели на исходном узле и репликах HA."""
+    active = node if node is not None else get_active_node(db)
     active.openvpn_duplicate_cn = bool(duplicate)
     active.openvpn_detailed_logs = bool(logs)
     group = find_sync_group_for_primary(db, active.id)
@@ -87,8 +99,10 @@ def _tuning_response(
     state: dict,
     *,
     ha_task_id: str | None = None,
+    node: Node | None = None,
 ) -> OpenVpnTuningStateOut:
-    node = get_active_node(db)
+    if node is None:
+        node = get_active_node(db)
     intent = _intent_fields(node, state)
     warnings = list(state.get("warnings") or [])
     if not intent["in_sync"]:
@@ -103,12 +117,13 @@ def _tuning_response(
 
 @router.get("", response_model=OpenVpnTuningStateOut)
 def get_openvpn_tuning(db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    adapter = get_active_adapter(db)
+    node, node_id, adapter = _tuning_target(db, write=False)
     try:
         state = adapter.get_openvpn_tuning()
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
-    return _tuning_response(db, state)
+    openvpn_comparison.observe(db, node_id, state)
+    return _tuning_response(db, state, node=node)
 
 
 @router.put("", response_model=OpenVpnTuningStateOut)
@@ -117,8 +132,7 @@ def apply_openvpn_tuning(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    require_ha_primary_for_config_ops(db)
-    adapter = get_active_adapter(db)
+    node, node_id, adapter = _tuning_target(db, write=True)
     try:
         result = adapter.apply_openvpn_tuning(duplicate=payload.duplicate, logs=payload.logs)
     except NotImplementedError as exc:
@@ -126,15 +140,16 @@ def apply_openvpn_tuning(
 
     result["warnings"] = [
         *(result.get("warnings") or []),
-        *_write_setup_tuning(get_active_adapter(db), payload.duplicate, payload.logs),
+        *_write_setup_tuning(adapter, payload.duplicate, payload.logs),
     ]
     replica_task_id = _enqueue_replica_apply(
         db,
         "openvpn_tuning",
         {"duplicate": payload.duplicate, "logs": payload.logs},
         current_user.username,
+        node_id=node_id,
     )
-    _store_tuning_intent(db, payload.duplicate, payload.logs)
+    _store_tuning_intent(db, payload.duplicate, payload.logs, node=node)
     log_action(
         db,
         action="openvpn_tuning",
@@ -145,14 +160,16 @@ def apply_openvpn_tuning(
             f"restarted={','.join(result.get('restarted') or [])}"
         ),
     )
-    return _tuning_response(db, result, ha_task_id=replica_task_id)
+    return _tuning_response(db, result, ha_task_id=replica_task_id, node=node)
 
 
-def _enqueue_replica_apply(db: Session, operation: str, params: dict, username: str | None) -> str | None:
+def _enqueue_replica_apply(
+    db: Session, operation: str, params: dict, username: str | None, *, node_id: int | None = None
+) -> str | None:
     """Реплики обходятся фоновой задачей: реплика за файрволом не держит HTTP-запрос."""
-    return enqueue_replica_apply(
-        db, get_active_node(db).id, operation, params, created_by_username=username
-    )
+    if node_id is None:
+        node_id = get_active_node(db).id
+    return enqueue_replica_apply(db, node_id, operation, params, created_by_username=username)
 
 
 @router.get("/comparison")
@@ -173,9 +190,10 @@ def apply_mtu(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    require_ha_primary_for_config_ops(db)
+    node, node_id, adapter = _tuning_target(db, write=True)
     try:
-        result = get_active_adapter(db).apply_mtu(
+        openvpn_comparison.before_change(db, node_id, adapter)
+        result = adapter.apply_mtu(
             openvpn_mtu=payload.openvpn, wireguard_mtu=payload.wireguard
         )
     except NotImplementedError as exc:
@@ -186,8 +204,9 @@ def apply_mtu(
         "openvpn_mtu",
         {"openvpn_mtu": payload.openvpn, "wireguard_mtu": payload.wireguard},
         current_user.username,
+        node_id=node_id,
     )
-    openvpn_comparison.remember(db, get_active_node(db).id, {"mtu_openvpn": payload.openvpn, "mtu_wireguard": payload.wireguard})
+    openvpn_comparison.remember(db, node_id, {"mtu_openvpn": payload.openvpn, "mtu_wireguard": payload.wireguard})
     log_action(
         db,
         action="openvpn_mtu",
@@ -198,7 +217,7 @@ def apply_mtu(
             f"restarted={','.join(result.get('restarted') or [])}"
         ),
     )
-    return _tuning_response(db, result, ha_task_id=replica_task_id)
+    return _tuning_response(db, result, ha_task_id=replica_task_id, node=node)
 
 
 @router.put("/dco", response_model=OpenVpnTuningStateOut)
@@ -207,16 +226,17 @@ def apply_dco(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    require_ha_primary_for_config_ops(db)
+    node, node_id, adapter = _tuning_target(db, write=True)
     try:
-        result = get_active_adapter(db).apply_dco(payload.enabled)
+        openvpn_comparison.before_change(db, node_id, adapter)
+        result = adapter.apply_dco(payload.enabled)
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
 
     replica_task_id = _enqueue_replica_apply(
-        db, "openvpn_dco", {"enabled": payload.enabled}, current_user.username
+        db, "openvpn_dco", {"enabled": payload.enabled}, current_user.username, node_id=node_id
     )
-    openvpn_comparison.remember(db, get_active_node(db).id, {"dco": "on" if payload.enabled else "off"})
+    openvpn_comparison.remember(db, node_id, {"dco": "on" if payload.enabled else "off"})
     log_action(
         db,
         action="openvpn_dco",
@@ -224,7 +244,7 @@ def apply_dco(
         username=current_user.username,
         details=f"enabled={payload.enabled};restarted={','.join(result.get('restarted') or [])}",
     )
-    return _tuning_response(db, result, ha_task_id=replica_task_id)
+    return _tuning_response(db, result, ha_task_id=replica_task_id, node=node)
 
 
 @router.put("/protocols", response_model=OpenVpnTuningStateOut)
@@ -233,14 +253,14 @@ def apply_protocols(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    require_ha_primary_for_config_ops(db)
+    node, node_id, adapter = _tuning_target(db, write=True)
     try:
-        result = get_active_adapter(db).apply_protocols(payload.units)
+        result = adapter.apply_protocols(payload.units)
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
 
     replica_task_id = _enqueue_replica_apply(
-        db, "openvpn_protocols", {"units": payload.units}, current_user.username
+        db, "openvpn_protocols", {"units": payload.units}, current_user.username, node_id=node_id
     )
     log_action(
         db,
@@ -249,7 +269,7 @@ def apply_protocols(
         username=current_user.username,
         details=";".join(f"{unit}={enabled}" for unit, enabled in payload.units.items()),
     )
-    return _tuning_response(db, result, ha_task_id=replica_task_id)
+    return _tuning_response(db, result, ha_task_id=replica_task_id, node=node)
 
 
 @router.post("/patch", response_model=OpenVpnTuningStateOut)
@@ -258,14 +278,14 @@ def apply_openvpn_patch(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    require_ha_primary_for_config_ops(db)
+    node, node_id, adapter = _tuning_target(db, write=True)
     try:
-        result = get_active_adapter(db).apply_openvpn_patch(payload.algorithm)
+        result = adapter.apply_openvpn_patch(payload.algorithm)
     except NotImplementedError as exc:
         raise _proxy_node_error() from exc
 
     replica_task_id = _enqueue_replica_apply(
-        db, "openvpn_patch", {"algorithm": payload.algorithm}, current_user.username
+        db, "openvpn_patch", {"algorithm": payload.algorithm}, current_user.username, node_id=node_id
     )
     log_action(
         db,
@@ -274,4 +294,4 @@ def apply_openvpn_patch(
         username=current_user.username,
         details=f"algorithm={payload.algorithm}",
     )
-    return _tuning_response(db, result, ha_task_id=replica_task_id)
+    return _tuning_response(db, result, ha_task_id=replica_task_id, node=node)

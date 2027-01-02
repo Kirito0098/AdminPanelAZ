@@ -28,7 +28,7 @@ HEALTH_METADATA_KEYS = (
 )
 
 # Keep in sync with node agent HTTP API; shared by local adapter and node_agent/main.py.
-NODE_AGENT_VERSION = "1.19.0"
+NODE_AGENT_VERSION = "1.20.0"
 
 
 def is_agent_outdated(version: object) -> bool:

@@ -478,7 +478,7 @@ class ConfigContent(BaseModel):
 
 
 class DnsServersPayload(ResolverChoice):
-    pass
+    expected_revision: str | None = None
 
 
 class ClientSubnetsPayload(BaseModel):
@@ -1750,6 +1750,8 @@ async def awg2_install_stream(
     template: str | None = Query(None),
     mtu: int | None = Query(None),
     _: None = Depends(verify_api_key),
+    az_port: int | None = None,
+    vpn_port: int | None = None,
 ):
     timeout_detail = (
         f"Операция AZ-AWG2 превысила лимит {int(SSE_STREAM_DEADLINE_SECONDS)} с — процесс остановлен"
@@ -1759,6 +1761,8 @@ async def awg2_install_stream(
         events = iterate_in_thread(
             awg2_lib.iter_install_stream_events(
                 mode,
+                az_port=az_port,
+                vpn_port=vpn_port,
                 preset=preset,
                 template=template,
                 mtu=mtu,

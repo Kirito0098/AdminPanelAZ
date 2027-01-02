@@ -35,6 +35,7 @@ from app.services.user_reminder_worker import run_user_reminder_loop
 from app.services.noc_report_scheduler import run_noc_report_scheduler_loop
 from app.services.alert_rule_worker import run_alert_rules_loop
 from app.services.openvpn_buffer_guard_worker import run_openvpn_buffer_guard_loop
+from app.services.dns_restore import run_dns_restore_loop
 from app.services.panel_update_notifier import run_panel_update_check_loop
 from app.services.telegram_polling_worker import run_telegram_polling_loop
 from app.services.webhook_delivery_worker import run_webhook_delivery_loop
@@ -136,6 +137,7 @@ def spawn_background_tasks(
     _spawn("access_expiry", run_access_expiry_loop)
     _spawn("cloudflare_ips_scheduler", run_cloudflare_ips_scheduler_loop)
     _spawn("openvpn_buffer_guard", run_openvpn_buffer_guard_loop)
+    _spawn("dns_restore", run_dns_restore_loop)
 
     _spawn("db_compaction", run_db_compaction_loop)
     _spawn("webhook_delivery", run_webhook_delivery_loop)

@@ -523,7 +523,8 @@ class NodeAdapter(ABC):
         raise NotImplementedError("выбор DNS-серверов доступен только на VPN-узле")
 
     def apply_dns_servers(
-        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None
+        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None,
+        expected_revision: str | None = None,
     ) -> dict[str, Any]:
         raise NotImplementedError("выбор DNS-серверов доступен только на VPN-узле")
 
@@ -737,6 +738,8 @@ class NodeAdapter(ABC):
         preset: str | None = None,
         template: str | None = None,
         mtu: int | None = None,
+        az_port: int | None = None,
+        vpn_port: int | None = None,
     ): ...
 
     @abstractmethod
@@ -1130,9 +1133,13 @@ class LocalNodeAdapter(NodeAdapter):
         preset: str | None = None,
         template: str | None = None,
         mtu: int | None = None,
+        az_port: int | None = None,
+        vpn_port: int | None = None,
     ):
         return self._awg2.iter_install_stream_events(
             mode,
+            az_port=az_port,
+            vpn_port=vpn_port,
             preset=preset,
             template=template,
             mtu=mtu,
@@ -1175,9 +1182,12 @@ class LocalNodeAdapter(NodeAdapter):
         return self._service.get_dns_servers()
 
     def apply_dns_servers(
-        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None
+        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None,
+        expected_revision: str | None = None,
     ) -> dict[str, Any]:
-        return self._service.apply_dns_servers(antizapret=antizapret, vpn=vpn, custom=custom)
+        return self._service.apply_dns_servers(
+            antizapret=antizapret, vpn=vpn, custom=custom, expected_revision=expected_revision
+        )
 
     def apply_client_subnets(
         self, *, alternative_client_ip: bool, alternative_fake_ip: bool
@@ -2108,9 +2118,12 @@ class RemoteNodeAdapter(NodeAdapter):
         return self._dns_servers_request("GET")
 
     def apply_dns_servers(
-        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None
+        self, *, antizapret: int | str, vpn: int | str, custom: dict[str, list[str]] | None = None,
+        expected_revision: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"antizapret": antizapret, "vpn": vpn}
+        if expected_revision:
+            payload["expected_revision"] = expected_revision
         if custom:
             if not self.get_dns_servers().get("custom_supported"):
                 raise HTTPException(status_code=409, detail="Для своих DNS обновите агент и проверьте kresd.conf на узле")
@@ -2580,8 +2593,17 @@ class RemoteNodeAdapter(NodeAdapter):
         preset: str | None = None,
         template: str | None = None,
         mtu: int | None = None,
+        az_port: int | None = None,
+        vpn_port: int | None = None,
     ):
         params: dict[str, str] = {"mode": mode}
+        if az_port is not None or vpn_port is not None:
+            if mode != "install" or az_port is None or vpn_port is None:
+                raise ValueError("Оба UDP-порта задаются только при первой установке")
+            # Older FastAPI agents silently ignore unknown query parameters.
+            if self.get_awg2_health().get("install_ports_supported") is not True:
+                raise ValueError("Для выбора UDP-портов обновите агент узла")
+            params.update(az_port=str(az_port), vpn_port=str(vpn_port))
         if preset is not None:
             params["preset"] = preset
         if template is not None:

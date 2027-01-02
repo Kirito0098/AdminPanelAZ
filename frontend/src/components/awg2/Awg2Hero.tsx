@@ -59,6 +59,9 @@ export default function Awg2Hero({ health, loading, nodeLabel, readonly = false,
           </Button>
           {health?.installed && (
             <Awg2InstallDialog
+              key={health.node_id}
+              nodeLabel={nodeLabel}
+              nodeId={health.node_id}
               mode="update"
               triggerLabel="Обновить слой"
               triggerVariant="outline"

@@ -15,7 +15,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base
-from app.models import NodeSyncGroup
+from app.models import BackgroundTask, NodeSyncGroup, User, UserRole
+from app.routers import logs
 from app.routers import node_sync as node_sync_router
 
 ISSUE = {
@@ -142,3 +143,55 @@ def test_legacy_verify_payload_does_not_break_group_list(db):
     response = node_sync_router._to_response(group, db)
 
     assert response.last_verify_result is None
+
+
+@pytest.mark.parametrize(
+    ("ready", "expected"),
+    [(False, "error"), (True, "ok"), (None, "unknown")],
+)
+def test_history_preserves_failed_verify_and_resolves_only_the_matching_retry(db, monkeypatch, ready, expected):
+    from app.services import background_tasks
+
+    group = _group(db)
+    admin = User(username="test-admin", password_hash="x", role=UserRole.admin)
+    db.add(admin)
+    db.commit()
+    monkeypatch.setattr(node_sync_router.settings, "audit_log_enabled", True)
+    results = iter([VERIFY_RESULT, dict(VERIFY_RESULT, ready=True, replicas=[], openvpn_profile_certs=None)])
+    monkeypatch.setattr(node_sync_router, "verify_sync_group", lambda *_: next(results))
+    node_sync_router.verify_sync_group_endpoint(group.id, admin, db)
+    task = BackgroundTask(id="a" * 32, task_type="node_sync_retry_settings", status="running")
+    db.add(task)
+    db.commit()
+    service = node_sync_router.background_task_service
+    monkeypatch.setattr(service, "find_active_task", lambda *a, **k: None)
+    monkeypatch.setattr(service, "enqueue_background_task", lambda *a, **k: task)
+    node_sync_router.retry_replica_settings_endpoint(group.id, admin, db)
+
+    def outcomes():
+        return logs.action_logs(limit=100, db=db, _=admin)
+
+    assert [row["outcome"] for row in outcomes()] == ["pending", "error"]
+    monkeypatch.setattr(background_tasks, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    service.run_background_task(
+        task.id,
+        lambda: {"success": True, "output": json.dumps({"verify_ready": ready, "error": "secret-output"})},
+    )
+    db.expire_all()
+    assert task.status == "completed"
+    assert [row["outcome"] for row in outcomes()] == [expected, "error"]
+    assert "secret-output" not in str(outcomes())
+
+    # Older tasks stored the verification result without the pipeline envelope.
+    task.status = "completed"
+    task.output = json.dumps({"verify_ready": False, "error": "secret-output"})
+    db.commit()
+    node_sync_router.verify_sync_group_endpoint(group.id, admin, db)
+    rows = outcomes()
+    assert [row["outcome"] for row in rows] == ["ok", "error", "error"]
+    assert all(row["username"] == admin.username for row in rows)
+    assert task.id in rows[1]["details"]
+    assert "secret-output" not in str(rows) and ISSUE["filename"] not in str(rows)
+    db.delete(task)
+    db.commit()
+    assert outcomes()[1]["outcome"] == "unknown"
