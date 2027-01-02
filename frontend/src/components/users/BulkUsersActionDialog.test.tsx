@@ -14,7 +14,7 @@ const api = vi.hoisted(() => ({
 }))
 
 const usersApi = vi.hoisted(() => ({
-  previewUserDelete: vi.fn(async () => ({revision:'abc',remove:2,transfer:0,nodes:1,planned:0})),
+  previewUserDelete: vi.fn(async () => ({mode:'bulk-transfer-v2',revision:'abc',remove:0,transfer:2,nodes:1,planned:0})),
   bulkUsers: vi.fn(),
 }))
 
@@ -29,6 +29,8 @@ const users = (ids: number[]) => ids.map((id) => ({ id, username: `u${id}` }))
 const okResult = {
   total: 2,
   succeeded: 2,
+  pending: 0,
+  transferred: 0,
   failed: [],
   warnings: [],
   notified: 0,
@@ -133,6 +135,28 @@ describe('BulkUsersActionDialog: удаление', () => {
     fireEvent.change(screen.getByLabelText('Действие'), { target: { value: 'delete' } })
   const submitButton = () =>
     screen.getByRole('button', { name: /^Удалить/ }) as HTMLButtonElement
+
+  it('не разрешает удаление по устаревшему предпросмотру', async () => {
+    usersApi.previewUserDelete.mockResolvedValueOnce({mode:'individual',revision:'old',remove:1,transfer:0,nodes:1,planned:0})
+    render(<BulkUsersActionDialog open onOpenChange={vi.fn()} targets={users([1])} onDone={vi.fn()} />)
+    chooseDelete()
+    fireEvent.change(document.getElementById('bulkDeletePhrase')!, { target: { value: 'УДАЛИТЬ' } })
+    await waitFor(() => expect(usersApi.previewUserDelete).toHaveBeenCalledWith([1], 'bulk'))
+    expect(submitButton().disabled).toBe(true)
+    expect(usersApi.bulkUsers).not.toHaveBeenCalled()
+  })
+
+  it('обновляет список при фоновой очистке без уведомления о завершении', async () => {
+    const onDone = vi.fn()
+    usersApi.bulkUsers.mockResolvedValueOnce({ ...okResult, total: 1, succeeded: 0, pending: 1 })
+    render(<BulkUsersActionDialog open onOpenChange={vi.fn()} targets={users([2])} onDone={onDone} />)
+    chooseDelete()
+    fireEvent.change(document.getElementById('bulkDeletePhrase')!, { target: { value: 'УДАЛИТЬ' } })
+    await waitFor(() => expect(submitButton().disabled).toBe(false))
+    fireEvent.click(submitButton())
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    expect(notif.success).not.toHaveBeenCalled()
+  })
 
   it('отправляет число и фразу только после ввода фразы, а при новом открытии сбрасывает действие', async () => {
     const props = { onOpenChange: vi.fn(), targets: users([1, 2]), onDone: vi.fn() }

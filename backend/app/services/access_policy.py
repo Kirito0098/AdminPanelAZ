@@ -420,6 +420,8 @@ class AccessPolicyService:
         self._adapter = adapter
         self.banned_clients_file = antizapret_path / "config" / "banned_clients"
         self.wg_runtime_calls = 0
+        # Opt-in only for an ownership transfer: a stored policy alone is not proof.
+        self.require_block_confirmation = False
 
     def _require_node_id(self) -> int:
         if self.node_id is None:
@@ -713,7 +715,9 @@ class AccessPolicyService:
         content = "\n".join(ordered) + ("\n" if ordered else "")
         if self._adapter is not None:
             self._adapter.write_config_file("banned_clients", content)
-            self._adapter.ensure_openvpn_ban_check()
+            hook = self._adapter.ensure_openvpn_ban_check()
+            if self.require_block_confirmation and (not isinstance(hook, dict) or hook.get("success") is not True):
+                raise RuntimeError("Узел не подтвердил проверку запретов OpenVPN")
             return
         self.banned_clients_file.parent.mkdir(parents=True, exist_ok=True)
         self.banned_clients_file.write_text(content, encoding="utf-8")
@@ -884,10 +888,16 @@ class AccessPolicyService:
                 # Коммит до сетевых вызовов: write_banned_clients() ходит на узел, и открытая
                 # транзакция записи SQLite всё это время блокирует остальных писателей панели.
                 self.db.commit()
-            if banned != before:
+            if banned != before or self.require_block_confirmation:
                 self.write_banned_clients(banned)
         if blocked:
             self._disconnect_blocked_openvpn({client_name})
+        if self.require_block_confirmation and (
+            not blocked or client_name not in self.read_banned_clients()
+            or self._adapter is None
+            or any(c.common_name == client_name for c in self._adapter.parse_openvpn_status())
+        ):
+            raise RuntimeError("Узел не подтвердил блокировку OpenVPN")
 
     def reconcile_openvpn_many(
         self, client_names: list[str], *, traffic_limit_changed: bool = False, force_write: bool = False
@@ -1230,6 +1240,8 @@ class AccessPolicyService:
             method = getattr(self._adapter, method_name, None)
             if callable(method):
                 return method(normalized)
+            if self.require_block_confirmation:
+                raise RuntimeError("Адаптер узла не поддерживает блокировку AWG 2.0")
         if is_blocked:
             return awg2_block_client_runtime(normalized)
         return awg2_unblock_client_runtime(normalized)
@@ -1499,6 +1511,8 @@ class AccessPolicyService:
         self.db.commit()
         if apply_now:
             result = self._apply_awg2_client_runtime(normalized, is_blocked=after_blocked)
+            if self.require_block_confirmation and (not isinstance(result, dict) or result.get("success") is not True):
+                raise RuntimeError("Узел не подтвердил блокировку AWG 2.0")
             runtime_error = _runtime_result_error(result)
             if runtime_error:
                 raise RuntimeError(
@@ -1803,6 +1817,8 @@ class AccessPolicyService:
         self.db.commit()
         if apply_now:
             result = self._apply_wg_client_runtime(normalized, is_blocked=after_blocked)
+            if self.require_block_confirmation and (not isinstance(result, dict) or result.get("success") is not True):
+                raise RuntimeError("Узел не подтвердил блокировку WG/AWG 1.5")
             runtime_error = _runtime_result_error(result)
             if runtime_error:
                 raise RuntimeError(

@@ -74,6 +74,7 @@ export default function UnlockCodeCreateDialog({
   boundUser = null,
 }: UnlockCodeCreateDialogProps) {
   const { success, warning, error: notifyError } = useNotifications()
+  const dialogRef = useRef<HTMLDivElement>(null)
   const availableProtocolsKey = availableProtocols.join(',')
   const initialProtocolsKey = initialProtocols.join(',')
   const initialClientsKey = initialClientNames.map(normalizeClientName).filter(Boolean).join(',')
@@ -97,6 +98,7 @@ export default function UnlockCodeCreateDialog({
   const [sendToTelegram, setSendToTelegram] = useState(false)
   const [sentTelegram, setSentTelegram] = useState(false)
   const createdCodeRef = useRef<HTMLDivElement>(null)
+  const grantDaysRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (createdCode) createdCodeRef.current?.scrollIntoView({ block: 'nearest' })
@@ -266,12 +268,10 @@ export default function UnlockCodeCreateDialog({
       })
       setCreatedCode(created)
       setSentTelegram(Boolean(created.sent_to_telegram))
-      if (created.sent_to_telegram) {
-        success('Ключ создан и отправлен в Telegram')
-      } else if (deliveryRequested) {
+      if (!created.sent_to_telegram && deliveryRequested) {
         warning('Ключ создан, но не доставлен в Telegram')
-      } else {
-        success('Ключ продления создан')
+      } else if (dialogRef.current?.dataset.state !== 'open') {
+        success(created.sent_to_telegram ? 'Ключ создан и отправлен в Telegram' : 'Ключ продления создан')
       }
       await onCreated?.(created)
     } catch (err) {
@@ -300,7 +300,7 @@ export default function UnlockCodeCreateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="rx-key max-h-[92dvh] max-w-lg overflow-y-auto">
+      <DialogContent ref={dialogRef} className="rx-key max-h-[92dvh] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <KeyRound size={18} />
@@ -315,12 +315,13 @@ export default function UnlockCodeCreateDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form className="space-y-4" onSubmit={(event) => void handleSubmit(event)} noValidate>
+        <form onSubmit={(event) => void handleSubmit(event)} noValidate>
+          <div className="rx-key-body space-y-4">
           {createdCode && (
             <div ref={createdCodeRef} className="space-y-3 rounded-xl border bg-muted/20 p-4">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-xs text-muted-foreground">Сгенерированный код</p>
+                  <p role="status" className="text-xs text-muted-foreground">Ключ продления создан</p>
                   <p className="break-all font-mono text-lg font-semibold">{createdCode.code}</p>
                 </div>
                 <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={copyCode}>
@@ -369,12 +370,12 @@ export default function UnlockCodeCreateDialog({
               <Label htmlFor="unlock-grant-days">Срок продления, дни</Label>
               <Input
                 id="unlock-grant-days"
+                ref={grantDaysRef}
                 type="number"
                 min={1}
                 max={3650}
                 value={grantDays}
                 onChange={(event) => setGrantDays(event.target.value)}
-                autoFocus
               />
               <Days value={grantDays} set={setGrantDays} renew />
             </div>
@@ -550,16 +551,26 @@ export default function UnlockCodeCreateDialog({
             </>
           )}
 
+          </div>
           <DialogFooter className="gap-2 sm:gap-0">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>
               Закрыть
             </Button>
+            {/* Разные DOM-кнопки: иначе в момент клика «ещё один» становится submit и выдаёт второй ключ. */}
             {createdCode ? (
-              <Button type="button" variant="outline" onClick={() => setCreatedCode(null)}>
+              <Button
+                key="another"
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setCreatedCode(null)
+                  requestAnimationFrame(() => grantDaysRef.current?.focus())
+                }}
+              >
                 Создать ещё один
               </Button>
             ) : (
-              <Button type="submit" disabled={saving}>
+              <Button key="create" type="submit" disabled={saving}>
                 {saving ? <Loader2 size={14} className="animate-spin" /> : null}
                 Создать
               </Button>

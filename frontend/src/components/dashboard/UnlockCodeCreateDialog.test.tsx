@@ -29,6 +29,25 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('UnlockCodeCreateDialog', () => {
+  it('возврат от выданного ключа к форме не отправляет её повторно', async () => {
+    api.getConfigs.mockResolvedValue([])
+    api.createUnlockCode.mockResolvedValue({
+      code: 'example-code', mode: 'single', grant_days: 30, max_redemptions: 1, protocols: ['openvpn'],
+    })
+    const scroll = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = vi.fn()
+    try {
+      renderDialog()
+      fireEvent.click(document.querySelector('form button[type="submit"]')!)
+      await screen.findByText('example-code')
+      fireEvent.click(document.querySelector('form > div:last-child > button:last-child')!)
+      await waitFor(() => expect(document.activeElement?.id).toBe('unlock-grant-days'))
+      expect(api.createUnlockCode).toHaveBeenCalledTimes(1)
+    } finally {
+      HTMLElement.prototype.scrollIntoView = scroll
+    }
+  })
+
   it('ошибка загрузки клиентов не выглядит как отсутствие клиентов', async () => {
     api.getConfigs.mockRejectedValue(new Error('boom'))
 

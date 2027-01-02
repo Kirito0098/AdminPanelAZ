@@ -4,14 +4,6 @@
 [data-clients] .rx-targets li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;font-size:13px;overflow-wrap:anywhere}
 [data-clients] .rx-targets li+li{border-top:1px solid var(--rx-edge)}
 [data-clients] .rx-targets small{font-size:11px;color:var(--rx-dim);flex:none}
-.rx-days{display:none}
-[data-clients] .rx-days{display:flex;gap:6px;flex-wrap:wrap}
-[data-clients] .rx-days button{flex:1;min-width:44px;border-radius:8px;font-size:12px;min-height:32px;font-weight:500;line-height:1.2;background:var(--rx-hover);color:var(--rx-dim);padding:4px}
-[data-clients] .rx-days button:is(:hover,[aria-pressed=true]){color:var(--rx-accent);background:var(--rx-tint);box-shadow:inset 0 0 0 1px hsl(var(--primary)/.27)}
-[data-clients] .rx-key .grid:has(#unlock-grant-days){grid-template-columns:1fr}
-[data-clients] .rx-key .grid>button{border-radius:10px;min-height:42px}
-[data-clients] .rx-key form>div:has(>div>div>p.font-mono){background:var(--rx-tint);border-color:hsl(var(--primary)/.24)}
-[data-clients] .rx-key p.font-mono{color:var(--rx-accent);letter-spacing:.04em}
 [data-clients] :is([role=menu],[role=listbox],.rx-calendar,.rx-settings){
  background:var(--rx-surface);border:1px solid var(--rx-edge);border-radius:15px;box-shadow:var(--rx-shadow);padding:6px;scrollbar-width:thin
 }
@@ -53,31 +45,22 @@
 [data-clients] #client-filters{background:var(--rx-hover);border:1px solid var(--rx-edge);border-radius:14px}
 @media(max-width:640px){
  [data-clients] :is([role=menuitem],[role=option],[role=menuitemradio],[data-bulk]){min-height:44px}
- [data-clients] .rx-days button{min-height:39px}
  [data-clients] [aria-label="Действия с выбранными клиентами"]{display:grid;grid-template-columns:1fr auto auto;gap:2px 6px;padding:6px 9px 6px 13px}
  [data-clients] [aria-label="Действия с выбранными клиентами"]>span{font-size:12px;margin:0}
  [data-clients] [aria-label="Действия с выбранными клиентами"]>button:nth-child(2){grid-row:2;grid-column:1/-1;min-height:36px;height:auto}
  .rx-visibility label{min-height:42px}
 }
 @media(prefers-reduced-motion:no-preference){
- [data-clients] :is(.rx-days button,[role=menuitem],.rx-visibility label,[data-bulk]){transition:background .16s,color .16s,scale .16s}
- [data-clients] :is(.rx-days button,[data-bulk]):active{scale:.97}
+ [data-clients] :is([role=menuitem],.rx-visibility label,[data-bulk]){transition:background .16s,color .16s,scale .16s}
+ [data-clients] [data-bulk]:active{scale:.97}
  [data-clients] :is([data-relay-toast],#client-filters,.rx-targets){animation:relayIn .23s ease-out}
 }
 
 
 [data-clients] .relay-prompt select[aria-label="Единица лимита"]{flex:0 0 82px}
-[data-clients] .rx-key .grid-cols-2>button{padding-inline:6px;white-space:normal;font-size:13px}
-[data-clients] .rx-key .rx-picker>summary{cursor:pointer;font-size:13px;color:var(--rx-accent);padding:7px 0}
-[data-clients] .rx-key .rx-picker>input{margin:4px 0 8px}
-[data-clients] .rx-key .rx-picker li button{min-height:42px}
-[data-clients] .rx-key .rx-picker li button span:last-child{max-width:60%}
-[data-clients] .rx-key .rx-picker[open] summary{margin-bottom:4px}
-[data-clients] .rx-key .flex-col-reverse{position:sticky;bottom:-1px;background:var(--rx-surface);z-index:1}
 [data-clients] .rx-settings .rx-heading{position:sticky;top:-17px;padding:13px 0;z-index:1;background:var(--rx-surface);border-bottom:1px solid var(--rx-edge);margin:-12px 0 12px}
 [data-clients] .rx-settings .rx-heading button:hover{text-decoration:underline}
-@media(max-width:360px){[data-clients] .rx-key .grid-cols-2>button{font-size:12px;padding-inline:3px}}
-@media(prefers-reduced-motion:reduce){[data-clients] :is(.rx-confirm,.rx-key,.relay-prompt,.rx-settings,.rx-calendar,[role=menu],[role=listbox],[data-relay-toast],[aria-label="Действия с выбранными клиентами"]){animation:none!important;transition:none!important}}
+@media(prefers-reduced-motion:reduce){[data-clients] :is(.rx-confirm,.relay-prompt,.rx-settings,.rx-calendar,[role=menu],[role=listbox],[data-relay-toast],[aria-label="Действия с выбранными клиентами"]){animation:none!important;transition:none!important}}
 
 
 [data-clients] [role=menu]:has([role=menuitem]>.truncate){width:min(310px,calc(100vw - 24px))}

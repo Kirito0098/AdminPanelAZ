@@ -114,7 +114,8 @@ from app.services.telegram import send_tg_message
 from app.services.request_receipt_preview import ReceiptDecodeError, get_cached_or_build_preview
 from app.services.ip_restriction import ip_restriction_service
 from app.services.notify_time import effective_user_timezone, get_client_timezone_from_request
-from app.services.node_manager import get_adapter_for_node, node_metadata_dict
+from app.services.node_manager import get_active_node, get_active_node_id, get_adapter_for_node, node_metadata_dict
+from app.services.expected_node import EXPECTED_NODE_HEADER, work_node_id
 from app.services.node_sync.groups import require_ha_primary_for_client_ops
 from app.services.config_provisioning import deprovision_config
 from app.services.chart_timezone import resolve_chart_timezone
@@ -124,8 +125,9 @@ from app.services.node_sync.policy_sync import maybe_replicate_policy_op
 from app.services.user_blocks import (
     active_config_blocks,
     apply_user_block,
+    block_for_transfer,
+    verify_transfer_blocks,
     format_user_block_warning,
-    keep_client_blocked,
     lift_user_block,
 )
 from app.services.user_config_summary import owned_configs_summaries, summarize_owned_configs
@@ -148,6 +150,7 @@ from app.services.user_provisioning import (
     is_in_plan_config,
     plan_name_count,
     prefill_for_unmanaged,
+    prepare_blocked_transfer,
     purge_user_before_delete,
     recompute_provision_state,
     user_has_plan,
@@ -2331,31 +2334,17 @@ def _delete_config_targets(db: Session, user: User) -> tuple[list[VpnConfig], bo
     return configs, offline
 
 
-def _keep_transferred_configs_blocked(db: Session, user: User, *, actor: str) -> None:
-    """Закрытый доступ не должен открыться оттого, что владельцем стал администратор."""
-    if user.suspended_at is None and not user.traffic_limit_blocked:
-        return
-    configs, offline = _delete_config_targets(db, user)
-    if offline:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "Доступ абонента закрыт, а сервер с его конфигами недоступен: передать их закрытыми нельзя. "
-                "Удалите абонента вместе с конфигами или повторите, когда сервер ответит."
-            ),
-        )
-    for config in configs:
-        keep_client_blocked(db, config, actor=actor)
-
-
-def _delete_user_core(db, user, current_user, request, *, delete_configs: bool = True) -> tuple[str, bool, int]:
+def _delete_user_core(
+    db, user, current_user, request, *, delete_configs: bool = True,
+    bulk_snapshot: tuple[tuple[int, int | None], str] | None = None,
+) -> tuple[str, bool, int]:
     """Удалить абонента (без плана) или запустить фоновую очистку (с планом либо при недоступном узле).
 
     ``delete_configs`` действует только для абонента без плана: True — удалить
     owned primary-конфиги на их узлах, False — передать их удаляющему админу.
     Семантику фоновой очистки (абонент с планом) флаг не меняет.
 
-    Возвращает (username, pending, removed_configs). История пишется с target_user_id.
+    Возвращает (username, pending, число удалённых либо переданных в массовой операции профилей).
     """
     if current_user.id == user.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Нельзя удалить себя")
@@ -2372,16 +2361,15 @@ def _delete_user_core(db, user, current_user, request, *, delete_configs: bool =
             )
     deleted_username = user.username
     target_id = user.id
-    active_provision = (
+    provision_query = (
         db.query(BackgroundTask)
         .filter(
             BackgroundTask.task_type == TASK_TYPE,
             BackgroundTask.subject_key == f"user:{target_id}",
             BackgroundTask.status.in_(["queued", "running"]),
         )
-        .first()
     )
-    if active_provision is not None:
+    if provision_query.first() is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -2391,8 +2379,30 @@ def _delete_user_core(db, user, current_user, request, *, delete_configs: bool =
         )
     in_background = user_has_plan(user)
     removed_configs = 0
-    # Сетевые вызовы до любых записей: отказ реплики оставляет всё как было.
-    if not in_background and delete_configs:
+    transferred = 0
+    # Политики фиксируются независимо: при ошибке блокировки остаются, владение не меняется.
+    if bulk_snapshot is not None:
+        scope, expected = bulk_snapshot
+
+        def recheck() -> None:
+            revisions: dict[int, str] = {}
+            user_delete_preview(db, [target_id], bulk_scope=scope, per_user=revisions)
+            if revisions[target_id] != expected or user.provision_state == "pending_deletion":
+                raise HTTPException(409, "Абонент изменился или уже удаляется. Проверьте выборку заново.")
+
+        recheck()
+        in_background = user_has_plan(user)
+        if not in_background:
+            transferred = block_for_transfer(db, target_id, actor=current_user.username)
+        # Policies commit independently. Only lock the final DB-only recheck and handover.
+        db.rollback()
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        recheck()
+        if provision_query.first() is not None or not current_user.is_active or current_user.role != UserRole.admin:
+            raise HTTPException(409, "Изменились условия удаления. Проверьте выборку заново.")
+        if not in_background:
+            verify_transfer_blocks(db, target_id)
+    elif not in_background and delete_configs:
         configs, in_background = _delete_config_targets(db, user)
         if not in_background:
             removed_configs = len(configs)
@@ -2400,8 +2410,15 @@ def _delete_user_core(db, user, current_user, request, *, delete_configs: bool =
                 deprovision_config(
                     db, config=config, actor_username=current_user.username, notify=False, request=request
                 )
-    elif not in_background:
-        _keep_transferred_configs_blocked(db, user, actor=current_user.username)
+    elif not in_background and (user.suspended_at is not None or user.traffic_limit_blocked):
+        try:
+            prepare_blocked_transfer(db, target_id, current_user)
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception as exc:  # noqa: BLE001 - adapter failures must abort ownership transfer
+            db.rollback()
+            raise HTTPException(409, "Не все узлы подтвердили блокировку. Профили не переданы.") from exc
     delete_user_write_archive(db, user)
     revoke_user_bound_unlock_codes(db, user.id)
     if user.role != UserRole.admin:
@@ -2418,7 +2435,7 @@ def _delete_user_core(db, user, current_user, request, *, delete_configs: bool =
             user_id=current_user.id,
             username=current_user.username,
             remote_addr=remote_addr,
-            details=f"deleted={deleted_username}",
+            details=f"deleted={deleted_username}" + (f", transferred_blocked={transferred}" if bulk_snapshot else ""),
             # target_user_id не пишем: абонента уже нет в users, а FK без ON DELETE
             # отбил бы вставку и вернул 500 после фактического удаления (Fider #48).
             target_user_id=None,
@@ -2429,7 +2446,7 @@ def _delete_user_core(db, user, current_user, request, *, delete_configs: bool =
             target_name=deleted_username,
             client_timezone=get_client_timezone_from_request(request),
         )
-        return deleted_username, False, removed_configs
+        return deleted_username, False, transferred if bulk_snapshot else removed_configs
     user.provision_state = "pending_deletion"
     user.panel_login_enabled = False
     user.is_active = False
@@ -2533,22 +2550,30 @@ def _apply_bulk_action(db, user, payload, current_user, request) -> str | None:
                 detail="Укажите traffic_limit_bytes (или null)",
             )
         _set_user_traffic_limit(db, user, payload.traffic_limit_bytes, actor=current_user.username)
-    elif action == "delete":
-        _delete_user_core(db, user, current_user, request)
-        return None  # удаление само пишет историю с target_user_id
     _record_user_history(
         db, action=f"user_bulk_{action}", current_user=current_user, user=user, request=request
     )
     return warning
 
 
+def _bulk_delete_scope(db: Session, request: Request, admin: User) -> tuple[int, int | None]:
+    node_id = get_active_node_id(db)
+    if work_node_id() or request.headers.get(EXPECTED_NODE_HEADER) or node_id:
+        node = get_active_node(db)
+        require_ha_primary_for_client_ops(db, node=node)
+        node_id = node.id
+    return admin.id, node_id
+
+
 @router.post("/bulk/delete-preview")
 def preview_delete_users(
     body: UserDeletePreviewRequest,
+    request: Request,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
-    return user_delete_preview(db, body.user_ids)
+    scope = _bulk_delete_scope(db, request, admin) if body.mode == "bulk" else None
+    return user_delete_preview(db, body.user_ids, bulk_scope=scope)
 
 
 @router.post("/bulk", response_model=BulkUsersResult)
@@ -2564,14 +2589,18 @@ def bulk_users(
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, detail=module_disabled_message("user_provisioning")
         )
+    revisions: dict[int, str] = {}
     if payload.action == "delete":
         _require_bulk_delete_confirmation(payload)
-        if payload.delete_revision is not None:
-            user_delete_preview(db, payload.user_ids, payload.delete_revision)
+        if not payload.delete_revision:
+            raise HTTPException(409, "Проверьте профили перед массовым удалением.")
+        scope = _bulk_delete_scope(db, request, current_user)
+        user_delete_preview(db, payload.user_ids, payload.delete_revision, bulk_scope=scope, per_user=revisions)
     failed: list[BulkUsersFailure] = []
     warnings: list[str] = []
     notify_ids: list[int] = []
     succeeded = 0
+    pending = transferred = 0
     unlimited = 0
     for uid in payload.user_ids:
         user = db.get(User, uid)
@@ -2583,6 +2612,16 @@ def bulk_users(
             unlimited += 1
             continue
         try:
+            if payload.action == "delete":
+                _, waiting, count = _delete_user_core(
+                    db, user, current_user, request, delete_configs=False, bulk_snapshot=(scope, revisions[uid])
+                )
+                if waiting:
+                    pending += 1
+                else:
+                    succeeded += 1
+                    transferred += count
+                continue
             warning = _apply_bulk_action(db, user, payload, current_user, request)
             succeeded += 1
             if (
@@ -2623,6 +2662,8 @@ def bulk_users(
     return BulkUsersResult(
         total=len(payload.user_ids),
         succeeded=succeeded,
+        pending=pending,
+        transferred=transferred,
         failed=failed,
         warnings=warnings,
         notified=notified,

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigTag, VpnConfig } from '@/types'
 
@@ -59,8 +59,9 @@ vi.mock('@/components/shared/ConfirmDialog', () => ({
 vi.mock('@/context/FeatureModulesContext', () => ({
   useFeatureModules: () => ({ isEnabled: () => true }),
 }))
+const trackBackgroundTask = vi.hoisted(() => vi.fn())
 vi.mock('@/context/ProgressContext', () => ({
-  useProgress: () => ({ trackBackgroundTask: vi.fn() }),
+  useProgress: () => ({ trackBackgroundTask }),
 }))
 vi.mock('@/hooks/useHaReplicaReadonly', () => ({ useHaReplicaReadonly: () => false }))
 
@@ -111,6 +112,8 @@ function baseProps() {
 }
 
 beforeEach(() => {
+  api.bulkConfigOp.mockReset()
+  trackBackgroundTask.mockReset()
   api.getConfigTags.mockReset()
   api.getOpenVpnGroup.mockReset()
   api.getOpenVpnGroup.mockResolvedValue({ group: 'GROUP_UDP\\TCP', options: [] })
@@ -195,4 +198,42 @@ it('при смешанном выборе отправляет продлени
   await waitFor(() => expect(api.bulkConfigOp).toHaveBeenCalledWith(
     expect.objectContaining({ operation: 'renew_cert', config_ids: [1] }),
   ))
+})
+
+it('не отправляет изменившийся после открытия диалога профиль', async () => {
+  api.getConfigTags.mockResolvedValue([])
+  const props = baseProps()
+  const configs = [config(1, []), config(2, [])]
+  const view = render(<ConfigCardsSection {...props} configs={configs} activeNodeId={3} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'select-1' }))
+  fireEvent.click(screen.getByRole('button', { name: 'select-2' }))
+  fireEvent.click(view.container.querySelector('[data-bulk="delete"]')!)
+  view.rerender(<ConfigCardsSection {...props} configs={[configs[0]]} activeNodeId={3} />)
+  fireEvent.click(screen.getByTestId('confirm'))
+  expect(api.bulkConfigOp).not.toHaveBeenCalled()
+})
+
+it('повтор после смены отметок отправляет только неуспешный профиль исходной задачи', async () => {
+  api.getConfigTags.mockResolvedValue([])
+  api.bulkConfigOp.mockResolvedValueOnce({ task_id: 'first' }).mockResolvedValueOnce({ task_id: 'second' })
+  const configs = [config(1, []), config(2, []), config(3, [])]
+  const { container } = render(<ConfigCardsSection {...baseProps()} configs={configs} activeNodeId={3} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'select-1' }))
+  fireEvent.click(screen.getByRole('button', { name: 'select-2' }))
+  fireEvent.click(container.querySelector('[data-bulk="block_temp"]')!)
+  fireEvent.click(screen.getByTestId('confirm'))
+  await waitFor(() => expect(trackBackgroundTask).toHaveBeenCalledOnce())
+  fireEvent.click(screen.getByRole('button', { name: 'select-3' }))
+  act(() => trackBackgroundTask.mock.calls[0][1].onComplete({
+    task_id: 'first', task_type: 'config_bulk_op', status: 'completed',
+    result: { total: 2, operation: 'block_temp', node_id: 3,
+      failed: [{ config_id: 2, ok: false }], succeeded: [{ config_id: 1, ok: true }] },
+  }))
+  fireEvent.click(container.querySelector('[data-bulk-retry="first"]')!)
+  expect(api.bulkConfigOp).toHaveBeenCalledOnce()
+  fireEvent.click(screen.getByTestId('confirm'))
+  await waitFor(() => expect(api.bulkConfigOp).toHaveBeenLastCalledWith(expect.objectContaining({
+    config_ids: [2], block_days: 7, expected: { node_id: 3, targets: [expect.objectContaining({ id: 2 })] },
+  })))
+  expect(screen.getByRole('button', { name: 'select-3', pressed: true })).toBeTruthy()
 })

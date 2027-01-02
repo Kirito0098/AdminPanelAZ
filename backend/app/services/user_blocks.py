@@ -36,7 +36,14 @@ from app.models import (
 )
 from app.services.access_policy import USER_LEVEL_BLOCK_REASONS, AccessPolicyService, policy_service_for_node
 from app.services.node_manager import get_adapter_for_node, is_vpn_node
-from app.services.node_sync.policy_sync import _apply_policy_op, maybe_replicate_policy_op
+from app.services.node_sync.group_status import group_is_pending
+from app.services.node_sync.groups import (
+    find_sync_group_for_primary,
+    group_member_node_ids,
+    is_auto_sync_enabled,
+    require_ha_primary_for_client_ops,
+)
+from app.services.node_sync.policy_sync import apply_confirmed_block, maybe_replicate_policy_op
 
 logger = logging.getLogger(__name__)
 
@@ -284,20 +291,63 @@ def apply_owner_block_to_config(db: Session, config: VpnConfig, *, actor: str) -
         logger.warning("owner block was not applied config=%s: %s", config_id, exc)
 
 
-def keep_client_blocked(db: Session, config: VpnConfig, *, actor: str) -> None:
-    """Turn the owner's block into a manual permanent one: the owner is going away, the client stays closed."""
-    node = db.get(Node, config.node_id)
-    if node is None or not is_vpn_node(node):
-        return
-    _apply_policy_op(_policy_service(db, node), config, "block_permanent", actor=actor)
-    maybe_replicate_policy_op(
-        db,
-        node_id=node.id,
-        client_name=config.client_name,
-        vpn_type=config.vpn_type,
-        op="block_permanent",
-        actor=actor,
-    )
+def transfer_targets(db: Session, user_id: int) -> dict[int, set[int]]:
+    """Only complete primary/shadow sets may change owner in a bulk delete."""
+    from app.services.user_provisioning import is_node_offline
+
+    owned = db.query(VpnConfig).filter_by(owner_id=user_id).all()
+    targets = {}
+    for config in owned:
+        node = db.get(Node, config.node_id)
+        if node is None or not is_vpn_node(node) or is_node_offline(node):
+            raise RuntimeError(f"{config.client_name}: VPN-узел недоступен")
+        if config.ha_primary_config_id is not None:
+            continue
+        require_ha_primary_for_client_ops(db, node=node)
+        group = find_sync_group_for_primary(db, node.id)
+        replicas = group_member_node_ids(group) - {node.id} if group else set()
+        shadows = [c for c in owned if c.ha_primary_config_id == config.id]
+        if (
+            (group and (not replicas or not is_auto_sync_enabled(group) or group_is_pending(db, group)))
+            or (config.sync_group_id and (not group or group.id != config.sync_group_id))
+            or {c.node_id for c in shadows} != replicas
+            or any(c.client_name != config.client_name or c.vpn_type != config.vpn_type
+                   or c.sync_group_id != group.id for c in shadows)
+        ):
+            raise RuntimeError(f"{config.client_name}: нельзя подтвердить блокировку всех копий HA")
+        targets[config.id] = replicas
+    if any(c.ha_primary_config_id is not None and c.ha_primary_config_id not in targets for c in owned):
+        raise RuntimeError("Не найден основной профиль HA для передачи")
+    return targets
+
+
+def block_for_transfer(db: Session, user_id: int, *, actor: str) -> int:
+    targets = transfer_targets(db, user_id)
+    for config_id, replicas in targets.items():
+        config = db.get(VpnConfig, config_id)
+        node = db.get(Node, config.node_id)
+        apply_confirmed_block(_policy_service(db, node), config, actor=actor)
+        if replicas:
+            result = maybe_replicate_policy_op(
+                db, node_id=node.id, client_name=config.client_name, vpn_type=config.vpn_type,
+                op="block_permanent", actor=actor, require_confirmation=True,
+            )
+            if (not result or result["skipped"] or result["errors"]
+                    or {item["node_id"] for item in result["applied"]} != replicas):
+                raise RuntimeError(f"{config.client_name}: не все копии HA подтвердили блокировку")
+    return len(targets)
+
+
+def verify_transfer_blocks(db: Session, user_id: int) -> None:
+    """Recheck under the final write lock; a policy may have changed during network I/O."""
+    transfer_targets(db, user_id)
+    for cfg in db.query(VpnConfig).filter_by(owner_id=user_id):
+        model = _POLICY_MODELS[cfg.vpn_type.value]
+        name = cfg.client_name if cfg.vpn_type == VpnType.openvpn else cfg.client_name.strip().lower()
+        row = db.query(model).filter_by(node_id=cfg.node_id, client_name=name).first()
+        if (not row or not row.is_permanent_blocked or row.block_reason != "manual_permanent"
+                or getattr(row, "runtime_pending", False)):
+            raise RuntimeError(f"{name}: постоянная блокировка не подтверждена")
 
 
 def active_config_blocks(db: Session, configs: list[VpnConfig]) -> dict[int, datetime | None]:

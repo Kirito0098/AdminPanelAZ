@@ -392,13 +392,14 @@ describe('SecurityTab reload failures', () => {
 
   it('reports a failed session refresh after revoke instead of swallowing it', async () => {
     api.getActiveWebSessions
-      .mockResolvedValueOnce([activeSession] as never)
+      .mockResolvedValueOnce([activeSession, { ...activeSession, session_id: 'sess-2', is_current: false }] as never)
       .mockRejectedValueOnce(new api.ApiError('Сессии недоступны'))
     api.revokeActiveWebSession.mockResolvedValueOnce({ message: 'Сессия отозвана' })
     render(<SecurityTab part="activity" />)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Отозвать' }))
 
+    expect(api.revokeActiveWebSession).toHaveBeenCalledWith('sess-2')
     await waitFor(() => expect(notif.error).toHaveBeenCalledWith('Сессии недоступны'))
     expect(await screen.findByText('Не удалось загрузить активные сессии')).toBeTruthy()
   })

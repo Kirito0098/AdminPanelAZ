@@ -20,6 +20,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base
 from app.models import ConfigTag, Node, NodeStatus, User, UserRole, VpnConfig, VpnConfigTagLink, VpnType
+from app.schemas import BulkConfigSelection, BulkConfigTarget
 from app.services import bulk_config_ops
 
 
@@ -89,6 +90,62 @@ def _fake_adapter(label: str) -> MagicMock:
     adapter.read_config_file.return_value = ""
     adapter.get_profile_files.return_value = []
     return adapter
+
+
+@pytest.mark.parametrize("change", ["node", "protocol", "after_queue", "partial_owner", "complete_owner", "timeout"])
+def test_confirmed_selection_is_checked_before_queue_and_at_dispatch(db, session_factory, nodes, monkeypatch, change):
+    node, other = nodes
+    config = _config(db, node, "ivan", VpnType.openvpn)
+    owner = db.get(User, config.owner_id)
+    targets = [BulkConfigTarget.model_validate(config)]
+    if change.endswith("owner"):
+        sibling = VpnConfig(node_id=node.id, client_name="ivan", vpn_type=VpnType.wireguard, owner_id=owner.id)
+        db.add(sibling)
+        db.commit()
+        if change == "complete_owner":
+            targets.append(BulkConfigTarget.model_validate(sibling))
+    expected = BulkConfigSelection(node_id=node.id, targets=targets)
+    if change == "protocol":
+        config.vpn_type = VpnType.wireguard
+        db.commit()
+    queued = []
+    adapter = _fake_adapter("node")
+    adapter.add_openvpn_client.side_effect = TimeoutError("unknown outcome")
+    transfer = MagicMock()
+    monkeypatch.setattr(bulk_config_ops, "SessionLocal", session_factory)
+    monkeypatch.setattr(bulk_config_ops, "get_active_node", lambda _: other if change == "node" else node)
+    monkeypatch.setattr(bulk_config_ops, "get_adapter_for_node", lambda _: adapter)
+    monkeypatch.setattr(bulk_config_ops, "hand_over_client", transfer)
+    monkeypatch.setattr(
+        bulk_config_ops.background_task_service, "enqueue_background_task",
+        lambda _, task, **kw: queued.append(task) or SimpleNamespace(id="t"),
+    )
+
+    def enqueue():
+        return bulk_config_ops.enqueue_bulk_config_op(
+            db, operation="change_owner" if change.endswith("owner") else "renew_cert",
+            config_ids=[t.id for t in targets], tag_ids=[], block_days=1, renew_cert_days=30,
+            owner_id=owner.id, actor=owner, expected=expected,
+        )
+
+    if change in {"node", "protocol", "partial_owner"}:
+        with pytest.raises(HTTPException) as exc:
+            enqueue()
+        assert exc.value.status_code == 409
+        assert not queued
+        return
+    assert enqueue() == "t"
+    if change == "after_queue":
+        config.client_name = "replacement"
+        db.commit()
+    result = json.loads(queued[0]()["output"])
+    assert result["node_id"] == node.id
+    if change == "complete_owner":
+        transfer.assert_called_once()
+        assert {row["config_id"] for row in result["succeeded"]} == {t.id for t in targets}
+    else:
+        assert result["failed"][0]["retryable"] is False
+        assert adapter.add_openvpn_client.call_count == int(change == "timeout")
 
 
 def _patch_node_seams(monkeypatch, session_factory, *, adapter_for, active_adapter, active_node, tmp_path: Path):

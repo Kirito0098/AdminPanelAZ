@@ -25,6 +25,8 @@ import { useNotifications } from '@/context/NotificationContext'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
 import { webSessionRevokeConfirm } from '@/lib/webSessionConfirm'
 import { formatDateTime } from '@/lib/datetime'
+import { createStorage } from '@/lib/safeStorage'
+import { apiBase } from '@/lib/panelBase'
 import { actionLogLabel } from '@/lib/actionLogLabels'
 import type { User, UserHistoryEntry, ActiveWebSession } from '@/types'
 import { ROLE_LABELS } from './settingsLabels'
@@ -111,13 +113,22 @@ export default function PanelAccountList({
   remove,
   subscribers,
 }: Props) {
-  const [query, search] = useState('')
+  const prefs = useMemo(() => {
+    if (current == null) return null
+    const key = `panel-accounts:${apiBase}:${current}`
+    return { local: createStorage(key), tab: createStorage(key, 'sessionStorage') }
+  }, [current])
+  const [query, search] = useState(() => prefs?.tab.read('query') ?? '')
   const [role, setRole] = useState('')
   const [state, setState] = useState('')
   const [order, sort] = useState('id')
   const [reverse, flip] = useState(false)
   const [page, move] = useState(0)
-  const [columns, show] = useState<Column[]>(['role', 'state', 'created', 'sessions'])
+  const [columns, show] = useState<Column[]>(() => {
+    const saved = prefs?.local.read('columns')?.split(',')
+    const valid = fields.map(([id]) => id).filter((id) => saved?.includes(id))
+    return valid.length ? valid : ['role', 'state', 'created', 'sessions']
+  })
   const [view, setView] = useState<{ type: 'sessions' | 'history'; user: User } | null>(null)
   const [policy, setPolicy] = useState(false)
   const [sessions, setSessions] = useState<ActiveWebSession[] | null>(null)
@@ -229,6 +240,7 @@ export default function PanelAccountList({
               value={query}
               onChange={(e) => {
                 search(e.target.value)
+                prefs?.tab.write('query', e.target.value)
                 move(0)
               }}
             />
@@ -301,7 +313,9 @@ export default function PanelAccountList({
                   disabled={columns.length === 1 && columns.includes(id)}
                   onSelect={(e) => {
                     e.preventDefault()
-                    show(columns.includes(id) ? columns.filter((x) => x !== id) : [...columns, id])
+                    const next = columns.includes(id) ? columns.filter((x) => x !== id) : [...columns, id]
+                    show(next)
+                    prefs?.local.write('columns', next.join(','))
                   }}
                 >
                   <input readOnly tabIndex={-1} type="checkbox" checked={columns.includes(id)} />

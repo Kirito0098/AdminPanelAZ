@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ClientAccessPolicy, UserRole, VpnConfig } from '@/types'
+import type { ClientsTrafficPeriod } from '@/lib/clientsTrafficPeriod'
 import {
   accessTone,
   certDaysLeft,
@@ -84,6 +85,7 @@ interface ConfigCardProps {
   row?: boolean
   /** Подпись периода трафика, когда у клиента нет своего лимита. */
   trafficPeriodLabel?: string
+  trafficPeriod?: ClientsTrafficPeriod
   onSelectChange?: (checked: boolean) => void
   onOpenDetails: (page?: 'profile') => void
   onCopyName: () => void
@@ -233,6 +235,7 @@ export default function ConfigCard({
   showSelect = false,
   row = false,
   trafficPeriodLabel,
+  trafficPeriod = '30',
   onSelectChange,
   onOpenDetails,
   onCopyName,
@@ -548,10 +551,16 @@ export default function ConfigCard({
           ))}
 
         <div className="ml-auto flex items-center">
-          {fields.trafficLink && showTrafficLink && (
+          {fields.trafficLink && showTrafficLink && config.on_active_node !== false && activeNodeId != null && (
             <Button asChild variant="ghost" size="icon" className={FOOTER_ICON_CLASS} title="Статистика трафика">
               <Link
-                to={`/monitoring?tab=traffic&client=${encodeURIComponent(config.client_name)}&protocol=${config.vpn_type}${activeNodeId == null ? '' : `&node=${activeNodeId}`}`}
+                to={`/monitoring?${new URLSearchParams({
+                  tab: 'traffic',
+                  client: config.client_name,
+                  protocol: tab === 'amneziawg' ? 'wireguard' : tab,
+                  node: String(activeNodeId),
+                  period: trafficPeriod === 'all' ? 'all' : `${trafficPeriod}d`,
+                })}`}
                 aria-label={`Статистика трафика ${config.client_name}`}
               >
                 <BarChart3 size={16} />

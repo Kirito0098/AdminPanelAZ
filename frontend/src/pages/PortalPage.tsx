@@ -423,11 +423,10 @@ function ProfileFileList({
   )
 }
 
-function preferredClientProtocol(client: PortalClientEntry | null | undefined): string {
+function preferredClientProtocol(client: PortalClientEntry | null | undefined, current = ''): string {
   if (!client) return ''
-  return preferredProtocol(
-    client.protocols.length ? client.protocols : client.files.map((file) => file.vpn_type),
-  )
+  const available = client.protocols.length ? client.protocols : client.files.map((file) => file.vpn_type)
+  return available.includes(current) ? current : preferredProtocol(available)
 }
 
 /** Баннер закрытого доступа (спека 7.4): конфиги остаются доступны. */
@@ -517,9 +516,8 @@ export default function PortalPage() {
   const [reloadKey, setReloadKey] = useState(0)
   const [loading, setLoading] = useState(true)
   const [os, setOs] = useState<OsId>(() => detectOs())
-  const [selectedClientKey, setSelectedClientKey] = useState<string>('')
-  const [selectedNodeId, setSelectedNodeId] = useState<number | null>(null)
-  const [protocol, setProtocol] = useState<string>('')
+  const [choice, setChoice] = useState({ nodeId: null as number | null, clientKey: '', protocol: '' })
+  const { nodeId: selectedNodeId, clientKey: selectedClientKey, protocol } = choice
   const [openStep, setOpenStep] = useState<KitStep>('install')
   const [toast, setToast] = useState<string | null>(null)
   const [redeemCode, setRedeemCode] = useState('')
@@ -565,9 +563,11 @@ export default function PortalPage() {
         if (cancelled) return
         const first = pickPortalSelection(normalizePortalNodes(meta), null, '')
         setData(meta)
-        setSelectedNodeId(first.node?.node_id ?? null)
-        setSelectedClientKey(first.client ? portalClientKey(first.client) : '')
-        setProtocol(preferredClientProtocol(first.client))
+        setChoice({
+          nodeId: first.node?.node_id ?? null,
+          clientKey: first.client ? portalClientKey(first.client) : '',
+          protocol: preferredClientProtocol(first.client),
+        })
       })
       .catch((err: unknown) => {
         if (cancelled) return
@@ -591,11 +591,16 @@ export default function PortalPage() {
   }, [toast])
 
   function applyPortalMeta(meta: PortalMetaResponse) {
-    const next = pickPortalSelection(normalizePortalNodes(meta), selectedNodeId, selectedClientKey)
+    const refreshedNodes = normalizePortalNodes(meta)
     setData(meta)
-    setSelectedNodeId(next.node?.node_id ?? null)
-    setSelectedClientKey(next.client ? portalClientKey(next.client) : '')
-    setProtocol(preferredClientProtocol(next.client))
+    setChoice((current) => {
+      const next = pickPortalSelection(refreshedNodes, current.nodeId, current.clientKey)
+      return {
+        nodeId: next.node?.node_id ?? null,
+        clientKey: next.client ? portalClientKey(next.client) : '',
+        protocol: preferredClientProtocol(next.client, current.protocol),
+      }
+    })
   }
 
   async function handlePortalRefresh() {
@@ -846,9 +851,11 @@ export default function PortalPage() {
                       onClick={() => {
                         if (selected) return
                         const first = node.clients[0] ?? null
-                        setSelectedNodeId(node.node_id)
-                        setSelectedClientKey(first ? portalClientKey(first) : '')
-                        setProtocol(preferredClientProtocol(first))
+                        setChoice((current) => ({
+                          nodeId: node.node_id,
+                          clientKey: first ? portalClientKey(first) : '',
+                          protocol: preferredClientProtocol(first, current.protocol),
+                        }))
                         setOpenStep('install')
                       }}
                       className={cn(
@@ -890,8 +897,9 @@ export default function PortalPage() {
                       type="button"
                       aria-pressed={selected}
                       onClick={() => {
-                        setSelectedClientKey(key)
-                        setProtocol(preferredClientProtocol(client))
+                        setChoice((current) => ({
+                          ...current, clientKey: key, protocol: preferredClientProtocol(client, current.protocol),
+                        }))
                         setOpenStep('install')
                       }}
                       className={cn(
@@ -1010,7 +1018,7 @@ export default function PortalPage() {
                           type="button"
                           aria-pressed={protocol === p}
                           onClick={() => {
-                            setProtocol(p)
+                            setChoice((current) => ({ ...current, protocol: p }))
                             setOpenStep('install')
                           }}
                           className={cn(

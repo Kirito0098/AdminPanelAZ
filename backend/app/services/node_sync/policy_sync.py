@@ -51,6 +51,16 @@ def _policy_service(db: Session, node: Node, adapter) -> AccessPolicyService:
     return policy_service_for_node(db, node, adapter=adapter)
 
 
+def apply_confirmed_block(svc: AccessPolicyService, config: VpnConfig, *, actor: str) -> None:
+    svc.require_block_confirmation = True
+    try:
+        state = _apply_policy_op(svc, config, "block_permanent", actor=actor)
+        if not state or state.get("is_blocked") is not True or state.get("block_mode") != "permanent":
+            raise RuntimeError("Узел не подтвердил постоянную блокировку")
+    finally:
+        svc.require_block_confirmation = False
+
+
 def _apply_policy_op(
     svc: AccessPolicyService,
     primary_config: VpnConfig,
@@ -211,7 +221,10 @@ def replicate_policy_op(
                     vpn_type=primary_config.vpn_type,
                 )
             svc = _policy_service(db, replica_node, adapter)
-            _apply_policy_op(svc, primary_config, op, **kwargs)
+            if op == "block_permanent" and kwargs.get("require_confirmation"):
+                apply_confirmed_block(svc, primary_config, actor=kwargs["actor"])
+            else:
+                _apply_policy_op(svc, primary_config, op, **kwargs)
         except Exception as exc:
             logger.warning(
                 "HA policy sync %s failed on replica %s: %s",

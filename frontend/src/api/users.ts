@@ -212,6 +212,7 @@ export async function createUserTelegramLinkCode(userId: number) {
 /* ------------------------- удаление пользователя ------------------------- */
 
 export interface UserDeletePreview {
+  mode?: 'individual' | 'bulk-transfer-v2'
   revision: string
   remove: number
   transfer: number
@@ -219,10 +220,10 @@ export interface UserDeletePreview {
   planned: number
 }
 
-export function previewUserDelete(user_ids: number[]) {
+export function previewUserDelete(user_ids: number[], mode: 'individual' | 'bulk' = 'individual') {
   return apiFetch<UserDeletePreview>('/users/bulk/delete-preview', {
     method: 'POST',
-    body: JSON.stringify({user_ids}),
+    body: JSON.stringify({ user_ids, mode }),
   })
 }
 

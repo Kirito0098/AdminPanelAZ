@@ -56,7 +56,7 @@ import { copyText } from '@/lib/clipboard'
 import { protocolLabel, protocolModuleLabel } from '@/lib/vpnTypes'
 import { configOwnerCandidates } from '@/lib/configOwners'
 import { parseBulkActionDays } from '@/lib/bulkConfigOps'
-import { describeBulkConfigOpTask } from '@/lib/bulkConfigOpTask'
+import { bulkRetryIds, describeBulkConfigOpTask } from '@/lib/bulkConfigOpTask'
 import {
   copyConfigPortalLink,
   permanentBlockConfig,
@@ -88,6 +88,7 @@ interface ConfigCardsSectionProps {
   onProtocolChange?: (protocol: string) => void
   configs: VpnConfig[]
   activeNodeId?: number | null
+  activeNodeName?: string
   policies: Record<string, ClientPoliciesResponseEntry>
   policiesError?: string | null
   visibilityPolicy: VisibleVpnProfilesPolicy | null
@@ -168,6 +169,37 @@ function FilterGroup<T extends string>({
 
 type ConfirmAction = 'delete' | 'block' | 'unblock' | null
 type BulkAction = 'block_temp' | 'unblock' | 'delete' | 'renew_cert' | 'change_owner' | null
+function bulkTarget({ id, client_name, vpn_type, owner_id, created_at, updated_at }: VpnConfig) {
+  return { id, client_name, vpn_type, owner_id, created_at, updated_at }
+}
+
+interface BulkPlan {
+  retryOf?: string
+  action: NonNullable<BulkAction>
+  nodeId: number
+  nodeName: string
+  targets: ReturnType<typeof bulkTarget>[]
+  skipped: number
+}
+
+function planMatches(plan: BulkPlan, configs: VpnConfig[]) {
+  const targets = new Map(plan.targets.map((target) => [target.id, target]))
+  const names = new Set(plan.targets.map((target) => target.client_name.toLowerCase()))
+  let matched = 0
+  for (const config of configs) {
+    const target = targets.get(config.id)
+    if (!target) {
+      // Передача владельцу затрагивает все протоколы клиента на этом узле.
+      if (plan.action === 'change_owner' && names.has(config.client_name.toLowerCase())) return false
+      continue
+    }
+    if (config.on_active_node === false || target.client_name !== config.client_name ||
+        target.vpn_type !== config.vpn_type || target.owner_id !== config.owner_id ||
+        target.created_at !== config.created_at || target.updated_at !== config.updated_at) return false
+    matched++
+  }
+  return matched === targets.size
+}
 type LoadingKey = `${number}-${'download' | 'block' | 'unblock' | 'delete' | 'portal-copy'}` | null
 
 function useVisibleTabs(visibilityPolicy: VisibleVpnProfilesPolicy | null, userRole: UserRole): ProtocolTab[] {
@@ -207,6 +239,7 @@ export default function ConfigCardsSection(props: ConfigCardsSectionProps) {
 
 function NodeConfigCards({
   activeNodeId,
+  activeNodeName,
   protocol,
   onProtocolChange,
   configs,
@@ -257,7 +290,10 @@ function NodeConfigCards({
   const [allTags, setAllTags] = useState<ConfigTag[]>([])
   const [tagFilterIds, setTagFilterIds] = useState<number[]>([])
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
-  const [bulkAction, setBulkAction] = useState<BulkAction>(null)
+  const [bulkPlan, setBulkPlan] = useState<BulkPlan | null>(null)
+  const [retries, setRetries] = useState<Array<{ plan: BulkPlan; days: string; ownerId: number | null }>>([])
+  const dismissRetry = (id: string) => setRetries((prev) => prev.filter(({ plan }) => plan.retryOf !== id))
+  const bulkAction = bulkPlan?.action
   const [bulkDays, setBulkDays] = useState('7')
   const [bulkOwnerId, setBulkOwnerId] = useState<number | null>(null)
   const [bulkBusy, setBulkBusy] = useState(false)
@@ -549,7 +585,15 @@ function NodeConfigCards({
   const clearSelection = () => setSelectedIds(new Set())
 
   const openBulkAction = (action: Exclude<BulkAction, null>) => {
-    setBulkAction(action)
+    if (!activeNodeId || haReplicaReadonly || !isAdmin) return
+    const targets = action === 'renew_cert' ? certificateTargets : selectedConfigs
+    setBulkPlan({
+      action,
+      nodeId: activeNodeId,
+      nodeName: activeNodeName || `№${activeNodeId}`,
+      targets: targets.map(bulkTarget),
+      skipped: selectedConfigs.length - targets.length,
+    })
     if (action === 'renew_cert' || action === 'block_temp') {
       setBulkDays(action === 'renew_cert' ? '365' : '7')
     }
@@ -562,19 +606,21 @@ function NodeConfigCards({
   // Выбранные клиенты, которых синхронизация уже убрала из списка, в действие не попадают.
   const selectedConfigs = useMemo(() => configs.filter((c) => selectedIds.has(c.id)), [configs, selectedIds])
   const certificateTargets = selectedConfigs.filter((c) => c.vpn_type === 'openvpn')
-  const bulkTargets = bulkAction === 'renew_cert' ? certificateTargets : selectedConfigs
-  const skippedCount = selectedConfigs.length - bulkTargets.length
+  const bulkTargets = bulkPlan?.targets ?? []
+  const skippedCount = bulkPlan?.skipped ?? 0
+  const stalePlan = bulkPlan && (!isAdmin || haReplicaReadonly || bulkPlan.nodeId !== activeNodeId ||
+    !planMatches(bulkPlan, configs))
   const visibleIds = new Set(filteredByTab[activeTab].slice(0, visibleCount).map((c) => c.id))
   const hiddenTargets = bulkTargets.filter((c) => !visibleIds.has(c.id)).length
   const hiddenSelected = selectedConfigs.filter((c) => !visibleIds.has(c.id)).length
 
   const runBulkAction = async () => {
-    if (!bulkAction) return
+    if (!bulkPlan || !bulkAction || stalePlan || bulkBusy) return
     if (!bulkTargets.length) {
       onNotifyError('Отметьте клиентов галочками')
       return
     }
-    if (bulkAction === 'change_owner' && !bulkOwnerId) {
+    if (bulkAction === 'change_owner' && !configOwnerCandidates(ownerCandidates).some((o) => o.id === bulkOwnerId)) {
       onNotifyError('Выберите нового владельца')
       return
     }
@@ -591,16 +637,32 @@ function NodeConfigCards({
     try {
       const resp = await bulkConfigOp({
         operation: bulkAction,
+        expected: { node_id: bulkPlan.nodeId, targets: bulkTargets },
         config_ids: bulkTargets.map((c) => c.id),
         tag_ids: [],
         block_days: bulkAction === 'block_temp' ? days ?? undefined : undefined,
         renew_cert_days: bulkAction === 'renew_cert' ? days ?? undefined : undefined,
         owner_id: bulkAction === 'change_owner' ? bulkOwnerId ?? undefined : undefined,
       })
-      setBulkAction(null)
-      clearSelection()
+      setBulkPlan(null)
+      if (bulkPlan.retryOf) dismissRetry(bulkPlan.retryOf)
+      else clearSelection()
       trackBackgroundTask(resp.task_id, {
         onComplete: (task) => {
+          const ids = bulkRetryIds(task, { ...bulkPlan, taskId: resp.task_id })
+          if (!ids) {
+            onNotifyWarning(`${bulkPlan.nodeName}: результат неполный или не совпадает с выбором. Проверьте профили на узле перед повтором.`)
+            void onRefresh()
+            return
+          }
+          if (ids.size) {
+            const targets = bulkTargets.filter((target) => ids.has(target.id))
+            setRetries((prev) => [...prev, {
+              plan: { ...bulkPlan, targets, skipped: 0, retryOf: resp.task_id },
+              days: bulkDays,
+              ownerId: bulkOwnerId,
+            }])
+          }
           const notice = describeBulkConfigOpTask(task)
           if (notice.type === 'success') onNotifySuccess(notice.message)
           else if (notice.type === 'warning') onNotifyWarning(notice.message)
@@ -608,13 +670,18 @@ function NodeConfigCards({
           void onRefresh()
         },
         onError: (task, message) => {
-          onNotifyError(task?.error || task?.message || message)
+          onNotifyError(`${bulkPlan.nodeName}: ${task?.error || message}. Проверьте состояние профилей перед повтором.`)
           void onRefresh()
         },
       })
       onNotifySuccess('Массовая операция запущена')
     } catch (err) {
-      onNotifyError(err instanceof ApiError ? err.message : 'Ошибка массовой операции')
+      setBulkPlan(null)
+      if (bulkPlan.retryOf) dismissRetry(bulkPlan.retryOf)
+      else clearSelection()
+      const refused = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408
+      onNotifyError(refused ? err.message : 'Неизвестно, запущена ли операция. Проверьте задачи и профили перед повтором.')
+      void onRefresh()
     } finally {
       setBulkBusy(false)
     }
@@ -663,6 +730,30 @@ function NodeConfigCards({
 
   return (
     <>
+      {isAdmin && retries.map(({ plan, days, ownerId }) => (
+        <div key={plan.retryOf} role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm">
+          <span className="min-w-0 break-words">
+            {plan.nodeName} · {BULK_VERB[plan.action]} · доступно для повтора: {plan.targets.length}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={haReplicaReadonly || bulkBusy}
+            data-bulk-retry={plan.retryOf}
+            onClick={() => {
+              setBulkDays(days)
+              setBulkOwnerId(ownerId)
+              setBulkPlan(plan)
+            }}
+          >
+            Повторить неудачные
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => dismissRetry(plan.retryOf!)}>
+            Закрыть
+          </Button>
+        </div>
+      ))}
       <Tabs value={activeTab} onValueChange={onProtocolChange}>
         <TabsList className="flex h-auto w-full justify-start gap-6 overflow-x-auto rounded-none border-b bg-transparent p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {listTabs.map((tab) => (
@@ -904,6 +995,7 @@ function NodeConfigCards({
                         fileTabs={tab === 'all' ? visibleTabs.filter((t) => configMatchesTab(config, t)) : undefined}
                         row={listView}
                         trafficPeriodLabel={trafficPeriodLabel}
+                        trafficPeriod={trafficPeriod}
                         policy={config.on_active_node === false ? undefined : getPolicyForConfig(config, policies)}
                         policyUnavailable={Boolean(policiesError)}
                         openvpnGroup={cardGroup}
@@ -1142,7 +1234,7 @@ function NodeConfigCards({
       <ConfirmDialog
         open={bulkAction != null}
         onOpenChange={(open) => {
-          if (!open && !bulkBusy) setBulkAction(null)
+          if (!open && !bulkBusy) setBulkPlan(null)
         }}
         title={
           bulkAction === 'delete'
@@ -1157,7 +1249,7 @@ function NodeConfigCards({
         }
         description={
           <>
-            Клиентов: {bulkTargets.length}
+            Узел: <strong className="break-all">{bulkPlan?.nodeName}</strong>. Профилей: {bulkTargets.length}
             {hiddenTargets > 0 ? `, из них сейчас не видно на экране: ${hiddenTargets}` : ''}.{' '}
             {skippedCount > 0 && `Сертификаты есть только у OpenVPN. Пропущено подключений других протоколов — ${skippedCount}. `}
             Операция выполняется в фоне.
@@ -1176,11 +1268,17 @@ function NodeConfigCards({
             : undefined
         }
         confirmLabel={`${bulkAction ? BULK_VERB[bulkAction] : ''}: ${bulkTargets.length}`}
-        confirmHidden={!bulkTargets.length}
+        confirmHidden={!bulkTargets.length || !!stalePlan}
         destructive={bulkAction === 'delete'}
         loading={bulkBusy}
         onConfirm={() => void runBulkAction()}
       >
+        {stalePlan && (
+          <p role="alert" className="text-sm text-destructive">
+            Проверьте выбор заново: данные или права изменились.
+            {bulkAction === 'change_owner' && ' Для смены владельца отметьте все протоколы каждого клиента на узле.'}
+          </p>
+        )}
         <ul className="rx-targets max-h-40 space-y-0.5 overflow-y-auto rounded-lg border bg-muted/20 p-2 text-xs">
           {bulkTargets.map((c) => (
             <li key={c.id}>

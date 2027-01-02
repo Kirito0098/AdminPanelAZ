@@ -169,6 +169,7 @@ export default function UsersTab({
   return (
     <div className="space-y-4">
       <PanelAccountList
+        key={currentUserId}
         users={usersList}
         loading={loading}
         error={loadError}
@@ -215,7 +216,6 @@ export default function UsersTab({
                   placeholder="username"
                   autoComplete="off"
                   className="h-9"
-                  autoFocus
                 />
               </div>
               <div className="space-y-1.5">

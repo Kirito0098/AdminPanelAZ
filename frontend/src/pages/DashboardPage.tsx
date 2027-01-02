@@ -815,6 +815,7 @@ export default function DashboardPage() {
           onProtocolChange={selectProtocol}
           configs={configs}
           activeNodeId={activeNodeId}
+          activeNodeName={activeNode?.name}
           policies={policies}
           policiesError={policiesError}
           visibilityPolicy={visibilityPolicy}
@@ -826,7 +827,9 @@ export default function DashboardPage() {
           filesLoading={loadingFiles}
           trafficPeriod={trafficPeriod}
           onTrafficPeriodChange={handleTrafficPeriodChange}
-          onRefresh={() => load({ silent: true })}
+          onRefresh={async () => {
+            if (shownNodeIdRef.current === activeNodeId) await load({ silent: true })
+          }}
           onDownload={handleDownload}
           onNotifySuccess={success}
           onNotifyWarning={notifyWarning}

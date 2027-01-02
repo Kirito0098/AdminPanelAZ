@@ -113,6 +113,10 @@ export async function setConfigTags(configId: number, tagIds: number[]) {
 
 export async function bulkConfigOp(data: {
   operation: 'block_temp' | 'block_perm' | 'unblock' | 'delete' | 'renew_cert' | 'change_owner'
+  expected?: {
+    node_id: number
+    targets: Pick<VpnConfig, 'id' | 'client_name' | 'vpn_type' | 'owner_id' | 'created_at' | 'updated_at'>[]
+  }
   config_ids?: number[]
   tag_ids?: number[]
   block_days?: number

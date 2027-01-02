@@ -59,16 +59,16 @@ export default function BulkUsersActionDialog({ open, onOpenChange, targets, onD
   }, [open, targets])
 
   const [preview, setPreview] = useState<{ key: string; plan?: UserDeletePreview } | null>(null)
-  const key = open && action === 'delete' ? targetIds.join(',') : ''
+  const key = open && !result && action === 'delete' ? targetIds.join(',') : ''
   const plan = preview?.key === key ? preview.plan : undefined
   useEffect(() => {
     let cancelled = false
     setPreview(null)
     setDeletePhrase('')
     if (key)
-      void previewUserDelete(key.split(',').map(Number)).then(
+      void previewUserDelete(key.split(',').map(Number), 'bulk').then(
         (data) => {
-          if (!cancelled) setPreview({ key, plan: data })
+          if (!cancelled) setPreview(data.mode === 'bulk-transfer-v2' && data.revision ? { key, plan: data } : { key })
         },
         () => {
           if (!cancelled) setPreview({ key })
@@ -109,11 +109,15 @@ export default function BulkUsersActionDialog({ open, onOpenChange, targets, onD
     try {
       const res = await bulkUsers(buildRequest())
       setResult(res)
-      if (res.succeeded > 0) {
-        success(`Выполнено: ${res.succeeded} из ${res.total}`)
+      if (res.succeeded > 0 || res.pending > 0) {
+        if (res.succeeded > 0) success(`Выполнено: ${res.succeeded} из ${res.total}`)
         onDone()
       }
     } catch (err) {
+      if (action === 'delete') {
+        setPreview({ key })
+        setDeletePhrase('')
+      }
       notifyError(err instanceof ApiError ? err.message : 'Ошибка массовой операции')
     } finally {
       setSubmitting(false)
@@ -124,7 +128,7 @@ export default function BulkUsersActionDialog({ open, onOpenChange, targets, onD
     <AppDialog
       className="ru-dialog"
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => { if (!submitting) onOpenChange(next) }}
       title="Массовые действия"
       description={`Абонентов в выборке: ${targetIds.length}`}
       icon={Users}
@@ -218,15 +222,18 @@ export default function BulkUsersActionDialog({ open, onOpenChange, targets, onD
               <div className="space-y-2">
                 <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">
                   Будут удалены учётные записи. Выбрано {targetIds.length}{' '}
-                  {pluralRu(targetIds.length, ['абонент', 'абонента', 'абонентов'])}. Без плана панель удалит конфиги
-                  абонента с узлов. При наличии плана удалит конфиги по плану, а остальные передаст вам
-                  заблокированными.
+                  {pluralRu(targetIds.length, ['абонент', 'абонента', 'абонентов'])}. Если у абонента нет плана
+                  конфигов, все его профили перейдут вам заблокированными. Если план конфигов есть, панель в фоне
+                  удалит профили из этого плана, а остальные передаст вам заблокированными. Если узел не подтвердит
+                  блокировку, аккаунт останется у абонента.
                 </p>
                 {plan ? (
                   <DeleteImpact plan={plan} />
                 ) : (
                   <p role="status">
-                    {preview ? 'Не удалось проверить профили. Выберите действие заново.' : 'Проверяем профили…'}
+                    {preview
+                      ? 'Не удалось проверить профили перед удалением. Удаление недоступно. Выберите действие заново.'
+                      : 'Проверяем профили перед удалением…'}
                   </p>
                 )}
                 <Label htmlFor="bulkDeletePhrase">Введите «{DELETE_PHRASE}» для подтверждения</Label>
@@ -244,8 +251,13 @@ export default function BulkUsersActionDialog({ open, onOpenChange, targets, onD
         {result && (
           <div className="rounded-lg border bg-muted/20 p-2 text-sm">
             <p>
-              Успешно: {result.succeeded} · Ошибок: {result.failed.length}
+              {action === 'delete'
+                ? `Удалено аккаунтов: ${result.succeeded} · В фоновой очистке: ${result.pending}`
+                : `Успешно: ${result.succeeded}`} · Ошибок: {result.failed.length}
             </p>
+            {action === 'delete' && (
+              <p>Передано вам заблокированных профилей от абонентов без плана конфигов: {result.transferred}</p>
+            )}
             {result.notified > 0 && result.notify_task_id && (
               <p className="mt-1 text-xs text-muted-foreground">Telegram-уведомления отправляются в фоне</p>
             )}

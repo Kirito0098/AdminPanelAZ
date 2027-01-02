@@ -550,7 +550,6 @@ export default function CreateUserDialog({
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="ivan"
-                autoFocus
                 className="h-9"
                 required
               />

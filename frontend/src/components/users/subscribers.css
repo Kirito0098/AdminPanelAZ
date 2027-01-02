@@ -400,6 +400,12 @@ html:not(.dark) :is([data-state-tone=attention],[data-state-tone=expiring]) .ru-
   .ru-tools button { padding: 0 9px; }
   .ru-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 }
+@media (max-width: 420px) {
+  .ru-search { grid-template-columns: 44px minmax(0, 1fr); }
+  .ru-filter-btn { order: 1; justify-content: center; }
+  .ru-sort { order: 2; }
+  .ru-view { grid-column: 1 / -1; }
+}
 .ru-profile-files[role=dialog] {
  width:calc(100vw - 24px);max-height:92dvh;overflow-y:auto;overscroll-behavior:contain;
  grid-template-columns:minmax(0,1fr);gap:16px;padding:20px;border-radius:18px;background:hsl(var(--card))

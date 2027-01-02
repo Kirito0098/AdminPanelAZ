@@ -448,7 +448,6 @@ export default function CreateClientDialog({
                   onChange={(e) => setClientName(e.target.value)}
                   placeholder="ivan"
                   disabled={submitting || completed.length > 0}
-                  autoFocus
                   aria-describedby="rc-hint"
                 />
                 <small id="rc-hint">До 32 символов · латиница, цифры, _ и -</small>

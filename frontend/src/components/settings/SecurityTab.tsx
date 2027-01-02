@@ -1,5 +1,6 @@
 import './security.css'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import type { LucideIcon } from 'lucide-react'
 import {
   Ban,
@@ -158,7 +159,10 @@ function UnsavedNote() {
   )
 }
 
-export default function SecurityTab({ part: requested }: { part?: string | null }) {
+export default function SecurityTab({
+  part: requested,
+  publicAccessAvailable = false,
+}: { part?: string | null; publicAccessAvailable?: boolean }) {
   const part =
     requested && ['activity', 'protection', 'integrations', 'secrets'].includes(requested) ? requested : 'security'
   const [query, setQuery] = useState('')
@@ -713,6 +717,11 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
             <span>
               Ваш IP <b>{clientIp || 'не определён'}</b>
             </span>
+            {publicAccessAvailable && (
+              <Link className="inline-flex min-h-11 items-center text-primary hover:underline" to="/settings/config_delivery?part=public">
+                Публичный доступ к маршрутам →
+              </Link>
+            )}
             {clientIp && !allowlistParse.entries.includes(clientIp) && (
               <button type="button" disabled={saving} onClick={() => setAddressList([...addressList, clientIp])}>
                 Добавить мой IP
@@ -1187,7 +1196,7 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
                     {matchingSessions.map((s) => (
                       <ListRow
                         key={s.session_id}
-                        action={
+                        action={!s.is_current && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -1198,7 +1207,7 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
                             <LogOut size={14} />
                             {revokingSession === s.session_id ? '…' : 'Отозвать'}
                           </Button>
-                        }
+                        )}
                       >
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium">{s.username}</span>
@@ -1280,7 +1289,13 @@ export default function SecurityTab({ part: requested }: { part?: string | null 
                         size="sm"
                         variant="outline"
                         disabled={clearingBans}
-                        onClick={() => void handleClearBans()}
+                        onClick={() => confirm({
+                          title: 'Снять все блокировки?',
+                          description: `Будут разблокированы все адреса, в том числе скрытые фильтром. Сейчас в списке: ${bans.length}.`,
+                          confirmLabel: 'Снять все',
+                          destructive: true,
+                          onConfirm: handleClearBans,
+                        })}
                       >
                         {clearingBans ? 'Снятие...' : 'Снять все'}
                       </Button>
