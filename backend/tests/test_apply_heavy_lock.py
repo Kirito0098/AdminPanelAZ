@@ -217,6 +217,52 @@ def test_run_doall_passes_when_no_heavy_apply(monkeypatch, config_ops_allowed):
     assert result == {"success": True}
 
 
+@pytest.mark.parametrize("failure", ["read", "archive", "incomplete", None])
+def test_doall_requires_complete_backup_of_confirmed_node(monkeypatch, config_ops_allowed, failure):
+    from app.models import Node
+    from app.schemas import VpnUpdateRequest
+    from app.services import backup_operations
+
+    ops = admin_maintenance_operations
+    node = Node(id=42, name="target", host="target.example", node_kind="vpn")
+    db = _db_with_tasks()
+    db.get.return_value = node
+    monkeypatch.setattr("app.database.SessionLocal", lambda: db)
+    monkeypatch.setattr(ops, "get_active_node", lambda _db: node)
+    monkeypatch.setattr(ops, "require_ha_primary_for_config_ops", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ops, "load_node_remote_hosts", lambda *_: [])
+    monkeypatch.setattr(ops, "notify_admin_settings_change", MagicMock())
+    monkeypatch.setattr(ops, "get_feature_service", MagicMock())
+    monkeypatch.setattr("app.services.app_setting_store._get_setting", lambda *_: "5")
+    adapter = MagicMock()
+    adapter.read_config_file.return_value = "list"
+    manager = MagicMock(CONFIG_FILES=("include-ips.txt",))
+    manager.create_backup.return_value = {"file_name": "ok", "components": ["db"] if failure else ["db", "configs"]}
+    if failure == "read":
+        adapter.read_config_file.side_effect = OSError()
+    if failure == "archive":
+        manager.create_backup.side_effect = OSError()
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: manager)
+    monkeypatch.setattr(ops, "get_adapter_for_node", lambda selected: adapter if selected is node else None)
+    enqueue, apply = MagicMock(), MagicMock()
+    monkeypatch.setattr(background_task_service, "enqueue_background_task", enqueue)
+    monkeypatch.setattr(background_task_service, "build_accepted_payload", MagicMock())
+    monkeypatch.setattr(background_task_service, "task_run_doall", apply)
+    payload = VpnUpdateRequest(node_id=42, backup_before_update=True)
+    maintenance.run_doall(db=db, admin=_admin(), payload=payload)
+    worker = enqueue.call_args.args[1]
+    monkeypatch.setattr(ops, "get_active_node", lambda _db: Node(id=99))
+    if failure:
+        with pytest.raises(RuntimeError):
+            worker()
+        apply.assert_not_called()
+    else:
+        worker()
+        assert manager.create_backup.call_args.kwargs["node"]["id"] == 42
+        assert manager.create_backup.call_args.kwargs["config_contents"] == {"include-ips.txt": "list"}
+        assert apply.call_args.args[0] is adapter
+
+
 def test_generate_with_apply_after_rejected_while_apply_runs(config_ops_allowed):
     db = _db_with_tasks(_heavy_task("run_doall"))
 

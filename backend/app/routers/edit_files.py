@@ -206,6 +206,8 @@ def transfer_edit_files(
     user: User = Depends(require_admin),
 ):
     require_ha_primary_for_config_ops(db)
+    if payload.source_node_id is not None and payload.source_node_id != get_active_node(db).id:
+        raise HTTPException(409, "Исходный узел изменился. Откройте копирование заново.")
     try:
         result = run_edit_files_transfer(
             db,
@@ -216,6 +218,7 @@ def transfer_edit_files(
             run_doall=payload.run_doall,
             content_overrides=payload.content_overrides,
             skip_unsupported=True,
+            verify_writes=True,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

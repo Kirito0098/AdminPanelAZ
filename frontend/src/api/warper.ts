@@ -4,6 +4,7 @@ import type {
   WarperHealthResponse,
   WarperStatusResponse,
   WarperDoctorResponse,
+  WarperDoctorRun,
   WarperActionResponse,
   WarperDomainsResponse,
   WarperIpRangesResponse,
@@ -33,6 +34,10 @@ export async function getWarperStatus() {
 
 export async function getWarperDoctor() {
   return apiFetch<WarperDoctorResponse>('/warper/doctor')
+}
+
+export function getWarperDoctorHistory(signal?: AbortSignal) {
+  return apiFetch<WarperDoctorRun[]>('/warper/doctor/history', { signal, cache: 'no-store' })
 }
 
 export async function postWarperToggle(enable?: boolean) {

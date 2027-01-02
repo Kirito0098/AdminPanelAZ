@@ -33,6 +33,21 @@ export async function getRoutingOverview() {
   return apiFetch<RoutingOverview>('/routing/overview')
 }
 
+export interface RouteForecast {
+  node_id: number
+  limit: number
+  incomplete: string[]
+  current_count: number | null
+  prepared_count: number | null
+  added: string[] | null
+  removed: string[] | null
+  unchanged: string[] | null
+}
+
+export function getRouteForecast(nodeId: number) {
+  return apiFetch<RouteForecast>(`/routing/forecast?node_id=${nodeId}`, { cache: 'no-store' })
+}
+
 export async function toggleRoutingProvider(filename: string, enabled: boolean) {
   return apiFetch<{ filename: string; enabled: boolean; cidr_count?: number; warnings?: string[] }>(
     `/routing/providers/${encodeURIComponent(filename)}/enabled`,

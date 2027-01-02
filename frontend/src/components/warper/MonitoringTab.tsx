@@ -77,7 +77,7 @@ export default function MonitoringTab({ health, status, loadError, activeNode, o
             icon={Stethoscope}
             description="Проверка sing-box, kresd и конфигурации"
           >
-            <DoctorSection health={health} activeNode={activeNode} />
+            <DoctorSection key={activeNode?.id} health={health} activeNode={activeNode} />
           </WarperSection>
         </TabsContent>
       </Tabs>

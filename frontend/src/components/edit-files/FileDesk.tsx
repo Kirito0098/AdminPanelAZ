@@ -438,7 +438,14 @@ export function TransferSummary({ result, sourceLabel }: { result: EditFileTrans
             <b>{r.node_name || 'Узел ' + r.node_id}</b>
             <span data-state={r.status}>{{ success: 'Готово', failed: 'Ошибка', skipped: 'Пропущено' }[r.status]}</span>
           </div>
-          <small>Записано файлов · {r.transferred_files?.length ?? 0}</small>
+          <small>
+            {result.verified
+              ? r.transferred_files?.length
+                ? `Проверено файлов · ${r.transferred_files.length}`
+                : r.status === 'skipped' ? 'Файлы не записывались' : 'Нет подтверждённых записей'
+              : `Записано файлов · ${r.transferred_files?.length ?? 0}`}
+          </small>
+          {!!r.unsupported_files?.length && <p>Не поддерживаются: {r.unsupported_files.join(', ')}</p>}
           {r.error && <p>{r.error}</p>}
           {r.failed?.map((f) => (
             <p key={f.file}>

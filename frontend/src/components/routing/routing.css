@@ -23,6 +23,15 @@
 .rt-comparison{gap:20px;margin-bottom:14px}
 .rt-comparison strong{font-size:26px;font-weight:550;display:block}
 .rt-comparison>svg{color:var(--m);width:18px}
+.rt-delta{display:flex;gap:6px;margin-left:auto;font-variant-numeric:tabular-nums}
+.rt-delta b{padding:4px 8px;border-radius:8px;font-size:12px;font-weight:600;white-space:nowrap;color:var(--g);background:hsl(var(--success)/.09)}
+.rt-delta b:last-child{color:hsl(var(--destructive-text));background:hsl(var(--destructive)/.09)}
+.rt-forecast{overflow-wrap:anywhere}
+.rt-changes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:12px;margin-block:12px;padding-block:12px;border-block:1px solid var(--e)}
+.rt-changes>div{min-width:0}
+.rt-changes code{display:block;font-size:12px;margin-top:4px}
+.rt-changes>div:first-child strong{color:var(--g)}
+.rt-changes>div:last-child strong,.rt-forecast p strong,.rt-forecast [role=alert]{color:hsl(var(--destructive-text))}
 .rt-check label{padding:0 12px;border:1px solid var(--e);background:hsl(var(--background));border-radius:10px;color:var(--m);margin:14px 0}
 .rt-check label:focus-within{border-color:var(--a)}
 .rt-check input{flex:1;background:none;color:hsl(var(--foreground));min-width:0;height:42px;outline:none}

@@ -73,6 +73,16 @@ beforeEach(() => {
 
 afterEach(cleanup)
 
+it('после отказа узла повторно запрашивает файлы и снимает ошибку', async () => {
+  api.getRoutingResults.mockRejectedValueOnce(new api.ApiError('node_offline'))
+  render(<RouteResultsPanel />)
+  expect((await screen.findByRole('alert')).textContent).toContain('node_offline')
+  expect(screen.queryByRole('list')).toBeNull()
+  fireEvent.click(screen.getByRole('button'))
+  await screen.findByText('Keenetic')
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
 describe('RouteResultsPanel предпросмотр файлов', () => {
   it('задержанный ответ первого роутера не перекрывает второй', async () => {
     const keenetic = deferred<RoutingResultContent>()

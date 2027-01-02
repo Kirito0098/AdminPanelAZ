@@ -116,7 +116,12 @@ function RouterFileRow({
   )
 }
 
-export default function RouteResultsPanel({ showPublicLinks = false }: RouteResultsPanelProps) {
+export default function RouteResultsPanel(props: RouteResultsPanelProps) {
+  const { activeNode } = useNode()
+  return <NodeRouteResults key={activeNode?.id} {...props} />
+}
+
+function NodeRouteResults({ showPublicLinks = false }: RouteResultsPanelProps) {
   const { error: notifyError, success } = useNotifications()
   const { activeNode, defaultNodeId, nodes } = useNode()
   const activeNodeId = activeNode?.id ?? null
@@ -124,6 +129,7 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
   const linksFromAnotherNode = showPublicLinks && defaultNodeId !== null && defaultNodeId !== activeNodeId
   const [files, setFiles] = useState<RouteResultFileEntry[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [previewKey, setPreviewKey] = useState<string | null>(null)
   const [previewContent, setPreviewContent] = useState('')
@@ -157,19 +163,21 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
       try {
         const result = await getRoutingResults()
         setFiles(result.files)
+        setLoadError(null)
       } catch (err) {
-        notifyError(err instanceof ApiError ? err.message : 'Не удалось загрузить файлы маршрутов')
+        setFiles([])
+        setLoadError(err instanceof ApiError ? err.message : 'Проверьте соединение и повторите запрос.')
       } finally {
         setLoading(false)
         setRefreshing(false)
       }
     },
-    [notifyError],
+    [],
   )
 
   useEffect(() => {
     void load()
-  }, [load, activeNodeId])
+  }, [load])
 
   const openPreview = async (key: string) => {
     latestPreview.reset(key)
@@ -232,14 +240,23 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
                 </Badge>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">
-              {readyCount > 0
-                ? 'Файлы с активного узла — скачайте или отправьте клиенту'
-                : 'Появятся после маршрутизации на активном узле'}
-            </p>
+            {!loadError && (
+              <p className="text-xs text-muted-foreground">
+                {readyCount > 0
+                  ? 'Файлы с активного узла — скачайте или отправьте клиенту'
+                  : 'Появятся после маршрутизации на активном узле'}
+              </p>
+            )}
           </div>
         </div>
-        <Button size="sm" variant="outline" className="shrink-0 gap-1.5" disabled={refreshing} onClick={() => void load(true)}>
+        <Button
+          size="sm"
+          variant="outline"
+          className="shrink-0 gap-1.5 aria-disabled:opacity-50"
+          aria-disabled={refreshing}
+          aria-busy={refreshing}
+          onClick={() => { if (!refreshing) void load(true) }}
+        >
           <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
           Обновить
         </Button>
@@ -254,7 +271,13 @@ export default function RouteResultsPanel({ showPublicLinks = false }: RouteResu
         </div>
       )}
 
-      {routerFiles.length === 0 ? (
+      {loadError ? (
+        <div role="alert" className="break-words">
+          <SettingsAlert variant="danger" title="Не удалось загрузить файлы маршрутов">
+            {loadError}
+          </SettingsAlert>
+        </div>
+      ) : routerFiles.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-muted-foreground/20 bg-card/30 px-4 py-8 text-center">
           <FileText className="mb-2 h-8 w-8 text-muted-foreground/70" />
           <p className="text-sm font-medium">Файлы ещё не готовы</p>

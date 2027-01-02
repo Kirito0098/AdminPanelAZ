@@ -162,6 +162,23 @@ describe('TransferFilesDialog: обновление списка узлов не
   })
 })
 
+it('после частичного отказа предлагает повтор только для неуспешной цели без автоприменения', async () => {
+  const onTransfer = vi.fn(async (_options: TransferOptions) => ({
+    ...transferResult(), success: false, nodes_failed: 1,
+    per_node: [
+      { node_id: 2, node_name: 'vpn2', status: 'success' as const, transferred_files: ['custom.lua'] },
+      { node_id: 3, node_name: 'vpn3', status: 'failed' as const, transferred_files: [], error: 'offline' },
+    ],
+  }))
+  render(<TransferFilesDialog {...baseProps} nodes={[baseProps.sourceNode, node(2, 'vpn2'), node(3, 'vpn3')]} onTransfer={onTransfer} />)
+  fireEvent.click(screen.getAllByRole('checkbox')[0])
+  fireEvent.click(screen.getByRole('button', { name: /Копировать ·/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /Повторить/ }))
+  expect(onTransfer).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole('button', { name: /Копировать ·/ }))
+  expect(onTransfer.mock.calls[1][0]).toMatchObject({ targetNodeIds: [3], allOnline: false, runDoall: false })
+})
+
 it('при выборе всех узлов отправляет только доступные VPN-назначения и открытый файл', async () => {
   const onTransfer = vi.fn(async (_options: TransferOptions) => transferResult())
   const nodes: Node[] = [

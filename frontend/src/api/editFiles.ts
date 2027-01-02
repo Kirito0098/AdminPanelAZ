@@ -28,12 +28,14 @@ interface EditFileTransferNodeResult {
   node_name: string | null
   status: 'success' | 'failed' | 'skipped'
   transferred_files: string[]
+  unsupported_files?: string[]
   failed?: Array<{ file: string; error: string }>
   error?: string | null
   doall_output?: string | null
 }
 
 export interface EditFileTransferResult {
+  verified?: boolean
   success: boolean
   message: string
   source_node_id: number

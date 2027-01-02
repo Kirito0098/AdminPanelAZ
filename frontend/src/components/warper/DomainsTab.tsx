@@ -81,6 +81,7 @@ export default function DomainsTab({
     setLoading(true)
     setRecords([])
     payloadRef.current = null
+    appliedInitialKeyRef.current = null
   }, [activeNode?.id])
 
   const key = query.trim().toLowerCase().replace(/\.$/, '')
@@ -220,7 +221,7 @@ export default function DomainsTab({
   }
 
   async function setListEnabled(name: 'gemini' | 'chatgpt', enable: boolean) {
-    if (listStatus[name] === enable) return
+    if (listBusy !== null || listStatus[name] === enable) return
     setListBusy(name)
     try {
       await setWarperDomainList(name, enable)
@@ -288,6 +289,7 @@ export default function DomainsTab({
                     <Switch
                       checked={enabled}
                       disabled={switchDisabled}
+                      aria-disabled={switchDisabled || busy}
                       aria-label={`${meta.title}: ${enabled ? 'включён' : 'выключен'}`}
                       onCheckedChange={(checked) => void setListEnabled(name, checked)}
                     />

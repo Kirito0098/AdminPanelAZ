@@ -37,11 +37,12 @@ from app.services.background_tasks import (
 )
 from app.services.cidr.pipeline.db_service import CidrDbUpdaterService
 from app.services.cidr.pipeline.provider_sources import CUSTOM_PROVIDER_KEY
+from app.services.cidr.route_forecast import route_forecast
 from app.services.env_file import EnvFileService
 from app.services.ip_restriction import ip_restriction_service
 from app.services.kresd_subnets import refuse_client_subnet_switch
 from app.services.file_editor import normalize_ip_list
-from app.services.node_manager import get_active_adapter, get_active_node
+from app.services.node_manager import get_active_adapter, get_active_node, get_adapter_for_node
 from app.services.node_sync.antizapret_sync import enqueue_ha_routing_apply_replicas, replicate_antizapret_settings
 from app.services.node_sync.groups import find_sync_group_for_primary, is_auto_sync_enabled, require_ha_primary_for_config_ops
 from app.services.node_sync.provider_sync import (
@@ -186,6 +187,16 @@ def routing_overview(_: User = Depends(require_admin), db: Session = Depends(get
         node_id=node.id,
         node_name=node.name,
     )
+
+
+@router.get("/forecast")
+def routing_forecast(node_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    node = get_active_node(db)
+    if node.id != node_id:
+        raise HTTPException(409, "Узел изменился. Обновите обзор.")
+    adapter = get_adapter_for_node(node)
+    db.rollback()
+    return route_forecast(adapter, node_id)
 
 
 @router.get("/providers/{filename}")

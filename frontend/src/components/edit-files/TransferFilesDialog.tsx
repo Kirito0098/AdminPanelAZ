@@ -127,6 +127,12 @@ export default function TransferFilesDialog({
     selectedFileKeys.every((k) => ['kresd_custom', 'kresd_custom2', 'kresd_custom3'].includes(k))
   const currentTargets = onlineTargets.filter((node) => allOnline || targetNodeIds.includes(node.id))
   const targetCount = currentTargets.length
+  const retryIds = result?.source_node_id === sourceNode?.id
+    ? result?.per_node.filter((row) =>
+        row.status === 'failed' && onlineTargets.some((node) => node.id === row.node_id) &&
+        !(row.transferred_files?.length && row.failed?.some((failure) => failure.file === '*')),
+      ).map((row) => row.node_id) ?? []
+    : []
 
   const canSubmit = selectedFileKeys.length > 0 && targetCount > 0
 
@@ -229,10 +235,22 @@ export default function TransferFilesDialog({
       className="fe-transfer max-w-2xl"
       footer={
         result ? (
-          <Button type="button" onClick={handleClose}>
-            <CheckCircle2 size={16} className="mr-1.5" />
-            Готово
-          </Button>
+          <>
+            {retryIds.length > 0 && (
+              <Button type="button" variant="outline" onClick={() => {
+                setTargetNodeIds(retryIds)
+                setAllOnline(false)
+                setRunDoall(false)
+                setResult(null)
+              }}>
+                Повторить для узлов с ошибками · {retryIds.length}
+              </Button>
+            )}
+            <Button type="button" onClick={handleClose}>
+              <CheckCircle2 size={16} className="mr-1.5" />
+              Готово
+            </Button>
+          </>
         ) : (
           <>
             <Button type="button" variant="outline" onClick={handleClose} disabled={loading}>

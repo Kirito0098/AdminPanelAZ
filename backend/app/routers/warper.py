@@ -21,6 +21,7 @@ from app.schemas import (
     WarperCatalogSearchResponse,
     WarperCatalogShowResponse,
     WarperDoctorResponse,
+    WarperDoctorRunResponse,
     WarperDomainCreate,
     WarperDomainListsStatus,
     WarperDomainListToggle,
@@ -56,6 +57,7 @@ from app.schemas import (
     WarperTrafficResponse,
     WarperUpdatesCheckResponse,
 )
+from app.services import warper_history
 from app.services.action_log import log_action
 from app.services.async_iter import iterate_in_thread
 from app.services.chart_timezone import resolve_chart_timezone
@@ -133,22 +135,12 @@ def warper_status(_: User = Depends(require_admin), db: Session = Depends(get_db
 
 @router.get("/doctor", response_model=WarperDoctorResponse)
 def warper_doctor(_: User = Depends(require_admin), db: Session = Depends(get_db)):
-    adapter = get_active_adapter(db)
-    node = get_active_node(db)
-    items = adapter.get_warper_doctor()
-    summary = {"ok": 0, "warn": 0, "error": 0, "info": 0}
-    for item in items:
-        status_key = str(item.get("status") or "info")
-        if status_key not in summary:
-            status_key = "info"
-        summary[status_key] += 1
-    passed = not summary["error"] if items else None
-    return WarperDoctorResponse(
-        items=items,
-        passed=passed,
-        summary=summary if items else None,
-        **_node_meta(node),
-    )
+    return warper_history.run_doctor(db, get_active_node(db))
+
+
+@router.get("/doctor/history", response_model=list[WarperDoctorRunResponse])
+def warper_doctor_history(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return warper_history.history(db, get_active_node(db))
 
 
 @router.post("/toggle", response_model=WarperActionResponse)

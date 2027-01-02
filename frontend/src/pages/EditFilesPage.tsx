@@ -1062,6 +1062,7 @@ export default function EditFilesPage() {
       </ConfirmDialog>
 
       <TransferFilesDialog
+        key={`${activeNodeId}:${activeKey}`}
         open={transferOpen}
         onOpenChange={setTransferOpen}
         sourceNode={activeNode}
