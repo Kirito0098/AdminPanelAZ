@@ -145,3 +145,15 @@ html:not(.dark) .st .st-notice{color:#087355}
 .st .st-overview section{min-width:0}
 .st .st-total{flex-wrap:wrap}
 .st .st-stack{display:grid;min-width:0;gap:14px}
+.st .st-stats strong,.st .st-stack button:not([role]),.st .st-grid aside button:not([role]){overflow-wrap:anywhere;white-space:normal;height:auto}
+.st .st-stack section,.st .st-grid aside section{grid-template-columns:minmax(0,1fr)}
+.st .st-stack fieldset button:not([role]){max-width:100%}
+.st progress{height:12px;accent-color:var(--hot);border-radius:6px;overflow:hidden}
+.st progress::-webkit-progress-bar{background:hsl(var(--muted))}
+.st progress::-webkit-progress-value{background:var(--hot)}
+@container(max-width:420px){
+ .st .st-stack section{padding:10px}
+ .st .st-stack fieldset{padding:0;border:0}
+ .st .st-stack fieldset>div{padding:10px}
+ .st .st-stack fieldset div:has(>[role=switch]){gap:8px;padding:10px}
+}

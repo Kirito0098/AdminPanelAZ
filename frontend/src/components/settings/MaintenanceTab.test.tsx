@@ -25,16 +25,15 @@ const notif = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.
 const interval = vi.hoisted(() => ({ mock: vi.fn() }))
 
 vi.mock('@/api/client', () => api)
+vi.mock('@/context/FeatureModulesContext', () => ({ useFeatureModules: () => ({ isEnabled: () => true }) }))
 vi.mock('@/context/NotificationContext', () => ({ useNotifications: () => notif }))
-vi.mock('@/context/NodeContext', () => ({ useNode: () => ({ activeNode: null }) }))
+const nodeCtx = vi.hoisted(() => ({ activeNode: null as { id: number; name: string } | null }))
+vi.mock('@/context/NodeContext', () => ({ useNode: () => nodeCtx }))
 vi.mock('@/context/ProgressContext', () => ({
   useProgress: () => ({
     withInline: (fn: () => Promise<unknown>) => fn(),
     trackBackgroundTask: vi.fn(),
   }),
-}))
-vi.mock('@/hooks/useConfirmDialog', () => ({
-  useConfirmDialog: () => ({ confirm: vi.fn(), dialogProps: { open: false } }),
 }))
 vi.mock('@/hooks/useIntervalWhenVisible', () => ({ useIntervalWhenVisible: interval.mock }))
 
@@ -67,6 +66,7 @@ const rebootB: ServerRebootPendingItem = {
 }
 
 beforeEach(() => {
+  nodeCtx.activeNode = null
   api.getNodes.mockReset()
   api.getNodes.mockResolvedValue([])
   api.getPendingServerReboots.mockReset()
@@ -84,7 +84,59 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+it('drops the profile rebuild confirmation on fallback and binds a fresh request to the new node', async () => {
+  nodeCtx.activeNode = { id: 5, name: 'first' }
+  api.recreateProfiles.mockResolvedValue({ task_id: 'started' })
+  const page = () => <MemoryRouter><MaintenanceTab settings={null} /></MemoryRouter>
+  const view = render(page())
+  const open = () => fireEvent.click(screen.getByRole('button', { name: 'Пересоздать профили' }))
+  open()
+  await screen.findByRole('dialog')
+  nodeCtx.activeNode = { id: 7, name: 'fallback' }
+  view.rerender(page())
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(api.recreateProfiles).not.toHaveBeenCalled()
+  open()
+  fireEvent.submit((await screen.findByRole('dialog')).querySelector('form')!)
+  await waitFor(() => expect(api.recreateProfiles).toHaveBeenCalledWith(7))
+})
+
 describe('MaintenanceTab pending reboots', () => {
+  it('sends an absolute timestamp for the confirmed VPN node', async () => {
+    api.getNodes.mockResolvedValue([{ id: 8, name: 'node-8', status: 'online', node_kind: 'vpn' } as Node])
+    api.scheduleServerReboot.mockResolvedValue({ ...rebootA, node_id: 8 })
+    const { container } = render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=reboot']}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByText('node-8'))
+    fireEvent.click(screen.getByRole('button', { name: 'По расписанию' }))
+    const field = container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!
+    const schedule = screen.getByRole<HTMLButtonElement>('button', { name: 'Запланировать' })
+    fireEvent.change(field, { target: { value: '2000-01-01T10:00' } })
+    expect(schedule.disabled).toBe(true)
+    const date = new Date(Date.now() + 3600000)
+    date.setSeconds(0, 0)
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+    fireEvent.change(field, { target: { value: local } })
+    fireEvent.click(schedule)
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'REBOOT' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Запланировать' }))
+    await waitFor(() => expect(api.scheduleServerReboot).toHaveBeenCalledWith(8, 'REBOOT', date.toISOString()))
+  })
+
+  it.each(['vpn', 'services', 'storage'])('cancels the pending reboot from %s', async (part) => {
+    api.getPendingServerReboots.mockResolvedValue({ items: [rebootB] } as never)
+    render(
+      <MemoryRouter initialEntries={['/settings/maintenance?part=' + part]}>
+        <MaintenanceTab settings={null} />
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Отменить перезагрузку' }))
+    await waitFor(() => expect(api.cancelServerReboot).toHaveBeenCalledWith('reboot-b'))
+  })
+
   it('keeps polling pending reboots after the first request fails', async () => {
     api.getPendingServerReboots
       .mockRejectedValueOnce(new Error('503'))

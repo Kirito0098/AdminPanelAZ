@@ -108,10 +108,25 @@ def test_restore_backup_surfaces_overlay_warnings_after_db_restore(monkeypatch, 
 
 
 def test_restore_response_has_no_warnings_for_full_success():
-    response = backups_mod._restore_response({"restored": ["db"], "file_name": "panel.tar.gz"})
+    snapshot_id = "20260926_101010_000001"
+    response = backups_mod._restore_response({"restored": ["db"], "file_name": "panel.tar.gz", "snapshot_id": snapshot_id})
 
     assert response.message == backups_mod.RESTORE_RESTART_MESSAGE
     assert response.detail["warnings"] == []
+    assert response.detail["snapshot_id"] == snapshot_id
+
+
+def test_skip_node_layers_refuses_vpn_only_before_restart(tmp_path, monkeypatch):
+    order = []
+    manager = _gate_manager(tmp_path, order)
+    _patch_restore_side_effects(monkeypatch, order)
+    manager.load_restore_payload = lambda _name: {
+        "restored": ["configs", "awg2"], "configs": {"include-hosts.txt": "x"}, "_files": {"awg2": b"x"},
+    }
+    with pytest.raises(HTTPException) as exc:
+        backups_mod._restore_panel_and_restart(manager, "panel.tar.gz", MagicMock(), skip_node_layers=True)
+    assert exc.value.status_code == 400
+    assert not order
 
 
 def test_record_backup_restore_side_effects_uses_fresh_session(monkeypatch):
@@ -284,6 +299,24 @@ def test_restore_pauses_background_work_before_touching_nodes_and_keeps_it_until
     backups_mod._restore_panel_and_restart(manager, "panel.tar.gz", MagicMock())
 
     assert order == ["load", "pause:adminpanel.db", "overlays", "dispose", "apply", "restart"]
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_restore_refused_while_new_panel_address_awaits_confirmation(monkeypatch, tmp_path, rollback):
+    from app.services import publication_watchdog as watch
+
+    order: list[str] = []
+    manager = _gate_manager(tmp_path, order)
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: manager)
+    monkeypatch.setattr(watch, "STATE", tmp_path)
+    watch.save({"operation_id": "waiting"}, "pending")
+    with pytest.raises(HTTPException) as exc:
+        if rollback:
+            backup_operations.rollback_to_pre_restore_snapshot("20260926_101010_000000", MagicMock(), MagicMock())
+        else:
+            backup_operations.restore_backup(MagicMock(), BackupRestoreRequest(file_name="panel.tar.gz"), MagicMock())
+    assert exc.value.status_code == 409
+    assert order == []
 
 
 def test_restore_is_refused_when_background_work_does_not_finish(monkeypatch, tmp_path):

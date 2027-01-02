@@ -71,3 +71,17 @@ def test_updates_status_is_cached_and_force_refetches(db, monkeypatch, tmp_path)
     calls.clear()
     assert client.get("/api/system/latest-changelog").status_code == 200
     assert len(calls) == 0
+
+
+def test_archive_install_reports_local_version_when_remote_is_offline(tmp_path, monkeypatch):
+    (tmp_path / "CHANGELOG.md").write_text("## [Unreleased]\n## [8.7.6] - 2026-01-01\n", encoding="utf-8")
+    monkeypatch.setattr(system_router, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(system_router, "_CHANGELOG_CACHE", {"content": None, "source": None, "expires": 0.0})
+
+    def offline(_root):
+        raise OSError("offline")
+
+    monkeypatch.setattr(system_router, "fetch_remote_changelog_content", offline)
+    response = system_router.latest_changelog()
+    assert not response.success
+    assert response.installed_version == "8.7.6"

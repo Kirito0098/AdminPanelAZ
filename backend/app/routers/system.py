@@ -25,7 +25,7 @@ from app.services.changelog_remote import (
     installed_version,
 )
 from app.services.feature_guards import get_feature_service, module_disabled_message
-from app.services.system_update import schedule_controller_restart
+from app.services.system_update import UPDATE_INCOMPLETE_ERROR, schedule_controller_restart, update_incomplete
 from app.services.task_conflicts import conflict_response, panel_ops_lock
 
 router = APIRouter(prefix="/system", tags=["system"])
@@ -61,7 +61,7 @@ def _repo_root() -> Path:
 
 def _git_update_status(repo_root: Path) -> dict:
     from app.services.node_update import check_git_updates, return_command
-    from app.services.system_update import update_frontend_preflight, update_incomplete
+    from app.services.system_update import update_frontend_preflight
 
     payload = check_git_updates(repo_root)
     payload.pop("path", None)
@@ -91,6 +91,7 @@ def check_updates(force: bool = False, _: User = Depends(require_admin)):
 def latest_changelog(_: User = Depends(require_admin)):
     now = time.monotonic()
     repo_root = _repo_root()
+    local_version = installed_version(repo_root)
     status_payload = _cached_git_update_status(repo_root)
     updates_available = bool(status_payload.get("updates_available"))
 
@@ -103,10 +104,12 @@ def latest_changelog(_: User = Depends(require_admin)):
             _CHANGELOG_CACHE["source"] = source
             _CHANGELOG_CACHE["expires"] = now + 600
         except Exception as exc:
-            return LatestChangelogResponse(success=False, message=f"Не удалось загрузить CHANGELOG: {exc}")
+            return LatestChangelogResponse(
+                success=False, installed_version=local_version, message=f"Не удалось загрузить CHANGELOG: {exc}"
+            )
 
     payload = build_changelog_response(content, updates_available=updates_available, source=source or "")
-    return LatestChangelogResponse(**payload, installed_version=installed_version())
+    return LatestChangelogResponse(**payload, installed_version=local_version)
 
 
 # Update and rebuild restart the panel and with it the server-config script mid-write, so none of them overlap.
@@ -205,6 +208,14 @@ def server_config_apply(
     return background_task_service.build_accepted_payload(task, "Настройки сервера обновляются в фоне.")
 
 
+def _restart_conflict(repo_root: Path) -> JSONResponse | None:
+    if conflict := _busy_conflict():
+        return conflict
+    if update_incomplete(repo_root):
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": UPDATE_INCOMPLETE_ERROR})
+    return None
+
+
 @router.get("/rebuild/preflight")
 def rebuild_preflight(_: User = Depends(require_admin)):
     from app.services.system_update import local_build_memory
@@ -241,7 +252,7 @@ def rebuild_panel(
         )
 
     with panel_ops_lock(db):
-        if conflict := _busy_conflict():
+        if conflict := _restart_conflict(_repo_root()):
             return conflict
         task = background_task_service.enqueue_background_task(
             "rebuild_frontend",
@@ -264,9 +275,10 @@ def rebuild_panel(
 @router.post("/restart", response_model=MessageResponse)
 def restart_panel(db: Session = Depends(get_db), user: User = Depends(require_admin)):
     with panel_ops_lock(db):
-        if conflict := _busy_conflict():
+        repo_root = _repo_root()
+        if conflict := _restart_conflict(repo_root):
             return conflict
-        schedule_controller_restart(_repo_root())
+        schedule_controller_restart(repo_root)
     log_action(
         db,
         action="system_restart",

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.config import get_settings as load_app_config
-from app.models import Node, NodeStatus
+from app.models import Node, NodeStatus, User, UserRole
 from app.schemas import (
     MessageResponse,
     MonitorSettingsResponse,
@@ -19,6 +19,7 @@ from app.schemas import (
     ServerRebootRequest,
     ServerRebootScheduleResponse,
     ServiceRestartRequest,
+    VpnUpdateRequest,
 )
 from app.services.admin_action_context import (
     AdminActor,
@@ -28,6 +29,7 @@ from app.services.admin_action_context import (
 from app.services.background_tasks import assert_heavy_apply_idle, background_task_service
 from app.services.config_apply_queue import enqueue_recreate_profiles
 from app.services.env_file import EnvFileService
+from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.node_manager import (
     get_active_adapter,
     get_active_node,
@@ -42,6 +44,7 @@ from app.services.server_reboot import (
     PendingReboot,
     RebootError,
     cancel_reboot,
+    reboot_imminent,
     schedule_reboot,
 )
 
@@ -70,7 +73,41 @@ def _pending_reboot_item(pending: PendingReboot, *, warning: str | None = None) 
     )
 
 
-def run_doall(db: Session, actor: AdminActor):
+def _target(node: Node) -> tuple:
+    # SQLite can reuse a deleted node ID. A changed endpoint also needs fresh confirmation.
+    return (node.created_at, node.node_kind, node.is_local, node.host, node.port, node.transport,
+            node.ssh_host, node.ssh_port, node.ssh_remote_agent_host, node.ssh_remote_agent_port)
+
+
+def _check_reboot_window(db: Session, node_id: int) -> None:
+    if reboot_imminent(db, node_id):
+        raise HTTPException(409, "Узел готовится к перезагрузке. Дождитесь запуска или отмените перезагрузку.")
+
+
+def _backup_before_doall(db: Session, node: Node, adapter, actor: AdminActor) -> None:
+    from app.services.app_setting_store import _get_setting
+    from app.services.backup_nodes import describe_node
+    from app.services.backup_operations import _get_backup_manager
+
+    try:
+        source = describe_node(node)
+        retention = int(_get_setting(db, "backup_retention", "5") or "5")
+        db.commit()
+        manager = _get_backup_manager()
+        contents = {name: adapter.read_config_file(name) for name in manager.CONFIG_FILES}
+        result = manager.create_backup(
+            include_configs=True, config_contents=contents, retention=retention, node=source,
+            comment=f"Перед обновлением VPN · {source['name']}",
+        )
+        if not {"db", "configs"}.issubset(result["components"]):
+            raise RuntimeError("Incomplete panel or routing lists archive")
+        audit_admin_action(db, actor, "settings_backup_create", f"file={result['file_name']} node_id={source['id']}")
+    except Exception as exc:  # noqa: BLE001 - all archive and adapter failures must abort before doall
+        logger.exception("Pre-update VPN backup failed")
+        raise RuntimeError("Не удалось создать копию панели и списков. Обновление VPN не началось.") from exc
+
+
+def run_doall(db: Session, actor: AdminActor, payload: VpnUpdateRequest | None = None):
     active = background_task_service.find_active_task("run_doall")
     if active:
         return JSONResponse(
@@ -81,9 +118,17 @@ def run_doall(db: Session, actor: AdminActor):
             },
         )
     assert_heavy_apply_idle(db)
+    require_ha_primary_for_config_ops(db)
     # The node is fixed now: a switch while the task waits in the queue must not redirect it.
     active_node = get_active_node(db)
     node_id, node_name = active_node.id, active_node.name
+    if payload and payload.node_id != node_id:
+        raise HTTPException(409, "Рабочий узел изменился. Подтвердите обновление заново.")
+    backup = bool(payload and payload.backup_before_update)
+    if backup and not get_feature_service().is_enabled("backups"):
+        raise HTTPException(403, module_disabled_message("backups"))
+    target = _target(active_node)
+    _check_reboot_window(db, node_id)
 
     def _callable(progress_updater=None):
         from app.database import SessionLocal
@@ -91,9 +136,13 @@ def run_doall(db: Session, actor: AdminActor):
         worker_db = SessionLocal()
         try:
             node = worker_db.get(Node, node_id)
-            if node is None:
-                raise ValueError(f"Узел «{node_name}» удалён из панели")
+            if node is None or not is_vpn_node(node) or _target(node) != target:
+                raise ValueError(f"Узел «{node_name}» удалён или изменился")
+            require_ha_primary_for_config_ops(worker_db, node=node)
             adapter = get_adapter_for_node(node)
+            if backup:
+                _backup_before_doall(worker_db, node, adapter, actor)
+            _check_reboot_window(worker_db, node_id)
             hosts = load_node_remote_hosts(worker_db, node_id)
             ensure_openvpn_multihome = bool(node.openvpn_multihome)
             try:
@@ -132,6 +181,7 @@ def recreate_profiles(db: Session, actor: AdminActor):
     require_ha_primary_for_config_ops(db)
     assert_heavy_apply_idle(db)
     node = get_active_node(db)
+    _check_reboot_window(db, node.id)
     task = enqueue_recreate_profiles(node_id=node.id, created_by_username=actor.username or "admin")
     audit_admin_action(db, actor, "settings_recreate_profiles", "action=recreate_profiles")
     notify_admin_settings_change(
@@ -154,6 +204,7 @@ def restart_service(
 ) -> MessageResponse:
     node = get_active_node(db)
     require_ha_primary_for_config_ops(db, node=node)
+    _check_reboot_window(db, node.id)
     adapter = get_active_adapter(db)
     node_id, node_name = node.id, node.name
     try:
@@ -194,6 +245,7 @@ def schedule_server_reboot(
         )
 
     warning = _reboot_node_warning(node)
+    target = _target(node)
     admin_id, admin_username = actor.user_id, actor.username
 
     def _execute(pending: PendingReboot) -> None:
@@ -203,9 +255,14 @@ def schedule_server_reboot(
         output: str | None = None
         failure: str | None = None
         try:
+            if admin_id is not None:
+                author = worker_db.get(User, admin_id)
+                if not author or not author.is_active or author.role != UserRole.admin or author.username != admin_username:
+                    raise RuntimeError("У инициатора больше нет прав администратора")
             worker_node = worker_db.query(Node).filter(Node.id == pending.node_id).first()
-            if not worker_node:
-                raise RuntimeError("node missing")
+            if not worker_node or not is_vpn_node(worker_node) or _target(worker_node) != target:
+                raise RuntimeError("Узел удалён или изменился. Перезагрузка не выполнена.")
+            assert_heavy_apply_idle(worker_db, node_id=pending.node_id)
             adapter = (get_adapter_fn or get_adapter_for_node)(worker_node)
             try:
                 worker_db.commit()
@@ -262,6 +319,7 @@ def schedule_server_reboot(
             node_name=node.name,
             scheduled_by=actor.username or "",
             execute_fn=_execute,
+            execute_at=payload.execute_at,
         )
     except RebootError as exc:
         code = status.HTTP_409_CONFLICT if exc.code == "duplicate_pending" else status.HTTP_400_BAD_REQUEST
@@ -271,7 +329,7 @@ def schedule_server_reboot(
         db,
         actor,
         "settings_reboot_schedule",
-        f"node_id={node.id} node={node.name} reboot_id={pending.reboot_id}",
+        f"node_id={node.id} node={node.name} reboot_id={pending.reboot_id} execute_at={pending.execute_at.isoformat()}",
     )
     notify_admin_settings_change(
         db,

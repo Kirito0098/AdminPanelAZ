@@ -41,6 +41,19 @@ def test_create_backup_honors_retention(tmp_path: Path):
     assert not list((tmp_path / "backups").glob("*.tar.json"))
 
 
+def test_update_backup_is_pinned_before_rotation(tmp_path, monkeypatch):
+    from app.services import backup_operations
+
+    mgr = _manager(tmp_path)
+    monkeypatch.setattr(backup_operations, "_get_backup_manager", lambda: mgr)
+    monkeypatch.setattr(backup_operations, "_get_setting", lambda *_args: "1")
+    previous = mgr.create_backup()["file_name"]
+    update = backup_operations.create_update_backup()
+    assert {row["file_name"]: row["pinned"] for row in mgr.list_backups()} == {previous: False, update: True}
+    latest = mgr.create_backup(retention=1)["file_name"]
+    assert {row["file_name"] for row in mgr.list_backups()} == {update, latest}
+
+
 def test_create_backup_captures_wal_committed_rows(tmp_path: Path):
     db = tmp_path / "adminpanel.db"
     conn = sqlite3.connect(db)
@@ -176,6 +189,22 @@ def test_restore_rejects_truncated_archive_db(tmp_path: Path):
     assert exc.value.status_code == 400
 
 
+def test_compare_restore_counts_does_not_apply_or_leave_staged_files(tmp_path: Path):
+    mgr = _manager(tmp_path)
+    with sqlite3.connect(mgr.db_path) as db:
+        db.executescript("CREATE TABLE users(id); INSERT INTO users VALUES (1); CREATE TABLE nodes(id);")
+    archive = mgr.create_backup()["file_name"]
+    with sqlite3.connect(mgr.db_path) as db:
+        db.executescript("INSERT INTO users VALUES (2); CREATE TABLE vpn_configs(id);")
+    assert mgr.compare_restore_counts(archive, None) == {
+        "current": {"users": 2, "nodes": 0, "vpn_configs": 0},
+        "archive": {"users": 1, "nodes": 0},
+    }
+    assert db.execute("SELECT COUNT(*) FROM users").fetchone() == (2,)
+    assert mgr.list_pre_restore_snapshots() == []
+    assert not list(tmp_path.glob(f"{mgr.STAGING_PREFIX}*"))
+
+
 def test_restore_keeps_pre_restore_copy_of_live_files(tmp_path: Path):
     mgr = _manager(tmp_path)
     _db_with_row(mgr.db_path, 1)
@@ -186,6 +215,7 @@ def test_restore_keeps_pre_restore_copy_of_live_files(tmp_path: Path):
     applied = mgr.restore_backup(created["file_name"])
 
     snapshot = Path(applied["pre_restore_snapshot"])
+    assert applied["snapshot_id"] == snapshot.name == mgr.list_pre_restore_snapshots()[0]["snapshot_id"]
     assert snapshot.is_dir()
     assert sqlite3.connect(snapshot / "adminpanel.db").execute("SELECT x FROM t").fetchall() == [(2,)]
     assert (snapshot / ".env").read_text(encoding="utf-8") == "X=live\n"

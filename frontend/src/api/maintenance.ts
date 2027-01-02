@@ -67,6 +67,14 @@ export async function createBackup(
   })
 }
 
+export function compareRestoreCounts(fileName: string, password?: string) {
+  type Counts = Partial<Record<'users' | 'nodes' | 'vpn_configs', number>>
+  return apiFetch<{ current: Counts; archive: Counts }>('/backups/restore/compare', {
+    method: 'POST',
+    body: JSON.stringify({ file_name: fileName, password }),
+  })
+}
+
 export async function restoreBackup(
   fileName: string,
   options: { password?: string; nodeId?: number; skipNodeLayers?: boolean } = {},
@@ -77,7 +85,8 @@ export async function restoreBackup(
       file_name: fileName,
       password: options.password,
       node_id: options.nodeId,
-      skip_node_layers: options.skipNodeLayers,
+      // Even if archive metadata omitted a VPN layer, never infer a destination in the web client.
+      skip_node_layers: options.nodeId == null || options.skipNodeLayers,
     }),
   })
 }
@@ -146,6 +155,30 @@ export async function publishVpnNetwork(data: VpnNetworkPublishPayload) {
   return apiFetch<BackgroundTaskAcceptedResponse>('/settings/vpn-network/publish', {
     method: 'POST',
     body: JSON.stringify(data),
+  })
+}
+
+export interface PendingPublication {
+  operation_id: string
+  remaining_seconds: number
+  access_url: string
+  can_confirm: boolean
+}
+
+const publicationPath = '/settings/vpn-network/publication'
+
+export function getPendingPublication() {
+  return apiFetch<PendingPublication | null>(`${publicationPath}/pending`, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(4500),
+  })
+}
+
+export function decidePublication(action: 'confirm' | 'cancel', operationId: string) {
+  return apiFetch<{ message: string }>(`${publicationPath}/${action}`, {
+    method: 'POST',
+    body: JSON.stringify({ operation_id: operationId }),
+    signal: AbortSignal.timeout(15000),
   })
 }
 
@@ -356,10 +389,10 @@ export async function restartPanel() {
   return apiFetch<{ message: string }>('/system/restart', { method: 'POST' })
 }
 
-export async function scheduleServerReboot(nodeId: number, confirm: 'REBOOT') {
+export async function scheduleServerReboot(nodeId: number, confirm: 'REBOOT', executeAt?: string) {
   return apiFetch<ServerRebootScheduleResponse>('/settings/reboot', {
     method: 'POST',
-    body: JSON.stringify({ node_id: nodeId, confirm }),
+    body: JSON.stringify({ node_id: nodeId, confirm, execute_at: executeAt }),
   })
 }
 
@@ -455,8 +488,36 @@ export function telegramDiagnostics() {
   return apiFetch<{configured:boolean;available?:boolean;interactive?:boolean;webhook?:boolean|null;checks:{name:string;ok:boolean}[]}>('/settings/telegram/diagnostics',{method:'POST'})
 }
 
-export function telegramHistory() {
-  return apiFetch<{title:string; who:string;at:string;ok:boolean;test:boolean;code?:number|null}[]>('/settings/admin-notify/history')
+export type DeliveryState = 'accepted' | 'error' | 'unknown' | 'suppressed'
+export type DeliveryItem = {
+  id: number
+  title: string
+  who: string | null
+  at: string
+  channel: 'telegram' | 'panel'
+  test: boolean
+  state: DeliveryState
+  code: number | null
+  reason: string | null
+  parent: number | null
+  node_id: number | null
+  retry: string | null
+}
+
+export function deliveryHistory(channel: string, result: string, before?: number) {
+  const params = new URLSearchParams({ channel, result })
+  if (before) params.set('before_id', String(before))
+  return apiFetch<{
+    items: DeliveryItem[]
+    counts: Record<DeliveryState | 'test', number>
+    more: boolean
+  }>(`/notifications/deliveries?${params}`)
+}
+
+export function retryDelivery(id: number, ticket: string) {
+  return apiFetch<{id: number; state: DeliveryState}>(
+    `/notifications/deliveries/${id}/retry`, { method: 'POST', body: JSON.stringify({ ticket }) },
+  )
 }
 
 export function telegramPreview(event:string) {

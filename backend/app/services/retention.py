@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import fcntl
+import os
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
+from fastapi import HTTPException
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -20,6 +24,7 @@ from app.models import (
     TrafficSessionState,
     UserActionLog,
     UserTrafficSample,
+    WarperDoctorRun,
 )
 
 from app.models import (
@@ -34,6 +39,7 @@ from app.models import (
 from app.services.server_reboot import ACTIVE_STATUSES as REBOOT_ACTIVE_STATUSES
 from app.services.telegram_update_dedup import PROCESSED_UPDATE_RETENTION
 from app.services.shared_helpers import utcnow_naive as _utcnow
+from app.services.storage_metrics import database_path, disk_report, disk_sample
 
 # An expired refresh token is rejected on its own; the grace only keeps it around for audit.
 REFRESH_TOKEN_EXPIRED_GRACE_DAYS = 7
@@ -123,10 +129,13 @@ def _purge_telegram_widgets(db: Session, *, now: datetime, batch_size: int) -> i
 
 def run_retention_purge(db: Session) -> dict[str, int]:
     """Delete rows older than configured retention windows. Returns per-table counts."""
+    from app.services.warper_history import MAX_AGE as doctor_max_age
+
     settings = get_settings()
     batch_size = max(100, int(settings.retention_batch_size or 5000))
     now = _utcnow()
     counts: dict[str, int] = {}
+    counts["warper_doctor_runs"] = _purge_model_before(db, WarperDoctorRun, now - doctor_max_age, batch_size=batch_size)
 
     traffic_days = max(1, int(settings.traffic_sample_retention_days or 90))
     counts["user_traffic_sample"] = _purge_model_before(
@@ -287,66 +296,116 @@ def _storage_filter(model, cutoff):
     return (model.created_at < cutoff,)
 
 
-def storage_report(db: Session) -> dict:
-    import shutil
-    from pathlib import Path
+@contextmanager
+def storage_lock(db: Session):
+    """Serialize manual and scheduled cleanup across panel workers."""
+    path = database_path(db)
+    if path is None:
+        yield
+        return
+    fd = os.open(f"{path}.retention.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise HTTPException(409, "Очистка уже выполняется") from exc
+        yield
+    finally:
+        os.close(fd)
+
+
+def storage_report(db: Session, days_override: int | None = None) -> dict:
 
     cfg = get_settings()
     now = _utcnow()
     groups = []
     for key, (field, models) in _STORAGE.items():
-        days = getattr(cfg, field)
-        total = eligible = 0
+        days = max(1, getattr(cfg, field))
+        total = eligible = extra = 0
+        suggested_days = 7 if key == "nodes" else 14
         series = {}
         for model in models:
             stamp = model.last_seen_at if model is TrafficSessionState else model.created_at
             total += db.query(func.count(model.id)).scalar()
-            eligible += db.query(func.count(model.id)).filter(*_storage_filter(model, now - timedelta(days=days))).scalar()
+            cutoff = now - timedelta(days=days_override or days)
+            eligible += db.query(func.count(model.id)).filter(*_storage_filter(model, cutoff)).scalar()
+            if days_override is None and days > suggested_days:
+                extra += db.query(func.count(model.id)).filter(
+                    *_storage_filter(model, now - timedelta(days=suggested_days)), stamp >= cutoff,
+                ).scalar()
             day = func.date(stamp)
             for date, count in db.query(day, func.count()).filter(
                 stamp >= now.date() - timedelta(days=89)
             ).group_by(day):
                 series[date] = series.get(date, 0) + count
-        groups.append(dict(key=key, total=total, eligible=eligible, days=days, series=series))
+        groups.append(dict(key=key, total=total, eligible=eligible, days=days, series=series,
+                           extra=extra, suggested_days=suggested_days))
     history = db.query(UserActionLog).filter(
         UserActionLog.action.in_((
-            "storage_cleanup", "storage_policy", "storage_auto", "geoip_check", "geoip_update",
+            "storage_cleanup", "storage_cleanup_failed", "storage_policy", "storage_auto", "storage_auto_failed",
+            "geoip_check", "geoip_update",
             "geoip_schedule", "geoip_check_failed", "geoip_update_failed",
         ))
     ).order_by(UserActionLog.id.desc()).limit(100).all()
-    path = Path(db.get_bind().url.database or ":memory:")
-    disk = shutil.disk_usage(path.parent)
     return {
-        "at": now, "groups": groups, "disk_total": disk.total, "disk_free": disk.free,
-        "database": path.stat().st_size if path.is_file() else None,
+        **disk_report(db, now), "groups": groups, "days_override": days_override,
         "history": [dict(id=r.id, at=r.created_at, actor=r.username, action=r.action, details=r.details) for r in history],
     }
 
 
-def cleanup_storage(db: Session, selection: dict[str, int], at: datetime, actor: User) -> int:
-    from fastapi import HTTPException
+def cleanup_storage(db: Session, selection: dict[str, int], at: datetime, actor: User,
+                    days_override: int | None = None) -> int:
+    with storage_lock(db):
+        return _cleanup_locked(db, selection, at, actor, days_override)
 
+
+def _cleanup_locked(db: Session, selection: dict[str, int], at: datetime, actor: User,
+                    days_override: int | None) -> int:
     now = _utcnow()
     if at.tzinfo is not None or not now - timedelta(minutes=15) <= at <= now:
         raise HTTPException(409, "Обновите расчёт перед очисткой")
-    if not selection or not selection.keys() <= _STORAGE.keys():
+    if not selection or not selection.keys() <= _STORAGE.keys() or min(selection.values()) <= 0:
         raise HTTPException(422, "Выберите категории для очистки")
+    if days_override is not None and not 1 <= days_override <= 3650:
+        raise HTTPException(422, "Разовый срок: от 1 до 3650 дней")
     cfg = get_settings()
     removed = 0
+    details = []
+    labels = {"traffic": "Трафик", "sessions": "Сессии", "actions": "Журнал",
+              "nodes": "Метрики узлов", "panel": "Метрики панели"}
     try:
         for key, expected in selection.items():
             field, models = _STORAGE[key]
-            cutoff = at - timedelta(days=max(1, getattr(cfg, field)))
+            days = days_override or max(1, getattr(cfg, field))
+            cutoff = at - timedelta(days=days)
             count = sum(db.query(model).filter(*_storage_filter(model, cutoff)).delete(
                 synchronize_session=False
             ) for model in models)
             if count != expected:
                 raise HTTPException(409, "Данные изменились. Обновите расчёт перед очисткой")
             removed += count
+            details.append(f"{labels[key]} · старше {days} дн. · {count}")
         db.add(UserActionLog(action="storage_cleanup", username=actor.username, user_id=actor.id,
-                             details=f"Удалено записей · {removed}"))
+                             details=f"Удалено записей · {removed}. " + "; ".join(details)))
         db.commit()
         return removed
     finally:
         if db.in_transaction():
             db.rollback()
+
+
+def manual_cleanup_result(db: Session, payload, actor: User) -> dict:
+    from sqlalchemy.exc import SQLAlchemyError
+
+    before = disk_sample(db, _utcnow())["database"]
+    try:
+        removed = cleanup_storage(db, payload.selection, payload.at, actor, payload.days_override)
+    except (HTTPException, SQLAlchemyError, OSError) as exc:
+        db.rollback()
+        reason = exc.detail if isinstance(exc, HTTPException) else "Ошибка записи данных"
+        db.add(UserActionLog(action="storage_cleanup_failed", username=actor.username, user_id=actor.id,
+                             details=f"{reason}. Записи не удалены."))
+        db.commit()
+        raise
+    after = disk_sample(db, _utcnow())["database"]
+    return {"removed": removed, "database_delta": after - before if None not in (before, after) else None}

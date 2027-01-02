@@ -22,6 +22,7 @@ const states: Record<string, string> = {
   completed: 'Завершено',
   cancelled: 'Отменено',
   abandoned: 'Прервано',
+  interrupted: 'Прервано',
 }
 
 export default function MaintenanceHistory({ revision }: { revision: string }) {

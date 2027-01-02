@@ -162,6 +162,40 @@ def db():
     engine.dispose()
 
 
+def test_incomplete_update_blocks_restart_and_rebuild_but_allows_resume(db, tmp_path, monkeypatch):
+    marker = system_update.pending_update_path(tmp_path)
+    marker.parent.mkdir()
+    marker.touch()
+    queued = []
+
+    def enqueue(kind, *_args, **_kwargs):
+        queued.append(kind)
+        return SimpleNamespace(id=1)
+
+    monkeypatch.setattr(system_router, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(system_router, "_busy_conflict", lambda: None)
+    monkeypatch.setattr(system_router, "get_feature_service", lambda: SimpleNamespace(is_enabled=lambda _: True))
+    monkeypatch.setattr(system_router.background_task_service, "enqueue_background_task", enqueue)
+    monkeypatch.setattr(system_router.background_task_service, "build_accepted_payload", lambda task, _: {"id": task.id})
+    monkeypatch.setattr(system_router, "schedule_controller_restart", lambda _: pytest.fail("unexpected restart"))
+    monkeypatch.setattr(system_update, "install_frontend_artifact", lambda *a, **kw: pytest.fail("unexpected build"))
+    admin = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
+    db.add(admin)
+    db.commit()
+    app = FastAPI()
+    app.include_router(system_router.router, prefix="/api")
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_admin] = lambda: admin
+    client = TestClient(app)
+
+    assert client.post("/api/system/restart").status_code == 409
+    assert client.post("/api/system/rebuild", json={"allow_local_build": True}).status_code == 409
+    assert system_update.apply_controller_rebuild(repo_root=tmp_path)["success"] is False
+    assert client.post("/api/system/update").status_code == 202
+    assert queued == ["update_system"]
+    assert marker.exists()
+
+
 def test_rebuild_preflight_reports_ram_and_swap(db, monkeypatch):
     admin = User(username="admin", password_hash="x", role=UserRole.admin, is_active=True)
     db.add(admin)

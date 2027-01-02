@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.auth import require_admin
 from app.database import get_db
 from app.models import User
-from app.schemas import GeoIpStatusResponse, MessageResponse, ServiceRestartRequest
+from app.schemas import GeoIpStatusResponse, MessageResponse, ServiceRestartRequest, VpnUpdateRequest
 from app.services import admin_maintenance_operations, geoip_updates
 from app.services.admin_action_context import actor_from_request, audit_admin_action
 
@@ -40,8 +40,9 @@ def run_doall(
     request: Request = None,
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
+    payload: VpnUpdateRequest | None = None,
 ):
-    return admin_maintenance_operations.run_doall(db, actor_from_request(admin, request))
+    return admin_maintenance_operations.run_doall(db, actor_from_request(admin, request), payload)
 
 
 @router.post("/settings/restart-service", response_model=MessageResponse)

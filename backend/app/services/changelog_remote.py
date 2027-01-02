@@ -50,11 +50,11 @@ def parse_version_blocks(content: str) -> list[dict[str, Any]]:
     return blocks
 
 
-def installed_version() -> str:
+def installed_version(root: Path | None = None) -> str:
     """Последний выпуск из CHANGELOG установленного кода; пусто, если файла нет."""
-    root = resolve_repo_root()
+    root = root or resolve_repo_root() or Path(__file__).resolve().parents[3]
     try:
-        content = (root / "CHANGELOG.md").read_text(encoding="utf-8") if root else ""
+        content = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     except OSError:
         return ""
     return next(

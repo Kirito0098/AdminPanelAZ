@@ -14,7 +14,8 @@ const api = vi.hoisted(() => ({
   downloadBackup: vi.fn(),
   getBackupSettings: vi.fn(),
   getBackups: vi.fn(),
-  getPreRestoreSnapshots: vi.fn(async () => []),
+  getPreRestoreSnapshots: vi.fn(),
+  compareRestoreCounts: vi.fn(),
   restoreBackup: vi.fn(),
   rollbackToPreRestoreSnapshot: vi.fn(),
   updateBackupSettings: vi.fn(),
@@ -41,14 +42,6 @@ vi.mock('@/context/NodeContext', () => ({
   }),
 }))
 vi.mock('@/context/FeatureModulesContext', () => ({ useFeatureModules: () => ({ isEnabled: () => true }) }))
-vi.mock('@/hooks/useConfirmDialog', () => ({
-  useConfirmDialog: () => ({
-    confirm: (options: { onConfirm?: () => Promise<void> | void }) => {
-      void options.onConfirm?.()
-    },
-    dialogProps: { open: false },
-  }),
-}))
 
 const settings: BackupSettings = {
   auto_backup_enabled: false,
@@ -69,6 +62,7 @@ const entry: BackupEntry = {
 }
 
 beforeEach(() => {
+  api.getPreRestoreSnapshots.mockResolvedValue([])
   api.getBackupSettings.mockResolvedValue({ ...settings })
   api.getBackups.mockResolvedValue([{ ...entry }])
   api.restoreBackup.mockResolvedValue({ message: 'Восстановление запущено' })
@@ -76,6 +70,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  sessionStorage.clear()
   vi.clearAllMocks()
 })
 
@@ -165,7 +160,7 @@ describe('BackupTab restore', () => {
     expect(notif.success).not.toHaveBeenCalled()
   })
 
-  it('sends the lists to the node they were taken from and asks when that node is unknown', async () => {
+  it('defaults to panel only and sends lists only after explicit node selection', async () => {
     const withLists = { ...entry, components: ['db', 'configs'], node_name: 'berlin' }
     api.getBackups.mockResolvedValue([
       { ...withLists, file_name: 'known.tar.gz', restore_node_id: 7 },
@@ -179,20 +174,25 @@ describe('BackupTab restore', () => {
 
     const [known, unknown] = await screen.findAllByRole('button', { name: 'Восстановить' })
     fireEvent.click(unknown)
-    const blocked = await screen.findByRole('button', { name: 'Восстановить и перезапустить' })
-    expect((blocked as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
+    fireEvent.submit((await screen.findByRole('dialog')).querySelector('form')!)
+    expect(api.restoreBackup).toHaveBeenCalledWith('unknown.tar.gz', { skipNodeLayers: true })
 
     fireEvent.click(known)
+    fireEvent.submit((await screen.findByRole('dialog')).querySelector('form')!)
+    expect(api.restoreBackup).toHaveBeenCalledWith('known.tar.gz', { skipNodeLayers: true })
+
+    fireEvent.click(known)
+    fireEvent.keyDown(await screen.findByRole('combobox'), { key: 'b' })
+    await waitFor(() => expect(screen.getByRole('combobox').textContent).toContain('berlin'))
     fireEvent.click(await screen.findByRole('button', { name: 'Восстановить и перезапустить' }))
     await waitFor(() => expect(api.restoreBackup).toHaveBeenCalledWith('known.tar.gz', { nodeId: 7 }))
   })
 
-  it.each([8, 9, 10, 99])('blocks restore to an ineligible saved node %i even on form submit', async (id) => {
+  it.each([7, 8, 9, 10, 99])('requires explicit selection for VPN-only restore even with saved node %i', async (id) => {
     const onRestore = vi.fn()
     render(
       <RestoreBackupDialog
-        entry={{ ...entry, components: ['db', 'awg2'], restore_node_id: id }}
+        entry={{ ...entry, components: ['awg2'], restore_node_id: id }}
         onClose={vi.fn()}
         onRestore={onRestore}
       />,
@@ -202,6 +202,44 @@ describe('BackupTab restore', () => {
     expect(dialog.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true)
     fireEvent.submit(form)
     expect(onRestore).not.toHaveBeenCalled()
+  })
+
+  it('compares encrypted archive counts without restoring', async () => {
+    api.compareRestoreCounts.mockResolvedValue({ current: { users: 32 }, archive: { users: 19 } })
+    const onRestore = vi.fn()
+    render(<RestoreBackupDialog entry={{ ...entry, encrypted: true }} knownPassword="pw"
+      onClose={vi.fn()} onRestore={onRestore} />)
+    fireEvent.click(screen.getByRole('button', { name: /Сравнить/ }))
+    expect(await screen.findByRole('cell', { name: '19' })).toBeTruthy()
+    expect(screen.getByRole('cell', { name: '32' })).toBeTruthy()
+    expect(api.compareRestoreCounts).toHaveBeenCalledWith(entry.file_name, 'pw')
+    expect(onRestore).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('only offers the returned snapshot after remount (retained: %s)', async (retained) => {
+    const snapshot = { snapshot_id: '20260926_101010_000001', created_at: entry.created_at, components: ['db'], size_bytes: 10 }
+    const newer = { ...snapshot, snapshot_id: '20260926_101010_000002' }
+    api.restoreBackup.mockResolvedValueOnce({ detail: { snapshot_id: snapshot.snapshot_id, warnings: ['partial'] } })
+    api.rollbackToPreRestoreSnapshot.mockResolvedValue({ message: 'ok' })
+    const mount = () => render(<MemoryRouter><BackupTab /></MemoryRouter>)
+    const first = mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Восстановить' }))
+    fireEvent.submit((await screen.findByRole('dialog')).querySelector('form')!)
+    await waitFor(() => expect(notif.warning).toHaveBeenCalled())
+    first.unmount()
+    api.getPreRestoreSnapshots.mockResolvedValue(retained ? [newer, snapshot] : [newer])
+    mount()
+    await screen.findByText(entry.file_name)
+    const quick = screen.queryByRole('button', { name: /Быстрый откат/ })
+    if (!retained) {
+      expect(quick).toBeNull()
+      return
+    }
+    fireEvent.click(quick!)
+    const dialog = await screen.findByRole('dialog')
+    expect(api.rollbackToPreRestoreSnapshot).not.toHaveBeenCalled()
+    fireEvent.submit(dialog.querySelector('form')!)
+    expect(api.rollbackToPreRestoreSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot.snapshot_id)
   })
 
   it('creates only one archive on a double click', async () => {

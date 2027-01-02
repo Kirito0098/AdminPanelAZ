@@ -4,7 +4,7 @@ import StorageDesk from './StorageDesk'
 import './RelayOperations.css'
 import { getNodeHaRole } from '@/lib/nodeHa'
 import { Link, useSearchParams } from 'react-router-dom'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   AlertTriangle,
@@ -52,6 +52,7 @@ import { Label } from '@/components/ui/label'
 import { InlineProgressBar } from '@/components/ui/ProgressBar'
 import { useNotifications } from '@/context/NotificationContext'
 import { useNode } from '@/context/NodeContext'
+import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { useProgress } from '@/context/ProgressContext'
@@ -60,6 +61,23 @@ import { copyText } from '@/lib/clipboard'
 import { useIntervalWhenVisible } from '@/hooks/useIntervalWhenVisible'
 import { cn } from '@/lib/utils'
 import type { AppSettings, Node, RetentionSettings, ServerRebootPendingItem } from '@/types'
+
+const timeHint = 'Выберите местное время от 15 секунд до 7 суток от текущего момента.'
+
+function localRebootTime(value: string) {
+  const date = new Date(value)
+  // datetime-local has no offset. Reject normalization of nonexistent dates or DST gaps.
+  if (!Number.isFinite(date.getTime())) return NaN
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000)
+  return local.toISOString().slice(0, 16) === value ? date.getTime() : NaN
+}
+
+function validSchedule(time: number, now: number) {
+  return time - now >= 15000 && time - now <= 7 * 86400000
+}
+
+const localStamp = (time: number | string) =>
+  new Date(time).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'long' })
 
 const SERVICES = [
   'openvpn-server@antizapret-udp',
@@ -79,6 +97,13 @@ const RETENTION_PRESETS = [
 const INTERVAL_PRESETS = [6, 12, 24] as const
 
 export function validateRetention(snapshot: RetentionSettings): string | null {
+  const threshold = snapshot.threshold ?? 85
+  if (!Number.isInteger(threshold) || threshold < 50 || threshold > 100) {
+    return 'Порог заполнения: от 50 до 100 %'
+  }
+  if (snapshot.first_run && !/^([01]\d|2[0-3]):[0-5]\d$/.test(snapshot.first_run)) {
+    return 'Укажите время первого запуска'
+  }
   if (!Number.isInteger(snapshot.interval_hours) || snapshot.interval_hours < 1 || snapshot.interval_hours > 168) {
     return 'Интервал проверки: от 1 до 168 часов'
   }
@@ -160,11 +185,11 @@ function ActionRow({
 }
 
 const RETENTION_FIELDS = [
-  { key: 'traffic_sample_retention_days', label: 'Трафик' },
-  { key: 'traffic_session_retention_days', label: 'Сессии' },
-  { key: 'action_log_retention_days', label: 'Журнал' },
-  { key: 'resource_metrics_retention_days', label: 'Метрики узлов' },
-  { key: 'panel_resource_metrics_retention_days', label: 'Метрики панели' },
+  { group: 'traffic', key: 'traffic_sample_retention_days', label: 'Трафик' },
+  { group: 'sessions', key: 'traffic_session_retention_days', label: 'Сессии' },
+  { group: 'actions', key: 'action_log_retention_days', label: 'Журнал' },
+  { group: 'nodes', key: 'resource_metrics_retention_days', label: 'Метрики узлов' },
+  { group: 'panel', key: 'panel_resource_metrics_retention_days', label: 'Метрики панели' },
 ] as const
 
 export default function MaintenanceTab({ settings }: MaintenanceTabProps) {
@@ -178,10 +203,10 @@ function MaintenancePart({
   part,
 }: MaintenanceTabProps & { part: 'storage' | 'services' | 'reboot' | 'vpn' }) {
   const isReboot = part === 'reboot'
+  const { isEnabled } = useFeatureModules()
   const { success, error: notifyError } = useNotifications()
-  const { activeNode, syncGroups = [] } = useNode()
+  const { activeNode, loading: nodeLoading, syncGroups = [], syncGroupsLoaded } = useNode()
   const haReplicaReadonly = useHaReplicaReadonly()
-  const { confirm, dialogProps } = useConfirmDialog()
   const { withInline, trackBackgroundTask } = useProgress()
   const [service, setService] = useState<string>(SERVICES[0])
   const [busy, setBusy] = useState<string | null>(null)
@@ -193,6 +218,11 @@ function MaintenancePart({
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [rebootCancelling, setRebootCancelling] = useState<string | null>(null)
   const [rebootScheduling, setRebootScheduling] = useState(false)
+  const [scheduled, setScheduled] = useState(false)
+  const [when, setWhen] = useState('')
+  const due = localRebootTime(when)
+  const invalidTime = scheduled && !validSchedule(due, nowMs)
+  const pendingRequest = useRef(0)
   const [retention, setRetention] = useState<RetentionSettings | null>(null)
   const [savedRetention, setSavedRetention] = useState<RetentionSettings | null>(null)
   const [purgingPhotos, setPurgingPhotos] = useState(false)
@@ -235,12 +265,15 @@ function MaintenancePart({
   }, [activeNode, rebootNodeId])
 
   const pollPendingReboot = useCallback(() => {
+    const request = ++pendingRequest.current
     void getPendingServerReboots()
       .then((resp) => {
+        if (request !== pendingRequest.current) return
         setPendingReboots(resp.items)
         setPendingRebootsError(null)
       })
       .catch((err) => {
+        if (request !== pendingRequest.current) return
         setPendingRebootsError(
           err instanceof ApiError ? err.message : 'Не удалось проверить запланированные перезагрузки',
         )
@@ -248,26 +281,43 @@ function MaintenancePart({
   }, [])
 
   useEffect(() => {
-    if (isReboot) pollPendingReboot()
-  }, [isReboot, pollPendingReboot])
+    pollPendingReboot()
+  }, [pollPendingReboot])
 
-  useIntervalWhenVisible(pollPendingReboot, pendingReboots.length > 0 ? 3000 : 15000, {
-    enabled: isReboot,
+  useIntervalWhenVisible(pollPendingReboot, 3000, {
+    enabled: true,
     onBecomeVisible: pollPendingReboot,
   })
 
   useEffect(() => {
-    if (pendingReboots.length === 0) return
+    if (pendingReboots.length === 0 && !scheduled) return
     setNowMs(Date.now())
     const id = window.setInterval(() => setNowMs(Date.now()), 1000)
     return () => window.clearInterval(id)
-  }, [pendingReboots.length])
+  }, [pendingReboots.length, scheduled])
 
   const rebootCountdown = (reboot: ServerRebootPendingItem) =>
     Math.max(0, Math.ceil((new Date(reboot.execute_at).getTime() - nowMs) / 1000))
 
   const pendingNodeIds = new Set(pendingReboots.map((reboot) => reboot.node_id))
+  const blocked = !activeNode || nodeLoading || haReplicaReadonly || pendingReboots.some(
+    (item) => item.node_id === activeNode.id && rebootCountdown(item) <= 15,
+  )
+  const workNodeId = blocked ? null : activeNode.id
+  const { confirm, dialogProps } = useConfirmDialog(
+    part === 'services' || part === 'vpn' ? workNodeId : activeNode?.id,
+  )
   const selectedRebootNode = nodes.find((n) => n.id === rebootNodeId) ?? null
+  const nodeTarget = (node: Node) => {
+    const role = getNodeHaRole(node.id, syncGroups)
+    const label = !syncGroupsLoaded ? 'роль HA не определена'
+      : role === 'primary' ? 'основной узел HA' : role === 'replica' ? 'реплика HA' : 'независимый узел'
+    return (
+      <span className="break-words">
+        <strong>{node.name}</strong>{node.host && ` · ${node.host}`} · {label}
+      </span>
+    )
+  }
 
   const handlePurgeChatPhotos = () => {
     confirm({
@@ -291,14 +341,13 @@ function MaintenancePart({
   }
 
   const handleScheduleReboot = () => {
-    if (!selectedRebootNode || rebootNodeId == null || pendingNodeIds.has(rebootNodeId)) return
-    const nodeName = selectedRebootNode?.name ?? String(rebootNodeId)
+    if (!selectedRebootNode || rebootNodeId == null || pendingNodeIds.has(rebootNodeId) || invalidTime) return
     confirm({
-      title: 'Перезагрузить ОС сервера?',
+      title: scheduled ? 'Запланировать перезагрузку ОС?' : 'Перезагрузить ОС сервера?',
       description: (
         <>
-          Будет выполнена перезагрузка <strong>операционной системы</strong> узла «{nodeName}». Это не перезапуск панели
-          и не перезапуск VPN-службы.
+          Сервер: {nodeTarget(selectedRebootNode)}. Перезагрузится вся операционная система,
+          а не только панель или VPN-служба. Запуск: {scheduled ? localStamp(due) : 'через 15 секунд'}.
         </>
       ),
       alert: {
@@ -307,12 +356,20 @@ function MaintenancePart({
         children: 'Узел станет недоступен на несколько минут. Все VPN-клиенты на этом сервере будут отключены.',
       },
       confirmPhrase: 'REBOOT',
-      confirmLabel: 'Перезагрузить ОС',
+      confirmLabel: scheduled ? 'Запланировать' : 'Перезагрузить ОС',
       destructive: true,
       onConfirm: async () => {
+        if (scheduled && !validSchedule(due, Date.now())) {
+          notifyError(timeHint)
+          return
+        }
         setRebootScheduling(true)
         try {
-          const resp = await scheduleServerReboot(rebootNodeId, 'REBOOT')
+          const resp = await scheduleServerReboot(rebootNodeId, 'REBOOT', scheduled ? new Date(due).toISOString() : undefined)
+          pendingRequest.current++
+          setPendingRebootsError(null)
+          setWhen('')
+          setScheduled(false)
           setPendingReboots((prev) => [...prev.filter((item) => item.reboot_id !== resp.reboot_id), resp])
           success(resp.message || 'Перезагрузка ОС запланирована')
         } catch (err) {
@@ -329,9 +386,11 @@ function MaintenancePart({
     setRebootCancelling(reboot.reboot_id)
     try {
       await cancelServerReboot(reboot.reboot_id)
+      pendingRequest.current++
       setPendingReboots((prev) => prev.filter((item) => item.reboot_id !== reboot.reboot_id))
       success('Перезагрузка ОС отменена')
     } catch (err) {
+      pollPendingReboot()
       notifyError(err instanceof ApiError ? err.message : 'Не удалось отменить перезагрузку')
     } finally {
       setRebootCancelling(null)
@@ -436,11 +495,12 @@ function MaintenancePart({
 
   const activeNodeLine = (
     <>
-      Узел: <strong>{activeNode?.name ?? 'активный'}</strong>
+      Узел: {activeNode ? nodeTarget(activeNode) : 'активный'}
     </>
   )
 
   const handleRestartService = () => {
+    if (workNodeId == null) return
     confirm({
       title: 'Перезапустить службу?',
       description: (
@@ -455,7 +515,7 @@ function MaintenancePart({
       },
       confirmLabel: 'Перезапустить',
       destructive: true,
-      onConfirm: () => run('restart', `Перезапуск ${getVpnServiceLabel(service)}...`, () => restartService(service)),
+      onConfirm: () => run('restart', `Перезапуск ${getVpnServiceLabel(service)}...`, () => restartService(service, workNodeId)),
     })
   }
 
@@ -481,6 +541,32 @@ function MaintenancePart({
   return (
     <div className="ro-ops space-y-4">
       <ConfirmDialogHost dialogProps={dialogProps} />
+      {pendingRebootsError && (
+        <SettingsAlert variant="warning" title="Не удалось проверить запланированные перезагрузки">
+          {pendingRebootsError}
+        </SettingsAlert>
+      )}
+      {pendingReboots.map((reboot) => (
+        <SettingsAlert key={reboot.reboot_id} variant="danger" title="Перезагрузка ОС запланирована">
+          <div className="space-y-2 break-words">
+            <p>
+              Узел «{reboot.node_name}» · <strong>{localStamp(reboot.execute_at)}</strong>
+              {rebootCountdown(reboot) <= 60 && ` · ${rebootCountdown(reboot)} с`}
+            </p>
+            <p>За 15 секунд до запуска другие операции обслуживания этого узла блокируются.</p>
+            {reboot.warning && <p className="text-destructive">{reboot.warning}</p>}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={rebootCancelling !== null || !rebootCountdown(reboot)}
+              onClick={() => void handleCancelReboot(reboot)}
+            >
+              {rebootCancelling === reboot.reboot_id ? 'Отмена...' : 'Отменить перезагрузку'}
+            </Button>
+          </div>
+        </SettingsAlert>
+      ))}
       <InlineProgressBar active={retentionSaving} label="Сохранение настроек очистки..." />
 
       {part === 'vpn' && (
@@ -495,9 +581,9 @@ function MaintenancePart({
               </CardTitle>
               <CardDescription>
                 {activeNodeLine} · Клиенты могут кратковременно отключиться.{' '}
-                <Link className="text-primary" to="/settings/backup?part=nodeBackup">
+                {isEnabled('backups') && <Link className="text-primary" to="/settings/backup?part=nodeBackup">
                   Сделать резервную копию →
-                </Link>
+                </Link>}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
@@ -516,12 +602,20 @@ function MaintenancePart({
                 actionLabel="Запустить обновление"
                 busyLabel="Запуск..."
                 busy={busy === 'doall'}
-                disabled={haReplicaReadonly}
+                disabled={blocked}
                 variant="default"
-                onRun={() =>
+                onRun={() => {
+                  if (workNodeId == null) return
+                  let backup = false
                   confirm({
                     title: 'Запустить полное обновление?',
                     description: activeNodeLine,
+                    children: isEnabled('backups') && (
+                      <label className="flex items-start gap-2 text-sm">
+                        <input type="checkbox" className="mt-1" onChange={(e) => { backup = e.target.checked }} />
+                        Создать копию панели и списков AntiZapret. При ошибке копирования обновление не начнётся.
+                      </label>
+                    ),
                     alert: {
                       variant: 'warning',
                       children:
@@ -531,9 +625,9 @@ function MaintenancePart({
                     onConfirm: async () => {
                       setBusy('doall')
                       try {
-                        const resp = await runDoall()
+                        const resp = await runDoall({ node_id: workNodeId, backup_before_update: backup })
                         trackBackgroundTask(resp.task_id, {
-                          onComplete: () => success(resp.message || 'Обновление VPN завершено'),
+                          onComplete: () => success('Обновление VPN завершено'),
                           onError: (task, message) => notifyError(task?.error || task?.message || message),
                         })
                       } catch (err) {
@@ -543,7 +637,7 @@ function MaintenancePart({
                       }
                     },
                   })
-                }
+                }}
               />
               <ActionRow
                 icon={RotateCcw}
@@ -554,8 +648,9 @@ function MaintenancePart({
                 actionLabel="Пересоздать профили"
                 busyLabel="Выполняется..."
                 busy={busy === 'recreate'}
-                disabled={haReplicaReadonly}
-                onRun={() =>
+                disabled={blocked}
+                onRun={() => {
+                  if (workNodeId == null) return
                   confirm({
                     title: 'Пересоздать профили клиентов?',
                     description: activeNodeLine,
@@ -568,7 +663,7 @@ function MaintenancePart({
                     onConfirm: async () => {
                       setBusy('recreate')
                       try {
-                        const resp = await recreateProfiles()
+                        const resp = await recreateProfiles(workNodeId)
                         trackBackgroundTask(resp.task_id, {
                           onComplete: () => success(resp.message || 'Профили пересозданы'),
                           onError: (task, message) => notifyError(task?.error || task?.message || message),
@@ -580,7 +675,7 @@ function MaintenancePart({
                       }
                     },
                   })
-                }
+                }}
               />
             </CardContent>
           </Card>
@@ -610,8 +705,12 @@ function MaintenancePart({
       {part === 'storage' && (
         <StorageDesk
           dirty={retentionDirty}
-          locked={haReplicaReadonly || retentionSaving}
+          locked={haReplicaReadonly || retentionSaving || !retention}
           revision={savedRetention}
+          suggest={(group, days) => {
+            const field = RETENTION_FIELDS.find((entry) => entry.group === group)
+            if (retention && field) setRetention({ ...retention, [field.key]: days })
+          }}
           policy={
             <section className="space-y-3">
               {!retention && !retentionError && <p role="status">Загрузка сроков хранения…</p>}
@@ -623,17 +722,16 @@ function MaintenancePart({
                 />
               )}
               {retention && (
-                <div className="space-y-3 rounded-lg border bg-card/50 p-3">
+                <fieldset disabled={haReplicaReadonly || retentionSaving} className="min-w-0 space-y-3 rounded-lg border bg-card/50 p-3">
                   <ToggleRow
                     id="retention-enabled"
                     label="Автоочистка по расписанию"
                     description="Удаление устаревших данных без ручного вмешательства"
                     checked={retention.enabled}
+                    disabled={haReplicaReadonly || retentionSaving}
                     onCheckedChange={(checked) => void toggleRetention(checked)}
                   />
 
-                  {retention.enabled && (
-                    <>
                       <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
                         <div className="space-y-2">
                           <Label className="text-xs text-muted-foreground">Профиль хранения</Label>
@@ -657,7 +755,19 @@ function MaintenancePart({
                           </div>
                         </div>
 
-                        <div className="space-y-2">
+                        {retention.enabled && <div className="space-y-2">
+                          <Label htmlFor="retention-start">Первый запуск · {retention.first_run
+                            ? retention.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone}</Label>
+                          <Input
+                            type="time"
+                            id="retention-start"
+                            value={retention.first_run ?? ''}
+                            onChange={(e) => setRetention({
+                              ...retention, first_run: e.target.value,
+                              timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                            })}
+                          />
+                          <small>При вводе используется местное время браузера. Без времени — сразу, затем по интервалу.</small>
                           <Label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                             <Timer size={12} />
                             Интервал проверки
@@ -690,7 +800,27 @@ function MaintenancePart({
                               onChange={(e) => setRetention({ ...retention, interval_hours: Number(e.target.value) })}
                             />
                           </div>
-                        </div>
+                          <ToggleRow
+                            id="retention-pressure"
+                            label="Очистка при заполнении диска"
+                            description="При достижении порога — дополнительный запуск по сохранённым срокам."
+                            checked={retention.pressure ?? false}
+                            onCheckedChange={(pressure) => setRetention({ ...retention, pressure, threshold: pressure ? retention.threshold : savedRetention?.threshold ?? 85 })}
+                          />
+                          {retention.pressure && <>
+                            <Label htmlFor="retention-threshold">Порог заполнения, 50–100 %</Label>
+                            <Input id="retention-threshold" type="number" min={50} max={100}
+                              value={retention.threshold ?? 85}
+                              onChange={(e) => setRetention({ ...retention, threshold: Number(e.target.value) })}
+                            />
+                          </>}
+                          <ToggleRow
+                            id="retention-notify"
+                            label="Уведомлять об ошибках в панели"
+                            checked={retention.notify ?? true}
+                            onCheckedChange={(notify) => setRetention({ ...retention, notify })}
+                          />
+                        </div>}
 
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                           <div className="space-y-1.5">
@@ -785,9 +915,12 @@ function MaintenancePart({
 
                       <div className="flex flex-wrap items-center justify-end gap-3">
                         {retentionDirty && (
-                          <span className="text-xs text-amber-700 dark:text-amber-400">
-                            Есть несохранённые изменения
-                          </span>
+                          <>
+                            <span className="text-xs text-amber-700 dark:text-amber-400">
+                              Есть несохранённые изменения
+                            </span>
+                            <Button variant="outline" onClick={() => setRetention(savedRetention)}>Отменить</Button>
+                          </>
                         )}
                         <Button
                           type="button"
@@ -798,9 +931,7 @@ function MaintenancePart({
                           {retentionSaving ? 'Сохранение...' : 'Сохранить сроки'}
                         </Button>
                       </div>
-                    </>
-                  )}
-                </div>
+                </fieldset>
               )}
             </section>
           }
@@ -871,7 +1002,7 @@ function MaintenancePart({
               className="max-w-full px-4"
               variant="destructive"
               size="lg"
-              disabled={!!busy}
+              disabled={!!busy || blocked}
               onClick={handleRestartService}
             >
               <ServerCrash size={18} />
@@ -897,32 +1028,6 @@ function MaintenancePart({
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            {pendingRebootsError && (
-              <SettingsAlert variant="warning" title="Не удалось проверить запланированные перезагрузки">
-                {pendingRebootsError}
-              </SettingsAlert>
-            )}
-
-            {pendingReboots.map((reboot) => (
-              <SettingsAlert key={reboot.reboot_id} variant="danger" title="Перезагрузка ОС запланирована">
-                <div className="space-y-2">
-                  <p>
-                    Узел «{reboot.node_name}» будет перезагружен через <strong>{rebootCountdown(reboot)} с</strong>.
-                  </p>
-                  {reboot.warning && <p className="text-destructive">{reboot.warning}</p>}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={rebootCancelling !== null}
-                    onClick={() => void handleCancelReboot(reboot)}
-                  >
-                    {rebootCancelling === reboot.reboot_id ? 'Отмена...' : 'Отменить перезагрузку'}
-                  </Button>
-                </div>
-              </SettingsAlert>
-            ))}
-
             {nodesError ? (
               <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-destructive/40 px-3 py-4 text-center text-sm">
                 <p className="text-destructive">Не удалось загрузить узлы</p>
@@ -970,6 +1075,25 @@ function MaintenancePart({
               </div>
             )}
 
+            <fieldset className="min-w-0 space-y-3">
+              <legend className="text-sm font-medium">Когда перезагрузить</legend>
+              <div className="flex flex-wrap gap-2">
+                {[false, true].map((plan) => (
+                  <Button key={String(plan)} type="button" size="sm" aria-pressed={scheduled === plan}
+                    variant={scheduled === plan ? 'default' : 'outline'} onClick={() => setScheduled(plan)}>
+                    {plan ? 'По расписанию' : 'Через 15 секунд'}
+                  </Button>
+                ))}
+              </div>
+              {scheduled && (
+                <div className="space-y-2">
+                  <Label htmlFor="reboot-time">Местное время устройства</Label>
+                  <Input id="reboot-time" type="datetime-local" value={when} aria-invalid={invalidTime}
+                    className="min-w-0 max-w-full sm:w-72" onChange={(e) => setWhen(e.target.value)} />
+                  <p className="text-sm text-muted-foreground">{invalidTime ? timeHint : localStamp(due)}</p>
+                </div>
+              )}
+            </fieldset>
             <SettingsDangerZone
               title="Перезагрузить ОС сервера"
               description="Сервер будет полностью перезагружен. Все службы на узле остановятся на время загрузки ОС."
@@ -983,12 +1107,13 @@ function MaintenancePart({
                   !selectedRebootNode ||
                   rebootNodeId == null ||
                   pendingNodeIds.has(rebootNodeId) ||
+                  invalidTime ||
                   rebootScheduling
                 }
                 onClick={handleScheduleReboot}
               >
                 <Power size={16} />
-                {rebootScheduling ? 'Планирование...' : 'Перезагрузить ОС'}
+                {rebootScheduling ? 'Планирование...' : scheduled ? 'Запланировать' : 'Перезагрузить ОС'}
               </Button>
             </SettingsDangerZone>
           </CardContent>

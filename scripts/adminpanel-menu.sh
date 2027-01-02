@@ -772,7 +772,19 @@ panel_return_hint() {
 
 # Одно обновление за раз: тот же файл блокирует обновление из панели (update_lock в node_update.py).
 # Дескриптор 8 наследуют дочерние шаги, блокировка снимается вместе с процессом.
+panel_publication_idle() {
+  local state="${ADMINPANELAZ_STATE_DIR:-}" unit="$UNIT_DIR/adminpanelaz.service"
+  if [[ -z "$state" && -f "$unit" ]]; then
+    state="$(sed -n 's/^Environment=ADMINPANELAZ_STATE_DIR=//p' "$unit" | head -1)"
+  fi
+  if [[ -f "${state:-/var/lib/adminpanelaz}/publication/pending.json" ]]; then
+    ui_fail "Сначала завершите публикацию панели (служба adminpanelaz-publication)"
+    return 1
+  fi
+}
+
 panel_update_lock() {
+  panel_publication_idle || return 1
   [[ "${PANEL_UPDATE_LOCKED:-}" != 1 && -d "$INSTALL_DIR/.git" ]] || return 0
   command -v flock >/dev/null 2>&1 || return 0
   exec 8>"$INSTALL_DIR/.git/adminpanelaz-update.lock"
@@ -781,6 +793,7 @@ panel_update_lock() {
     return 1
   fi
   export PANEL_UPDATE_LOCKED=1
+  panel_publication_idle
 }
 
 # Смена кода могла оборваться (кончилось место, выключили сервер): файлы двух версий вперемешку. Метку ставят
@@ -1111,7 +1124,7 @@ panel_update() {
     # После обновления ОС прежнее окружение не запускается, его пересоздаёт следующий шаг.
     if [[ -z "$(ap_venv_report_version "$VENV_PATH" || true)" ]]; then
       ui_warn "Окружение Python не запускается — обновление идёт без резервной копии"
-    elif ! panel_backup --keep-running; then
+    elif ! APAZ_PRE_UPDATE_BACKUP=1 panel_backup --keep-running; then
       ui_fail "Без резервной копии обновление не начинается. Ничего не изменено"
       return 1
     fi
@@ -1197,6 +1210,7 @@ menu_install_command() {
 
 # Шаги после git pull; вызывается из panel_update уже обновлённым скриптом.
 panel_after_pull() {
+  panel_update_lock || return 1
   # После обновления ОС (Ubuntu 24.04 → 26.04) прежнего Python нет, и окружение не запускается.
   if [[ "$(menu_mode)" != none && -z "$(ap_venv_report_version "$VENV_PATH" || true)" ]] && ! (ap_ensure_venv "$VENV_PATH"); then
     ui_fail "Окружение Python не пересоздано. Запустите полное обновление, оно поставит нужные пакеты: sudo $INSTALL_DIR/install.sh --update"
@@ -1441,7 +1455,7 @@ panel_unban_all() {
 
 panel_nginx_repair() {
   require_root
-  bash "$ROOT_DIR/scripts/nginx-repair.sh"
+  (panel_update_lock && bash "$ROOT_DIR/scripts/nginx-repair.sh")
 }
 
 menu_emergency() {

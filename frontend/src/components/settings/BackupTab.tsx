@@ -67,7 +67,26 @@ import { formatDateTime, formatRelative } from '@/lib/datetime'
 import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { pluralRu } from '@/lib/plural'
 import { cn } from '@/lib/utils'
-import type { BackupEntry, BackupSettings, PreRestoreSnapshot } from '@/types'
+import type { BackupEntry, BackupRestoreDetail, BackupSettings, PreRestoreSnapshot } from '@/types'
+
+const ROLLBACK_KEY = 'az:backup:rollback'
+
+function rememberRollback(id?: string) {
+  try {
+    if (id) sessionStorage.setItem(ROLLBACK_KEY, id)
+    else sessionStorage.removeItem(ROLLBACK_KEY)
+  } catch {
+    // Storage may be disabled; manual rollback remains available.
+  }
+}
+
+function savedRollback() {
+  try {
+    return sessionStorage.getItem(ROLLBACK_KEY)
+  } catch {
+    return null
+  }
+}
 
 function detailWarnings(detail: unknown): string[] {
   if (!detail || typeof detail !== 'object') return []
@@ -97,7 +116,7 @@ const COMPONENT_LABELS: Record<string, string> = {
 }
 
 const ROLLBACK_WARNING =
-  'Текущие база, CIDR и .env панели будут заменены этой копией. Списки AntiZapret и слой AWG 2.0 на VPN-узле не меняются. Текущее состояние перед откатом тоже сохранится как копия, так что откат можно отменить. После отката панель перезапустится — страница станет недоступна на несколько секунд.'
+  'Только файлы из точки отката заменят текущие данные панели. Изменения в них после создания точки будут потеряны. Списки AntiZapret и слой AWG 2.0 на VPN-узле не меняются. Перед откатом панель сохранит текущее состояние заменяемых файлов, затем перезапустится.'
 
 const RESTORE_SUCCESS_MESSAGE = 'Восстановление выполнено. Панель будет перезапущена через несколько секунд.'
 
@@ -241,6 +260,9 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
       : backups
   }, [backups, archiveQuery])
   const [snapshots, setSnapshots] = useState<PreRestoreSnapshot[]>([])
+  const [rollbackId, setRollbackId] = useState(savedRollback)
+  const quickRollback = snapshots.find((item) => item.snapshot_id === rollbackId && item.components.length > 0)
+  const [restartPending, setRestartPending] = useState(false)
   const [settings, setSettings] = useState<BackupSettings | null>(null)
   const [settingsDraft, setSettingsDraft] = useState<BackupSettings | null>(null)
   const [includeConfigs, setIncludeConfigs] = useState(false)
@@ -526,9 +548,20 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
     resolve?.(value)
   }
 
-  const showRestoreOutcome = (message: string | null | undefined, detail: unknown) => {
+  const resetRollback = () => {
+    rememberRollback()
+    setRollbackId(null)
+  }
+
+  const showRestoreOutcome = (message: string | null | undefined, detail?: BackupRestoreDetail | null) => {
+    const id = detail?.snapshot_id
+    if (typeof id === 'string' && id) {
+      rememberRollback(id)
+      setRollbackId(id)
+      setRestartPending(true)
+    }
     const warnings = detailWarnings(detail)
-    const rawHint = detail && typeof detail === 'object' ? (detail as { hint?: unknown }).hint : undefined
+    const rawHint = detail?.hint
     const hint = typeof rawHint === 'string' && rawHint.trim() ? ` ${rawHint.trim()}` : ''
     if (warnings.length > 0) {
       warning(`Данные панели восстановлены, но не всё применено: ${warnings.join('; ')}${hint}`)
@@ -537,20 +570,29 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
     success(`${message || RESTORE_SUCCESS_MESSAGE}${hint}`)
   }
 
+  const restoreFailure = (err: unknown) => {
+    if (err instanceof ApiError && err.status > 0 && err.status < 500) notifyError(err.message)
+    else warning('Результат операции неизвестен. Проверьте данные панели и точки отката перед повторной попыткой.')
+  }
+
   const runRestore = async (entry: BackupEntry, choice: RestoreChoice) => {
     setRestoring(null)
+    resetRollback()
     try {
       const resp = await withInline(() => restoreBackup(entry.file_name, choice), 'Восстановление и перезапуск...')
       showRestoreOutcome(resp.message, resp.detail)
     } catch (err) {
-      notifyError(err instanceof ApiError ? err.message : 'Ошибка восстановления')
+      restoreFailure(err)
     }
   }
 
   const handleRollback = (snapshot: PreRestoreSnapshot) => {
     confirm({
       title: 'Откатить восстановление?',
-      description: <>Данные панели вернутся к состоянию до восстановления {formatDateTime(snapshot.created_at)}.</>,
+      description: (
+        <>Точка от {formatDateTime(snapshot.created_at)} · {snapshot.snapshot_id}.
+          {' '}Заменить: {snapshot.components.map((key) => COMPONENT_LABELS[key] ?? key).join(', ')}.</>
+      ),
       alert: {
         variant: 'danger',
         title: 'Внимание',
@@ -559,6 +601,7 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
       confirmLabel: 'Откатить и перезапустить',
       destructive: true,
       onConfirm: async () => {
+        resetRollback()
         try {
           const resp = await withInline(
             () => rollbackToPreRestoreSnapshot(snapshot.snapshot_id),
@@ -566,7 +609,7 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
           )
           showRestoreOutcome(resp.message, resp.detail)
         } catch (err) {
-          notifyError(err instanceof ApiError ? err.message : 'Ошибка отката')
+          restoreFailure(err)
         }
       },
     })
@@ -583,6 +626,7 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
       onConfirm: async () => {
         try {
           await deletePreRestoreSnapshot(snapshot.snapshot_id)
+          if (snapshot.snapshot_id === rollbackId) resetRollback()
           await refreshLists()
           success('Копия удалена')
         } catch (err) {
@@ -991,6 +1035,23 @@ function BackupWorkspace({ nodeMode }: { nodeMode: boolean }) {
 
       {!nodeMode && (
         <>
+          {rollbackId && restartPending && (
+            <SettingsAlert variant="info" title="Точка отката создана">
+              <p className="break-all">{rollbackId}</p>
+              <p>После перезапуска обновите страницу в этой вкладке для быстрого отката.</p>
+              <Button type="button" size="sm" variant="outline" onClick={() => window.location.reload()}>
+                Обновить страницу
+              </Button>
+            </SettingsAlert>
+          )}
+          {quickRollback && !restartPending && (
+            <SettingsAlert variant="info" title="Откат восстановления в этой вкладке">
+              <p className="break-all">{formatDateTime(quickRollback.created_at)} · {quickRollback.snapshot_id}</p>
+              <Button type="button" size="sm" variant="outline" onClick={() => handleRollback(quickRollback)}>
+                <RotateCcw size={14} /> Быстрый откат
+              </Button>
+            </SettingsAlert>
+          )}
           <div className="ro-picks">
             <button type="button" aria-pressed={view === 'archives'} onClick={() => setView('archives')}>
               Архивы · {backups.length}

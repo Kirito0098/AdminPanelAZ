@@ -18,18 +18,23 @@ import { triggerFileDownload } from '@/lib/triggerFileDownload'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
 import { ApiError, closeIpAccess, runSiteDiagnostics } from '@/api/client'
-import { replaceDiagnosticsCheck } from '@/components/settings/siteDiagnosticsReport'
+import {
+  HISTORY_LIMIT,
+  problemSteps,
+  recordDiagnostics,
+  replaceDiagnosticsCheck,
+  type Snapshot,
+} from '@/components/settings/siteDiagnosticsReport'
 import { ConfirmDialogHost } from '@/components/shared/ConfirmDialog'
 import { Button } from '@/components/ui/button'
 import { useNotifications } from '@/context/NotificationContext'
 import { copyText } from '@/lib/clipboard'
 import { useConfirmDialog } from '@/hooks/useConfirmDialog'
-import type { SiteDiagnosticsCheck, SiteDiagnosticsReport } from '@/types'
+import type { SiteDiagnosticsCheck } from '@/types'
 
 const CLOSE_IP_ACCESS_ACTION = 'close_ip_access'
 const order = { fail: 0, warn: 1, ok: 2 }
 const labels = { all: 'Все', fail: 'Ошибки', warn: 'Внимание', ok: 'Успешно' }
-type Snapshot = { time: number; duration: number; data: SiteDiagnosticsReport; source: string }
 
 const scopes: Record<string, [string, ...string[]]> = {
   all: ['Все проверки'],
@@ -135,15 +140,12 @@ export default function RunbookTab({
           try {
             const result = await closeIpAccess()
             setHistory((entries) =>
-              [
-                {
-                  data: replaceDiagnosticsCheck(report, result.check),
-                  time: Date.now(),
-                  duration: Date.now() - start,
-                  source: 'После закрытия доступа по IP · повторная проверка доступа',
-                },
-                ...entries,
-              ].slice(0, 8),
+              recordDiagnostics(entries, {
+                data: replaceDiagnosticsCheck(report, result.check),
+                time: Date.now(),
+                duration: Date.now() - start,
+                source: 'После закрытия доступа по IP · повторная проверка доступа',
+              }, result.check.category),
             )
             success(result.message)
           } catch (err) {
@@ -170,7 +172,7 @@ export default function RunbookTab({
           source = 'Полная диагностика · сервер не поддерживает выбор шагов'
         }
         setHistory((entries) =>
-          [{ data, time: Date.now(), duration: Date.now() - start, source }, ...entries].slice(0, 8),
+          recordDiagnostics(entries, { data, time: Date.now(), duration: Date.now() - start, source }),
         )
         select(null)
         setFilter('all')
@@ -224,19 +226,9 @@ export default function RunbookTab({
   const visible = steps.filter(
     (step) => filter === 'all' || report?.steps.find((s) => s.id === step.id)?.status === filter,
   )
-  const retry =
-    report?.steps.filter((step) => step.status !== 'ok' && step.id !== 'summary').map((step) => step.id) ?? []
+  const retry = problemSteps(history[0])
   const locked = running || closingIpAccess
-  const previous = history[history.indexOf(snapshot) + 1]
-  const changes =
-    report && previous
-      ? report.steps.flatMap((step) => {
-          const before = previous.data.steps.find((old) => old.id === step.id)
-          return before && before.status !== step.status
-            ? [step.title + ' · ' + statuses[before.status] + ' → ' + statuses[step.status]]
-            : []
-        })
-      : []
+  const changes = snapshot?.changes ?? []
   return (
     <div className="st sv dx">
       <ConfirmDialogHost dialogProps={dialogProps} />
@@ -324,7 +316,7 @@ export default function RunbookTab({
             ))}
           </div>
         )}
-        {retry.length > 0 && (
+        {!selected && retry.length > 0 && (
           <Button
             variant="outline"
             className="dx-retry"
@@ -336,8 +328,8 @@ export default function RunbookTab({
           </Button>
         )}
         {changes.length > 0 && (
-          <div className="st-divider">
-            <b>Изменения с предыдущей проверки</b>
+          <div className="dx-changes">
+            <b>Сравнение с последней проверкой каждого шага</b>
             {changes.map((line) => (
               <small key={line}>{line}</small>
             ))}
@@ -362,6 +354,7 @@ export default function RunbookTab({
                   onClick={() => setExpandedStep(expandedStep === step.id ? null : step.id)}
                 >
                   <b>{step.title}</b>
+                  {row?.duration_ms != null && <small className="dx-time">{row.duration_ms.toLocaleString('ru-RU')} мс</small>}
                   <span className={'dx-flag dx-' + (row?.status ?? 'idle')}>
                     {row ? statuses[row.status] : 'Не проверено'}
                   </span>
@@ -450,7 +443,7 @@ export default function RunbookTab({
         <section className="dx-history">
           <div className="st-line">
             <h2>История проверок</h2>
-            <small>Последние 8 проверок на этой странице</small>
+            <small>Последние {HISTORY_LIMIT} проверок на этой странице</small>
           </div>
           {history.map((item, i) => (
             <button
@@ -466,7 +459,7 @@ export default function RunbookTab({
                 setShowJson(false)
               }}
             >
-              <small>{new Date(item.time).toLocaleString('ru-RU')}</small>
+              <small>{new Date(item.time).toLocaleString('ru-RU')} · {item.duration} мс</small>
               <b>{item.source}</b>
               <span>
                 Ошибки · {item.data.summary.fail} · Внимание · {item.data.summary.warn}

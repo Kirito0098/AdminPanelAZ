@@ -15,6 +15,7 @@ from app.schemas import (
     BackupCreateRequest,
     BackupEntry,
     BackupLabel,
+    BackupRestoreCounts,
     BackupRestoreRequest,
     BackupSettingsResponse,
     BackupSettingsUpdate,
@@ -189,6 +190,11 @@ def upload_backup(
         client_timezone=actor.client_timezone,
     )
     return _backup_entry(result, db)
+
+
+@router.post("/restore/compare", response_model=BackupRestoreCounts)
+def compare_restore_counts(payload: BackupRestoreRequest, _: User = Depends(require_admin)):
+    return _get_backup_manager().compare_restore_counts(payload.file_name, payload.password)
 
 
 @router.post("/restore", response_model=MessageResponse)

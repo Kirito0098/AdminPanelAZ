@@ -125,6 +125,16 @@ def interrupt_abandoned_reboots() -> int:
         db.close()
 
 
+def reboot_imminent(db, node_id: int) -> bool:
+    now = _utcnow()
+    rows = db.query(ServerRebootRecord).filter(
+        ServerRebootRecord.node_id == node_id,
+        ServerRebootRecord.status.in_(ACTIVE_STATUSES),
+        ServerRebootRecord.execute_at <= now + timedelta(seconds=DELAY_SECONDS),
+    ).all()
+    return any(not _is_abandoned(row, now) for row in rows)
+
+
 def list_pending() -> list[PendingReboot]:
     db = SessionLocal()
     try:
@@ -156,9 +166,16 @@ def schedule_reboot(
     scheduled_by: str,
     execute_fn: ExecuteFn | None = None,
     delay_seconds: float | None = None,
+    execute_at: datetime | None = None,
 ) -> PendingReboot:
     delay = float(DELAY_SECONDS if delay_seconds is None else delay_seconds)
     now = _utcnow()
+    if execute_at is not None:
+        if execute_at.tzinfo is None or abs(execute_at.year - now.year) > 1:
+            raise RebootError("invalid_time", "Проверьте дату и часовой пояс перезагрузки")
+        delay = (execute_at.astimezone(timezone.utc).replace(tzinfo=None) - now).total_seconds()
+        if not DELAY_SECONDS <= delay <= 7 * 86400:
+            raise RebootError("invalid_time", "Выберите время от 15 секунд до 7 суток от текущего момента")
     row = ServerRebootRecord(
         id=str(uuid.uuid4()),
         node_id=node_id,
@@ -188,6 +205,11 @@ def schedule_reboot(
             fn = _execute_fns.pop(reboot_id, None)
             _timers.pop(reboot_id, None)
         try:
+            if execute_at is not None:
+                late = _utcnow() - pending.execute_at.replace(tzinfo=None)
+                if not timedelta(0) <= late <= ABANDONED_AFTER:
+                    _set_status(reboot_id, expected="pending", new="interrupted")
+                    return
             if not _set_status(reboot_id, expected="pending", new="executing"):
                 return
             status = "executed"
@@ -204,7 +226,8 @@ def schedule_reboot(
     with _lock:
         if execute_fn is not None:
             _execute_fns[reboot_id] = execute_fn
-        timer = threading.Timer(delay, _run)
+        remaining = (pending.execute_at.replace(tzinfo=None) - _utcnow()).total_seconds()
+        timer = threading.Timer(max(0, remaining) if execute_at is not None else delay, _run)
         timer.daemon = True
         _timers[reboot_id] = timer
         timer.start()

@@ -1,5 +1,6 @@
 import { formatDateTime } from '@/lib/datetime'
 import { useState } from 'react'
+import { ApiError, compareRestoreCounts } from '@/api/client'
 import AppDialog from '@/components/shared/AppDialog'
 import SettingsAlert from '@/components/settings/SettingsAlert'
 import { Button } from '@/components/ui/button'
@@ -11,6 +12,11 @@ import { isNodeHaReplica } from '@/lib/nodeHa'
 import type { BackupEntry } from '@/types'
 
 const PANEL_ONLY = 'panel-only'
+const COUNT_ROWS = [
+  ['users', 'Пользователи'],
+  ['nodes', 'Узлы'],
+  ['vpn_configs', 'Конфигурации VPN'],
+] as const
 
 export interface RestoreChoice {
   password?: string
@@ -31,21 +37,43 @@ export default function RestoreBackupDialog({ entry, knownPassword, onClose, onR
   const has = (key: string) => entry.components.includes(key)
   // Older archives can lack the metadata sidecar. Never infer their destination.
   const unknown = !entry.components.length
-  const hasNodeLayers = unknown || has('configs') || has('awg2')
+  const nodeLayers = [
+    ...(has('configs') ? ['Списки AntiZapret'] : []),
+    ...(has('awg2') ? ['Слой AWG 2.0'] : []),
+  ]
+  const hasNodeLayers = unknown || nodeLayers.length > 0
   const hasPanelFiles = has('db') || has('cidr_db') || has('env')
   const hasPanelData = unknown || hasPanelFiles || has('mtls') || has('ddns')
   const checkingNodes = loading || !syncGroupsLoaded
-  const targets = checkingNodes
+  const targets = checkingNodes || syncGroupsError
     ? []
     : nodes.filter(
         (node) => node.node_kind !== 'proxy' && node.status !== 'offline' && !isNodeHaReplica(node.id, syncGroups),
       )
-  const [target, setTarget] = useState(!unknown && entry.restore_node_id ? String(entry.restore_node_id) : '')
+  const [target, setTarget] = useState(hasPanelData ? PANEL_ONLY : '')
   const [password, setPassword] = useState('')
   const needsPassword = Boolean(entry.encrypted) && !knownPassword
   const targetNode = targets.find((node) => String(node.id) === target)
   const panelOnly = target === PANEL_ONLY && hasPanelData
-  const ready = (!needsPassword || password.trim() !== '') && (!hasNodeLayers || panelOnly || !!targetNode)
+  const [counts, setCounts] = useState<Awaited<ReturnType<typeof compareRestoreCounts>> | null>(null)
+  const [comparing, setComparing] = useState(false)
+  const [compareError, setCompareError] = useState('')
+  const archivePassword = knownPassword ?? (password.trim() || undefined)
+  const canCompare = !comparing && (!needsPassword || !!archivePassword)
+  const ready = canCompare && (!hasNodeLayers || panelOnly || !!targetNode)
+
+  async function compare() {
+    setComparing(true)
+    setCounts(null)
+    setCompareError('')
+    try {
+      setCounts(await compareRestoreCounts(entry.file_name, archivePassword))
+    } catch (err) {
+      setCompareError(err instanceof ApiError ? err.message : 'Не удалось сравнить базы')
+    } finally {
+      setComparing(false)
+    }
+  }
   const nodeEffect = panelOnly
     ? 'Без изменений'
     : targetNode
@@ -70,15 +98,14 @@ export default function RestoreBackupDialog({ entry, knownPassword, onClose, onR
     ['Настройки .env', has('env') ? 'Восстановить с сохранением порта, домена и способа публикации' : 'Без изменений'],
     ...(has('mtls') ? [['Сертификаты mTLS', 'Добавить недостающие']] : []),
     ...(has('ddns') ? [['Настройки DDNS', 'Добавить, если отсутствуют']] : []),
-    ...(has('configs') ? [['Списки AntiZapret', nodeEffect]] : []),
-    ...(has('awg2') ? [['Слой AWG 2.0', nodeEffect]] : []),
+    ...nodeLayers.map((layer) => [layer, nodeEffect]),
   ]
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault()
     if (!ready) return
     onRestore({
-      password: knownPassword ?? (password.trim() || undefined),
+      password: archivePassword,
       nodeId: hasNodeLayers ? targetNode?.id : undefined,
       skipNodeLayers: hasNodeLayers && panelOnly ? true : undefined,
     })
@@ -93,7 +120,12 @@ export default function RestoreBackupDialog({ entry, knownPassword, onClose, onR
       }}
       title="Восстановить из копии?"
       size="lg"
-      description={<span className="break-all">{entry.file_name} · {formatDateTime(entry.created_at)}</span>}
+      description={
+        <>
+          <span className="break-all">{entry.file_name}</span>{' '}
+          <span className="whitespace-nowrap">· {formatDateTime(entry.created_at)}</span>
+        </>
+      }
       footer={
         <>
           <Button type="button" variant="outline" onClick={onClose}>
@@ -114,12 +146,12 @@ export default function RestoreBackupDialog({ entry, knownPassword, onClose, onR
                 <SelectValue placeholder="Выберите узел" />
               </SelectTrigger>
               <SelectContent>
+                {hasPanelData && <SelectItem value={PANEL_ONLY}>Только данные панели</SelectItem>}
                 {targets.map((node) => (
                   <SelectItem key={node.id} value={String(node.id)}>
                     {node.name}
                   </SelectItem>
                 ))}
-                {hasPanelData && <SelectItem value={PANEL_ONLY}>Только данные панели</SelectItem>}
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">
@@ -127,6 +159,17 @@ export default function RestoreBackupDialog({ entry, knownPassword, onClose, onR
               {targetHint()}
             </p>
           </div>
+        )}
+        {targetNode && (
+          <SettingsAlert
+            variant="danger"
+            title={`${unknown ? 'Возможна необратимая замена' : 'Необратимая замена'} данных VPN на узле «${targetNode.name}»`}
+          >
+            {unknown
+              ? 'Если в архиве есть списки AntiZapret или слой AWG 2.0, соответствующие данные узла будут заменены.'
+              : <>Из архива будут восстановлены следующие данные VPN: {nodeLayers.join(', ')}.</>}{' '}
+            Откат панели не вернёт заменённые данные VPN. Проверьте узел перед подтверждением.
+          </SettingsAlert>
         )}
         {unknown ? (
           <SettingsAlert variant="warning" title="Состав копии неизвестен">
@@ -166,8 +209,38 @@ export default function RestoreBackupDialog({ entry, knownPassword, onClose, onR
               type="password"
               autoComplete="current-password"
               value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              disabled={comparing}
+              onChange={(event) => {
+                setPassword(event.target.value)
+                setCounts(null)
+                setCompareError('')
+              }}
             />
+          </div>
+        )}
+        {(has('db') || unknown) && (
+          <div className="space-y-2 text-sm" aria-live="polite">
+            <Button type="button" variant="outline" disabled={!canCompare} onClick={() => void compare()}>
+              {comparing ? 'Сравниваем…' : 'Сравнить с текущей базой'}
+            </Button>
+            {compareError && <SettingsAlert variant="warning">{compareError}</SettingsAlert>}
+            {counts && (
+              <table className="w-full text-right">
+                <thead><tr><th className="text-left">Записи</th><th>Сейчас</th><th>В копии</th></tr></thead>
+                <tbody>
+                  {COUNT_ROWS.map(([key, label]) => (
+                    <tr key={key}>
+                      <th className="text-left font-normal">{label}</th>
+                      <td>{counts.current[key] ?? '—'}</td>
+                      <td>{counts.archive[key] ?? '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <caption className="caption-bottom text-left text-xs text-muted-foreground">
+                  Прочерк — нет данных для сравнения. Счётчики относятся к базе панели, а не к файлам узла.
+                </caption>
+              </table>
+            )}
           </div>
         )}
       </form>

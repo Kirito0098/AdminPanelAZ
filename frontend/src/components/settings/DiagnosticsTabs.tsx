@@ -56,8 +56,8 @@ export default function DiagnosticsTabs() {
             applying={applying}
             setApplying={setApplying}
             busy={busy}
-            verify={() => {
-              setTab('run')
+            verify={(showReport) => {
+              if (showReport) setTab('run')
               void verification.current?.()
             }}
           />

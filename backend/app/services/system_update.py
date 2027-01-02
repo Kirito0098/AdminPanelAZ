@@ -45,6 +45,10 @@ LOW_MEMORY_BUILD_ERROR = (
 NODE_MIN_MAJOR = 22
 NODE_VERSION_TIMEOUT = 10.0
 RESTART_DELAY_SECONDS = 2.0
+UPDATE_INCOMPLETE_ERROR = (
+    "Установка обновления не завершена. В разделе «Обновление» нажмите «Завершить обновление» "
+    "или выполните sudo adminpanelaz --update на сервере."
+)
 
 
 def _noop_progress(_percent: int, _stage: str) -> None:
@@ -655,6 +659,17 @@ def apply_controller_rebuild(
             "success": False,
             "message": "Пересборка не выполнена",
             "errors": ["Репозиторий AdminPanelAZ не найден"],
+            "output": "",
+            "restarting": False,
+            "detail": detail,
+        }
+
+    # A console update may have failed between enqueue and acquisition of update_lock.
+    if update_incomplete(repo_root):
+        return {
+            "success": False,
+            "message": "Пересборка не выполнена",
+            "errors": [UPDATE_INCOMPLETE_ERROR],
             "output": "",
             "restarting": False,
             "detail": detail,

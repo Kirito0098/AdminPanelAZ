@@ -74,6 +74,7 @@ run() {
       esac
     }
     panel_backup() {
+      [[ "${APAZ_PRE_UPDATE_BACKUP:-}" == 1 ]] || return 1
       echo "backup $*" >>"$CALLS"
       [[ "${BACKUP_FAIL:-0}" != 1 ]] || return 1
       PANEL_LAST_BACKUP=/var/backups/adminpanelaz/adminpanelaz_20261011-1230.tar.gz
@@ -529,16 +530,56 @@ for name in adminpanelaz adminpanelaz-node; do
     bash "$UR/scripts/$script" >"$TMP/rendered" 2>/dev/null || true
   mv "$TMP/rendered" "$PV/$name.service"
 done
+preview_units() {
+  env "${unit_env[@]}" REFRESH_PREVIEW=1 ADMINPANELAZ_UNIT_ROOT=/srv/apaz "$@" \
+    bash "$UR/scripts/refresh-systemd-units.sh" 2>&1
+}
+guard="$PV/adminpanelaz-publication.service"
+pv_out="$(preview_units)"
+[[ "$pv_out" == adminpanelaz-publication && ! -e "$guard" ]] \
+  && ok "только отсутствующая служба восстановления" || bad "вывод: $pv_out"
+pv_out="$(preview_units REFRESH_PANEL=0)"
+[[ -z "$pv_out" ]] && ok "без панели служба восстановления не нужна" || bad "вывод: $pv_out"
+env "${unit_env[@]}" UNIT_RENDER_ONLY=1 UNIT_RENDER_PUBLICATION=1 ADMINPANELAZ_UNIT_ROOT=/srv/apaz \
+  bash "$UR/scripts/install-systemd.sh" >"$guard"
+pv_out="$(preview_units)"
+[[ -z "$pv_out" ]] && ok "оба unit панели актуальны" || bad "вывод: $pv_out"
+cp "$guard" "$TMP/rendered-publication"
+echo "# старая версия" >>"$guard"
+pv_out="$(preview_units)"
+[[ "$pv_out" == adminpanelaz-publication ]] && ok "устарела только служба восстановления" || bad "вывод: $pv_out"
+cp "$TMP/rendered-publication" "$guard"
 echo "# старая версия" >>"$PV/adminpanelaz-node.service"
 cp -a "$PV" "$PV.orig"
-pv_out="$(env "${unit_env[@]}" REFRESH_PREVIEW=1 ADMINPANELAZ_UNIT_ROOT=/srv/apaz \
-  bash "$UR/scripts/refresh-systemd-units.sh" 2>&1)" || true
+pv_out="$(preview_units)"
 [[ "$pv_out" == adminpanelaz-node ]] && ok "изменится только adminpanelaz-node" || bad "вывод: $pv_out"
 diff -r "$PV" "$PV.orig" >/dev/null && ok "файлы не менялись" || bad "файлы unit'ов изменены"
-[[ ! -s "$CALLS" && ! -e "$TMP/unit-state/node" && ! -e "$UR/backend/node_agent.env" ]] \
+[[ ! -s "$CALLS" && ! -e "$TMP/unit-state/node" && ! -e "$TMP/unit-state/panel" && ! -e "$UR/backend/node_agent.env" ]] \
   && ok "ни systemctl, ни каталогов состояния, ни ключа агента" || bad "побочные действия: $(calls)"
 grep -qx "WorkingDirectory=/srv/apaz/backend" "$PV/adminpanelaz.service" \
   && ok "путь установки из ADMINPANELAZ_UNIT_ROOT" || bad "unit: $(cat "$PV/adminpanelaz.service")"
+
+echo "[test] публикация: служба восстановления наследует пути, CLI не мешает ожиданию"
+printf '#!/usr/bin/env bash\nif [[ "$1" == -u ]]; then echo 0; else /usr/bin/id "$@"; fi\n' >"$TMP/fakebin/id"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$TMP/fakebin/chown"
+chmod +x "$TMP/fakebin/id" "$TMP/fakebin/chown"
+rm "$guard"
+env "${unit_env[@]}" ADMINPANELAZ_UNIT_ROOT=/srv/apaz bash "$UR/scripts/install-systemd.sh" >"$TMP/installed"
+cmp -s "$TMP/rendered-publication" "$guard" && cmp -s "$PV.orig/adminpanelaz.service" "$PV/adminpanelaz.service" \
+  && ok "оба шаблона совпали с предпросмотром" || bad "установленные unit отличаются от предпросмотра"
+grep -qx "Environment=ADMINPANELAZ_STATE_DIR=$TMP/unit-state/panel" "$guard" \
+  && grep -qx "WorkingDirectory=/srv/apaz/backend" "$guard" \
+  && grep -q '^ExecStart=/srv/apaz/backend/\.venv/bin/python -m app.services.publication_watchdog$' "$guard" \
+  && grep -qx 'systemctl enable adminpanelaz-publication.service' "$CALLS" \
+  && ok "служба восстановления" || bad "служба восстановления: $(cat "$guard")"
+mkdir -p "$TMP/unit-state/panel/publication"
+touch "$TMP/unit-state/panel/publication/pending.json"
+cp "$PV/adminpanelaz.service" "$TMP/units/adminpanelaz.service"
+run '' 'full_update_main --server-only'
+[[ "$rc" -ne 0 && ! -s "$CALLS" ]] && ok "ожидание блокирует обновление" || bad "обновление при публикации"
+run '' 'bash() { echo "repair" >>"$CALLS"; }; panel_nginx_repair'
+[[ "$rc" -ne 0 && ! -s "$CALLS" ]] && ok "ожидание блокирует ремонт" || bad "ремонт при публикации"
+with_units adminpanelaz.service
 
 NEW="$TMP/new"
 mkdir -p "$NEW/frontend" "$NEW/backend" "$NEW/scripts" "$INSTALL/frontend"

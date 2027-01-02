@@ -8,6 +8,7 @@ flipped to ``failed`` even though the reboot happened.
 """
 
 import threading
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -154,6 +155,55 @@ def client(session_factory, seeded):
     app.dependency_overrides[get_db] = _get_db
     app.dependency_overrides[require_admin] = _admin
     return TestClient(app)
+
+
+@pytest.mark.parametrize("when", [None, "bad", "2027-01-02T09:00", "2027-01-01T00:00:14Z", "2027-01-09T00:00Z"])
+def test_invalid_schedule_never_defaults_to_quick_reboot(client, seeded, reboot_env, monkeypatch, when):
+    monkeypatch.setattr(server_reboot, "_utcnow", lambda: datetime(2027, 1, 1))
+    monkeypatch.setattr(server_reboot, "DELAY_SECONDS", 15)
+    result = client.post("/api/settings/reboot", json={"node_id": seeded[1], "confirm": "REBOOT", "execute_at": when})
+    assert result.status_code in (400, 422)
+    assert not _ManualTimer.instances
+
+
+def test_schedule_offset_and_cancel_from_another_client(client, seeded, reboot_env, monkeypatch):
+    adapter = _FakeAdapter()
+    monkeypatch.setattr(settings_reboot, "get_adapter_for_node", lambda node: adapter)
+    now = datetime(2027, 1, 1)
+    monkeypatch.setattr(server_reboot, "_utcnow", lambda: now)
+    data = {"node_id": seeded[1], "confirm": "REBOOT", "execute_at": "2027-01-01T03:01:00+03:00"}
+    response = client.post("/api/settings/reboot", json=data)
+    assert response.status_code == 200
+    timer, = _ManualTimer.instances
+    assert timer.interval == 60
+    other = TestClient(client.app)
+    job, = other.get("/api/settings/reboot/pending").json()["items"]
+    assert datetime.fromisoformat(job["execute_at"]) == datetime(2027, 1, 1, 0, 1, tzinfo=timezone.utc)
+    assert client.post("/api/settings/reboot", json=data).status_code == 409
+    assert other.post(f"/api/settings/reboot/{job['reboot_id']}/cancel").status_code == 200
+    now += timedelta(minutes=1)
+    timer.run()
+    assert not adapter.reboot_calls
+    assert not client.get("/api/settings/reboot/pending").json()["items"]
+
+
+@pytest.mark.parametrize("change", ["none", "host", "role"])
+def test_scheduled_reboot_rechecks_target_and_admin(client, seeded, session_factory, reboot_env, monkeypatch, change):
+    adapter = _FakeAdapter()
+    monkeypatch.setattr(settings_reboot, "get_adapter_for_node", lambda node: adapter)
+    now = datetime(2027, 1, 1)
+    monkeypatch.setattr(server_reboot, "_utcnow", lambda: now)
+    data = {"node_id": seeded[1], "confirm": "REBOOT", "execute_at": "2027-01-01T00:01:00Z"}
+    assert client.post("/api/settings/reboot", json=data).status_code == 200
+    with session_factory() as db:
+        if change == "host":
+            db.get(Node, seeded[1]).host = "other.example"
+        elif change == "role":
+            db.get(User, seeded[0]).is_active = False
+        db.commit()
+    now += timedelta(minutes=1)
+    _ManualTimer.instances[0].run()
+    assert adapter.reboot_calls == int(change == "none")
 
 
 def _schedule_and_run(client, monkeypatch, node_id):

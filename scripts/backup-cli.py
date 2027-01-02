@@ -187,7 +187,10 @@ def cmd_create(args: argparse.Namespace) -> int:
         _service_control("stop", install_dir=install_dir, allow_failure=True)
     try:
         retention = len(manager.list_backups()) + 1 if args.no_prune else _panel_retention(manager)
+        pre_update = os.environ.get("APAZ_PRE_UPDATE_BACKUP") == "1"
         result = manager.create_backup(
+            pinned=pre_update,
+            comment="Перед обновлением панели" if pre_update else "",
             include_configs=args.include_configs,
             config_contents=_load_config_contents(args.include_configs, install_dir=install_dir),
             awg2_archive=_load_awg2_archive(args.include_awg2),

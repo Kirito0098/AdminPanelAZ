@@ -19,6 +19,9 @@ cat >"$TMP/bin/npm" <<'EOF'
 #!/usr/bin/env bash
 echo "npm $*" >>"$CALLS"
 EOF
+# Не запускать установку NodeSource на машинах без подходящей версии Node.js.
+printf '#!/usr/bin/env bash\necho v24.0.0\n' >"$TMP/bin/node"
+chmod +x "$TMP/bin/node"
 cat >"$TMP/install/scripts/refresh-systemd-units.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "refresh-systemd-units" >>"$CALLS"

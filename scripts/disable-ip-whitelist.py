@@ -18,7 +18,7 @@ if str(BACKEND) not in sys.path:
 from app.database import SessionLocal  # noqa: E402
 from app.services.ip_restriction import ip_restriction_service  # noqa: E402
 from app.services.panel_port_firewall import panel_port_firewall  # noqa: E402
-from app.services.security import SecurityService  # noqa: E402
+from app.services.security import SETTINGS_CACHE_TTL_SECONDS, SecurityService  # noqa: E402
 
 
 def _print_status(settings: dict) -> None:
@@ -78,7 +78,8 @@ def cmd_disable(_: argparse.Namespace) -> int:
 
         cleared = ip_restriction_service.clear_all_bans()
         after = service.get_settings(db)
-        print("IP-whitelist отключён.")
+        print("IP-whitelist отключён в настройках.")
+        print(f"Процессы панели обновят кэш в течение {SETTINGS_CACHE_TTL_SECONDS:g} с. Затем повторите вход.")
         print(
             f"  было: ограничение={'вкл' if before.get('ip_restriction_enabled') else 'выкл'}, "
             f"fw={'вкл' if before.get('whitelist_firewall') else 'выкл'}"

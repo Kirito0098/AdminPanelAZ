@@ -27,6 +27,7 @@ import {
   sanitizeStepSelection,
 } from '@/lib/serverConfigSelection'
 import type {
+  BackgroundTask,
   NginxImpact,
   NginxStatusOpenVpn,
   NginxVhostImpact,
@@ -302,7 +303,7 @@ export default function ServerConfigTab({
   applying: boolean
   setApplying: (value: boolean) => void
   busy: boolean
-  verify: () => void
+  verify: (showReport: boolean) => void
 }) {
   const readonly = useHaReplicaReadonly()
   const { success, error: notifyError } = useNotifications()
@@ -336,22 +337,24 @@ export default function ServerConfigTab({
 
   const steps = useMemo<ServerConfigStep[]>(() => preview?.steps ?? [], [preview])
   const defaults = useMemo(() => defaultStepSelection(preview), [preview])
-  const selected = useMemo(
-    () => sanitizeStepSelection(selectedKeys ?? defaults, steps),
-    [selectedKeys, defaults, steps],
-  )
-  const selectedLabels = steps.filter((step) => selected.includes(step.key)).map((step) => step.label)
+  const failed = rows.filter((row) => row.status === 'ошибка').map((row) => row.step)
+  const retry = sanitizeStepSelection(failed, steps)
+  const initial = failed.length ? defaults.filter((key) => retry.includes(key)) : defaults
+  const selected = sanitizeStepSelection(selectedKeys ?? initial, steps)
   const nginxSelected = selected.includes(NGINX_STEP_KEY)
   const impact = preview?.nginx_impact
   const nginxRisk = hasNginxRisk(impact)
   const riskNotes = nginxRiskNotes(impact)
 
-  const finish = (resultRows: ServerConfigRow[], ok: boolean, message: string) => {
+  const finish = (task: BackgroundTask | null, error?: string) => {
+    // A partial apply is a failed background task, but still carries the step report.
+    const result = task?.result as { success?: boolean; message?: string; rows?: ServerConfigRow[] } | undefined
+    const resultRows = result?.rows ?? []
     setApplying(false)
     setRows(resultRows)
-    if (ok) success(message)
-    else notifyError(message)
-    if (resultRows.some((row) => row.status === 'ok')) verify()
+    if (!error && result?.success) success(result.message || 'Настройки сервера обновлены')
+    else notifyError(error || result?.message || 'Не удалось обновить настройки сервера')
+    if (resultRows.some((row) => row.status === 'ok')) verify(!error && !!result?.success)
     void load()
   }
 
@@ -359,14 +362,15 @@ export default function ServerConfigTab({
     setSelectedKeys(next ? [...selected, key] : selected.filter((item) => item !== key))
   }
 
-  const handleApply = () => {
-    if (disabled || !selected.length) return
-    const subset = steps.some((step) => step.available && !selected.includes(step.key))
+  const handleApply = (keys: string[], repeating = false) => {
+    if (disabled || !keys.length) return
+    const subset = steps.some((step) => step.available && !keys.includes(step.key))
+    const labels = steps.filter((step) => keys.includes(step.key)).map((step) => step.label)
     confirm({
-      title: 'Обновить настройки сервера?',
-      description: `Применятся только отмеченные шаги: ${selectedLabels.join(', ')}.`,
+      title: repeating ? 'Повторить шаги с ошибкой?' : 'Обновить настройки сервера?',
+      description: `Применятся только эти шаги: ${labels.join(', ')}.`,
       alert:
-        nginxSelected && riskNotes.length
+        keys.includes(NGINX_STEP_KEY) && riskNotes.length
           ? {
               variant: 'danger',
               title: 'Nginx может быть перезаписан',
@@ -383,21 +387,16 @@ export default function ServerConfigTab({
               title: 'Панель продолжит работать',
               children: preview?.sections.effect.join('. ') || 'Панель и агенты не перезапускаются.',
             },
-      confirmLabel: 'Применить',
+      confirmLabel: repeating ? 'Повторить' : 'Применить',
       onConfirm: async () => {
         setApplying(true)
-        setRows([])
-        setAppliedSubset(subset)
         try {
-          const resp = await applyServerConfig(selected)
+          const resp = await applyServerConfig(keys)
+          setRows([])
+          setAppliedSubset(subset)
           trackBackgroundTask(resp.task_id, {
-            onComplete: (task) => {
-              const result = task.result as
-                | { success?: boolean; message?: string; rows?: ServerConfigRow[] }
-                | undefined
-              finish(result?.rows ?? [], Boolean(result?.success), result?.message || 'Настройки сервера обновлены')
-            },
-            onError: (_task, message) => finish([], false, message || 'Не удалось обновить настройки сервера'),
+            onComplete: finish,
+            onError: finish,
           })
         } catch (err) {
           setApplying(false)
@@ -464,6 +463,18 @@ export default function ServerConfigTab({
                 </li>
               ))}
             </ul>
+            {failed.length > 0 && (
+              <Button className="dx-retry" variant="outline" disabled={disabled || !retry.length} onClick={() => handleApply(retry, true)}>
+                <RefreshCw />
+                Повторить неудачные шаги · {retry.length}
+              </Button>
+            )}
+            {failed.length > 0 && rows.some((row) => row.status === 'ok') && (
+              <small>Автоматическая диагностика — на вкладке «Проверка работы».</small>
+            )}
+            {preview && !loading && retry.length < failed.length && (
+              <small>Недоступные в новом плане шаги исключены из повтора.</small>
+            )}
           </CardContent>
         </Card>
       ) : null}
@@ -543,7 +554,7 @@ export default function ServerConfigTab({
             {pending > 0 && (
               <div className="st-foot">
                 <small>Выбрано шагов · {selected.length}</small>
-                <Button disabled={disabled || !selected.length} onClick={handleApply}>
+                <Button disabled={disabled || !selected.length} onClick={() => handleApply(selected)}>
                   {applying ? 'Применяем…' : 'Применить'}
                 </Button>
               </div>
