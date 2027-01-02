@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UpdatesTab from './UpdatesTab'
 import { MemoryRouter } from 'react-router-dom'
@@ -23,6 +23,8 @@ const notif = vi.hoisted(() => ({
   error: vi.fn(),
   warning: vi.fn(),
 }))
+const confirm = vi.hoisted(() => vi.fn())
+const trackBackgroundTask = vi.hoisted(() => vi.fn())
 
 vi.mock('@/api/client', () => api)
 vi.mock('@/context/FeatureModulesContext', () => ({
@@ -34,10 +36,10 @@ vi.mock('@/context/NotificationContext', () => ({
 vi.mock('@/hooks/useHaReplicaReadonly', () => ({ useHaReplicaReadonly: () => false }))
 vi.mock('@/context/ProgressContext', () => ({
   useBackgroundTaskState: () => ({ backgroundTaskPolling: false }),
-  useProgress: () => ({ trackBackgroundTask: vi.fn() }),
+  useProgress: () => ({ trackBackgroundTask }),
 }))
 vi.mock('@/hooks/useConfirmDialog', () => ({
-  useConfirmDialog: () => ({ confirm: vi.fn(), dialogProps: {} }),
+  useConfirmDialog: () => ({ confirm, dialogProps: {} }),
 }))
 vi.mock('@/components/shared/ConfirmDialog', () => ({
   ConfirmDialogHost: () => null,
@@ -61,6 +63,28 @@ afterEach(() => {
 })
 
 describe('UpdatesTab re-check', () => {
+  it.each(['success', 'restart'] as const)('discards the old action while refreshing after completion: %s', async (outcome) => {
+    let finish!: () => void
+    api.checkSystemUpdates
+      .mockResolvedValueOnce({ ...UP_TO_DATE, updates_available: true, local_hash: 'old', frontend_artifact_ready: false })
+      .mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => outcome === 'success' ? resolve(UP_TO_DATE) : reject(new api.ApiError('restarting'))
+      }))
+    api.applySystemUpdate.mockResolvedValueOnce({ task_id: 'update-1' })
+    render(<MemoryRouter><UpdatesTab /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: /Применить обновление/ }))
+    await act(async () => confirm.mock.calls[0][0].onConfirm())
+    expect(api.applySystemUpdate).toHaveBeenCalledWith(true)
+    act(() => trackBackgroundTask.mock.calls[0][1].onComplete())
+    expect(api.checkSystemUpdates.mock.calls).toEqual([[false], [true]])
+    expect(api.getLatestChangelog).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: /Применить обновление/ })).toBeNull()
+    await act(async () => finish())
+    expect(api.getLatestChangelog).toHaveBeenCalledTimes(outcome === 'success' ? 2 : 1)
+    expect(screen.queryByRole('button', { name: /Применить обновление/ })).toBeNull()
+    expect(api.applySystemUpdate).toHaveBeenCalledTimes(1)
+  })
+
   it('distinguishes a failed server preview from zero pending steps and clears the alert on retry', async () => {
     api.getServerConfigPreview.mockRejectedValueOnce(new api.ApiError('502'))
     render(

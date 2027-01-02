@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import multiprocessing
 import subprocess
 from pathlib import Path
 
@@ -219,6 +221,64 @@ def _publish(upstream: Path, name: str) -> str:
     tip = _commit(upstream, name)
     _git(upstream, "push", "-q", "origin", "release/9.9.9")
     return tip
+
+
+def _read_update_route(panel, barrier, results, changelog):
+    from app.routers import system
+
+    system._repo_root = lambda: panel
+    barrier.wait(timeout=30)
+    if changelog:
+        response = system.latest_changelog()
+        results.put((response.success, response.version))
+    else:
+        status = system.check_updates()
+        results.put((status["updates_available"], status["remote_hash"]))
+
+
+def test_status_and_changelog_share_fetch_across_workers(repos, tmp_path, monkeypatch):
+    from app.routers import system
+
+    upstream, panel = repos
+    (upstream / "CHANGELOG.md").write_text("## [9.9.9]\n### Release\n- New feature\n", encoding="utf-8")
+    _git(upstream, "add", "CHANGELOG.md")
+    tip = _publish(upstream, "next")
+    trace = tmp_path / "git-events"
+    monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+    ctx = multiprocessing.get_context("spawn")
+    barrier, results = ctx.Barrier(2), ctx.Queue()
+    workers = [
+        ctx.Process(target=_read_update_route, args=(panel, barrier, results, changelog))
+        for changelog in (True, False)
+    ]
+    for worker in workers:
+        worker.start()
+    try:
+        for worker in workers:
+            worker.join(timeout=45)
+            assert worker.exitcode == 0
+        assert {results.get(timeout=5) for _ in workers} == {(True, "9.9.9"), (True, tip[:12])}
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join()
+        results.close()
+
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    assert sum(e["event"] == "cmd_name" and e.get("name") == "fetch" for e in events) == 1
+    _git(panel, "merge", "--ff-only", tip)
+    assert system._cached_git_update_status(panel)["updates_available"] is False
+    next_tip = _publish(upstream, "newer")
+    assert system._cached_git_update_status(panel)["remote_hash"] == tip[:12]
+    assert system._cached_git_update_status(panel, force=True)["remote_hash"] == next_tip[:12]
+    marker = node_update.pending_update_path(panel)
+    marker.parent.mkdir(exist_ok=True)
+    marker.touch()
+    assert system._cached_git_update_status(panel)["update_incomplete"] is True
+    marker.unlink()
+    assert system._cached_git_update_status(panel)["update_incomplete"] is False
+    assert _git(panel, "status", "--porcelain") == ""
 
 
 def test_failed_preparation_leaves_the_old_code(repos):

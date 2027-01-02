@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shutil
+import stat
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -222,7 +225,7 @@ def install_frontend_artifact(repo_root: Path, *, reuse_local: bool = True) -> d
 def _git_head(repo_root: Path) -> str | None:
     try:
         result = subprocess.run(
-            ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+            ["git", "-c", f"safe.directory={repo_root}", "-C", str(repo_root), "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -405,6 +408,52 @@ def update_frontend_preflight(
 def update_incomplete(repo_root: Path) -> bool:
     """The code was switched to a new commit, but dependencies or the interface were not updated."""
     return pending_update_path(repo_root).is_file()
+
+
+def cached_update_status(repo_root: Path, check: Callable[[Path], dict], *, force: bool) -> dict:
+    """Share one check across workers, including simultaneous forced requests.
+
+    Lock the cache file itself, never replace its inode. No DB transaction spans Git or HTTP.
+    A worker that died mid-write leaves an invalid cache, not a held lock.
+    """
+    requested = time.time_ns()
+    path = repo_root / ".git" / "adminpanelaz-update-status.json"
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError as exc:
+        return {"updates_available": False, "error": f"Не удалось открыть кеш проверки обновлений: {exc}"}
+    metadata = os.fstat(fd)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_uid != os.geteuid():
+        os.close(fd)
+        return {"updates_available": False, "error": "Недопустимый файл кеша проверки обновлений"}
+    with os.fdopen(fd, "r+", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            cached = json.load(handle)
+        except ValueError:
+            cached = None
+        if isinstance(cached, dict) and isinstance(cached.get("payload"), dict):
+            payload = cached["payload"]
+            checked = cached.get("checked_ns")
+            ttl = 60 if payload.get("error") else 600
+            if (
+                isinstance(checked, int)
+                and 0 <= time.time_ns() - checked < ttl * 1_000_000_000
+                and (not force or checked >= requested)
+                and payload.get("update_incomplete") == update_incomplete(repo_root)
+                and cached.get("head") == _git_head(repo_root)
+            ):
+                return payload
+
+        payload = check(repo_root)
+        head = _git_head(repo_root)
+        # A concurrent installer may have moved HEAD during the artifact probe.
+        if payload.get("local_hash") and not (head or "").startswith(payload["local_hash"]):
+            return {"updates_available": False, "error": "Версия панели изменилась во время проверки. Повторите проверку."}
+        handle.seek(0)
+        handle.truncate()
+        json.dump({"checked_ns": time.time_ns(), "head": head, "payload": payload}, handle)
+        return payload
 
 
 def _restart_log_path(repo_root: Path) -> Path:

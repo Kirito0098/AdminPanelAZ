@@ -25,28 +25,37 @@ from app.services.changelog_remote import (
     installed_version,
 )
 from app.services.feature_guards import get_feature_service, module_disabled_message
-from app.services.system_update import UPDATE_INCOMPLETE_ERROR, schedule_controller_restart, update_incomplete
+from app.services.system_update import (
+    UPDATE_INCOMPLETE_ERROR,
+    cached_update_status,
+    schedule_controller_restart,
+    update_incomplete,
+)
 from app.services.task_conflicts import conflict_response, panel_ops_lock
 
 router = APIRouter(prefix="/system", tags=["system"])
 APP_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = APP_ROOT.parent
 _CHANGELOG_CACHE: dict = {"content": None, "source": None, "expires": 0.0}
-# git fetch идёт до 30 с и на вкладке обновлений делался на каждый запрос.
+# Archive installs have no Git state directory and never run fetch.
 _UPDATE_STATUS_CACHE: dict = {"payload": None, "expires": 0.0}
 _UPDATE_STATUS_TTL_SECONDS = 600.0
 _UPDATE_STATUS_ERROR_TTL_SECONDS = 60.0
 
 
 def _cached_git_update_status(repo_root: Path, *, force: bool = False) -> dict:
+    if (repo_root / ".git").is_dir():
+        return cached_update_status(repo_root, _git_update_status, force=force)
     now = time.monotonic()
     if (
         not force
+        and _UPDATE_STATUS_CACHE.get("root") == repo_root
         and _UPDATE_STATUS_CACHE["payload"] is not None
         and now < _UPDATE_STATUS_CACHE["expires"]
     ):
         return _UPDATE_STATUS_CACHE["payload"]
     payload = _git_update_status(repo_root)
+    _UPDATE_STATUS_CACHE["root"] = repo_root
     _UPDATE_STATUS_CACHE["payload"] = payload
     ttl = _UPDATE_STATUS_ERROR_TTL_SECONDS if payload.get("error") else _UPDATE_STATUS_TTL_SECONDS
     _UPDATE_STATUS_CACHE["expires"] = time.monotonic() + ttl
@@ -89,21 +98,20 @@ def check_updates(force: bool = False, _: User = Depends(require_admin)):
 
 @router.get("/latest-changelog", response_model=LatestChangelogResponse)
 def latest_changelog(_: User = Depends(require_admin)):
-    now = time.monotonic()
     repo_root = _repo_root()
-    local_version = installed_version(repo_root)
     status_payload = _cached_git_update_status(repo_root)
+    local_version = installed_version(repo_root)
     updates_available = bool(status_payload.get("updates_available"))
 
-    content = _CHANGELOG_CACHE["content"]
-    source = _CHANGELOG_CACHE["source"]
-    if content is None or now >= _CHANGELOG_CACHE["expires"]:
+    key = (repo_root, status_payload.get("remote_hash"))
+    cached = _CHANGELOG_CACHE.copy()
+    content = cached["content"]
+    source = cached["source"]
+    if content is None or cached.get("key") != key or time.monotonic() >= cached["expires"]:
         try:
             content, source = fetch_remote_changelog_content(repo_root)
-            _CHANGELOG_CACHE["content"] = content
-            _CHANGELOG_CACHE["source"] = source
-            _CHANGELOG_CACHE["expires"] = now + 600
-        except Exception as exc:
+            _CHANGELOG_CACHE.update(key=key, content=content, source=source, expires=time.monotonic() + 600)
+        except Exception as exc:  # noqa: BLE001 - unavailable changelog must not hide the installed version
             return LatestChangelogResponse(
                 success=False, installed_version=local_version, message=f"Не удалось загрузить CHANGELOG: {exc}"
             )

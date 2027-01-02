@@ -7,7 +7,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from app.services.node_update import DEFAULT_GIT_BRANCH, _git_run, resolve_repo_root
+from app.services.node_update import DEFAULT_GIT_BRANCH, _git_run, resolve_repo_root, resolve_update_ref
 
 VERSION_HEADER = re.compile(r"^## \[(.+?)\](?:\s*[–\-]\s*(.+))?$", re.MULTILINE)
 SECTION_HEADER = re.compile(r"^### (?![#])(.+)$", re.MULTILINE)
@@ -91,21 +91,24 @@ def _fetch_via_http(url: str) -> str:
 def fetch_remote_changelog_content(
     repo_root: Path | None = None,
     *,
-    branch: str = DEFAULT_GIT_BRANCH,
+    branch: str | None = None,
 ) -> tuple[str, str]:
-    """Return CHANGELOG text and source label (``git`` or ``github_raw``)."""
+    """Read refs already fetched by the status check, including single-branch release clones."""
     root = repo_root or resolve_repo_root()
     if root is None or not (root / ".git").is_dir():
         content = _fetch_via_http(DEFAULT_RAW_CHANGELOG_URL)
         return content, "github_raw"
 
-    _git_run(["fetch", "origin"], root, timeout=60.0)
-
-    for ref in (f"origin/{branch}", "origin/master"):
+    upstream = resolve_update_ref(root)[0] if branch is None else None
+    branch = branch or DEFAULT_GIT_BRANCH
+    refs = (upstream,) if upstream else (f"origin/{branch}", "origin/master")
+    for ref in refs:
         show = _git_run(["show", f"{ref}:CHANGELOG.md"], root, timeout=30.0)
         if show.returncode == 0 and show.stdout.strip():
             return show.stdout, "git"
 
+    if upstream and upstream.startswith("origin/"):
+        branch = upstream.removeprefix("origin/")
     raw_url = _raw_changelog_url(root, branch) or DEFAULT_RAW_CHANGELOG_URL
     return _fetch_via_http(raw_url), "github_raw"
 

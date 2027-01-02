@@ -98,15 +98,19 @@ export default function UpdatesTab() {
     setServerPending(null)
     setLoading(true)
     try {
-      const [updates, changelogResp] = await Promise.all([
-        checkSystemUpdates(force),
-        getLatestChangelog().catch(() => null),
-      ])
+      // The changelog reads the tracked ref refreshed by this check, including on force.
+      const updates = await checkSystemUpdates(force)
       if (!current()) return
       setChecked(new Date().toLocaleTimeString('ru-RU'))
       setInfo(updates)
       setCheckError(updates.error || null)
-      setChangelog(changelogResp)
+      setChangelog(null)
+      void getLatestChangelog().then(
+        (response) => {
+          if (current()) setChangelog(response)
+        },
+        () => null,
+      )
       if (diagnostics && !updates.updates_available && !updates.update_incomplete) {
         void getServerConfigPreview()
           .then(({ pending }) => {
@@ -131,6 +135,14 @@ export default function UpdatesTab() {
   useEffect(() => {
     void load()
   }, [diagnostics])
+
+  const refreshAfterUpdate = () => {
+    // The old action must not survive the code switch, even if the restart interrupts the check.
+    setInfo(null)
+    setChangelog(null)
+    setUpdating(false)
+    void load(true)
+  }
 
   const handleUpdate = () => {
     const artifactMissing = Boolean(canApply && info?.frontend_artifact_ready === false)
@@ -182,16 +194,14 @@ export default function UpdatesTab() {
           const resp = await applySystemUpdate(artifactMissing)
           trackBackgroundTask(resp.task_id, {
             onComplete: () => {
-              setUpdating(false)
+              refreshAfterUpdate()
               success(
                 `${resp.message || 'Обновление применено'}. Обновите страницу (F5) в открытых вкладках панели.`,
               )
-              void load()
             },
             onError: (task, message) => {
-              setUpdating(false)
               // Код мог уже смениться: показать «Завершить обновление» вместо прежнего состояния.
-              void load(true)
+              refreshAfterUpdate()
               const resolved = resolveUpdateTaskErrorMessage(message, task)
               if (isLikelyBuildBusyPollError(message, task)) {
                 notifyWarning(resolved)
@@ -221,7 +231,7 @@ export default function UpdatesTab() {
   const pendingRelease = changelog?.pending
   const showPendingUnreleased =
     hasUpdate && pendingRelease?.sections?.length && pendingRelease.version.toLowerCase() === 'unreleased'
-  const changelogSourceLabel = changelog?.source === 'git' ? 'с origin/main на GitHub' : 'с GitHub (raw)'
+  const changelogSourceLabel = changelog?.source === 'git' ? 'из отслеживаемой ветки Git' : 'с GitHub (raw)'
   const statusBadge = incomplete
     ? { variant: 'destructive' as const, label: 'Обновление не завершено' }
     : hasUpdate
