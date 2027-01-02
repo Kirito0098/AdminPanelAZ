@@ -39,7 +39,7 @@ from app.services.admin_notify import (
 from app.services.app_setting_store import _get_setting, _set_setting
 from app.services.feature_guards import get_feature_service, module_disabled_message
 from app.services.panel_publish_info import resolve_published_url_root
-from app.services.telegram import send_tg_message
+from app.services.telegram import send_tg_message, send_tg_message_result
 from app.services.telegram_api import (
     delete_webhook_sync,
     get_me_sync,
@@ -479,6 +479,8 @@ def _notify_recipients_for_tests(db: Session, admin: User) -> list[User]:
 
 
 def _send_test_message_to_recipients(db: Session, admin: User, text: str) -> tuple[int, int]:
+    from app.services.notification_delivery import record
+
     bot_token = _get_setting(db, "telegram_bot_token")
     if not bot_token:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Токен бота не настроен")
@@ -489,8 +491,12 @@ def _send_test_message_to_recipients(db: Session, admin: User, text: str) -> tup
             detail="Выберите получателей с Telegram ID в настройках уведомлений",
         )
     sent = 0
-    for user in recipients:
-        if user.telegram_id and send_tg_message(bot_token, user.telegram_id, text, run_async=False):
+    targets = [(user.id, user.username, user.telegram_id) for user in recipients if user.telegram_id]
+    db.commit()
+    for user_id, username, chat in targets:
+        ok, code = send_tg_message_result(bot_token, chat, text, single_attempt=True)
+        record(db.get_bind(), username, "test", ok, code, test=True, user_id=user_id)
+        if ok:
             sent += 1
     if sent == 0:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Не удалось отправить сообщение в Telegram")

@@ -316,32 +316,25 @@
   .watch h1 {
     font-size: 21px;
   }
-  .watch > div:has(h1) {
-    position: relative;
+  .watch > div:has(h1) > div:has(a[target]:only-child) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
   }
   .watch > div:has(h1) a[target] {
-    position: absolute;
-    top: 3px;
-    right: 0;
     font-size: 0;
     gap: 0;
-    min-width: 32px;
+    width: 44px;
     padding: 7px;
-    height: 32px;
+    height: 44px;
   }
   .watch > div:has(h1) a[target] svg:last-child {
     display: none;
   }
   .watch > div:has(h1) h1 + * {
-    max-width: 155px;
-  }
-  .watch > div:has(h1) > div > div:has(> a[target]:only-child) {
-    position: static;
-    width: 0;
-    height: 0;
-  }
-  .watch > div:has(h1) > div:has(a[target]:only-child) {
-    gap: 0;
+    max-width: min(100%, 155px);
+    overflow-wrap: anywhere;
   }
 }
 
@@ -473,7 +466,9 @@
     font-size: 18px;
   }
   .watch > div:has(h1) h1 + * {
-    max-width: 105px;
+    max-width: 116px;
+    padding-inline: 6px;
+    gap: 4px;
   }
   .watch-segments button svg {
     display: none;
@@ -1101,7 +1096,7 @@
     width: 100%;
   }
   .flow-period > div > div:first-child button {
-    flex: 1;
+    flex: 1 1 auto;
     padding-inline: 6px;
   }
   .flow-filter {

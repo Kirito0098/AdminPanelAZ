@@ -748,6 +748,14 @@ def _load_resource_alert_state(
     return result
 
 
+def resource_cooldown_active(db: Session, event: str, node_id: int | None, source: str) -> bool:
+    now = datetime.now(timezone.utc)
+    cooldown = timedelta(minutes=get_settings().monitor_cooldown_minutes)
+    state = _load_resource_alert_state(db, now=now, cooldown=cooldown)
+    last = state.get(f"{event}:{node_id}:{source}")
+    return last is not None and now - last < cooldown
+
+
 def _save_resource_alert_state(db: Session, state: dict[str, datetime]) -> None:
     _set_setting(
         db,
@@ -878,10 +886,20 @@ class AdminNotifyService:
         )
         notify_db = _short_session_for(db)
         try:
+            from uuid import uuid4
+
+            from app.services import notification_delivery as delivery
             from app.services.notification_policy import EVENTS, admit
 
+            group = uuid4().hex
+            caller_pending = _caller_has_uncommitted_writes(db)
+
+            def journal(action, reason=None):
+                delivery.channel(db if caller_pending else notify_db, event_type, action,
+                                 own=not caller_pending and notify_db is not db, node_id=node_id,
+                                 group=group, reason=reason)
+
             if event_type in EVENTS and not escalation:
-                caller_pending = _caller_has_uncommitted_writes(db)
                 try:
                     if not admit(db if caller_pending else notify_db, event_type, node_id,
                                  target_name, own=not caller_pending and notify_db is not db):
@@ -892,6 +910,7 @@ class AdminNotifyService:
                     self.logger.exception("Operational notification rules unavailable")
             # Bell first — must run even when Telegram is off; never blocks Telegram delivery.
             # Own session: ни коммит, ни rollback колокольчика не трогают транзакцию вызывающего.
+            bell = None
             try:
                 actor_label = actor_username
                 if str(actor_username or "").strip().lower() in {"system", "user_traffic_limit"}:
@@ -916,14 +935,16 @@ class AdminNotifyService:
                     read_for_username=actor_username if author_action else None,
                 )
                 if _caller_has_uncommitted_writes(db):
-                    _write_bell_in_caller_savepoint(db, **bell_kwargs)
+                    bell = _write_bell_in_caller_savepoint(db, **bell_kwargs)
                 else:
-                    write_admin_panel_notification(notify_db, **bell_kwargs)
+                    bell = write_admin_panel_notification(notify_db, **bell_kwargs)
             except Exception as exc:  # noqa: BLE001 - сбой колокольчика не должен блокировать Telegram
                 self.logger.warning("bell notify error: %s", exc)
+            journal("bell_stored" if bell is not None else "bell_failed")
 
             try:
                 if not can_send_admin_telegram(notify_db):
+                    journal("tg_suppressed", "disabled")
                     return
                 bot_token = (_get_setting(notify_db, "telegram_bot_token", "") or "").strip()
 
@@ -958,6 +979,7 @@ class AdminNotifyService:
                     # Своё действие не дублируем автору в личку; остальным админам — по-прежнему.
                     notify_users = [u for u in notify_users if u.username != actor_username]
                 if not notify_users:
+                    journal("tg_suppressed", "recipients")
                     return
 
                 if escalation == "first":
@@ -986,6 +1008,7 @@ class AdminNotifyService:
                         node_name=node_name,
                     )
                     if text is None:
+                        journal("tg_suppressed", "template")
                         continue
                     if (event_type in {"node_online", "node_offline"} and node_id and node_id > 0
                             and get_feature_service().is_enabled("nodes")
@@ -1003,6 +1026,7 @@ class AdminNotifyService:
                         text=text,
                         recipients=recipients,
                         bot_token=bot_token,
+                        delivery_context={"node_id": node_id, "target": target_name, "group": group},
                     )
             except Exception as exc:  # noqa: BLE001 - сбой Telegram-уведомления не ломает вызывающего
                 self.logger.warning("TG admin notify error: %s", exc)
@@ -2109,31 +2133,34 @@ def _telegram_notify_backend(
     bot_token: str,
     **kwargs,
 ) -> None:
+    from app.services import notification_delivery as delivery
     from app.services.event_webhooks import queue_telegram_retry
 
     durable = event_type in _DURABLE_TG_EVENTS
+    context = kwargs.get("delivery_context") or {}
     for user in recipients:
         chat_id = user.telegram_id
-        from app.services.telegram_preview import record_delivery
-
         bind = db.get_bind() if db is not None else None
         username = getattr(user, "username", None)
+        user_id = getattr(user, "id", None)
+        payload = None
+        if durable and getattr(user, "role", None) == UserRole.admin:
+            payload = dict(text=text, chat=chat_id, target=context.get("target"), created=user.created_at.isoformat())
 
-        def on_result(ok, code, _message_id, chat_id=chat_id, username=username, bind=bind):
-            if not ok and durable:
-                queue_telegram_retry(event_type, chat_id, text, error_code=code)
+        def on_result(ok, code, _message_id, username=username, user_id=user_id, payload=payload):
             if bind and username:
-                record_delivery(bind, username, event_type, ok, code)
+                delivery.record(bind, username, event_type, ok, code, user_id=user_id, payload=payload,
+                                node_id=context.get("node_id"), group=context.get("group"))
 
         try:
-            result = send_tg_message(bot_token, chat_id, text, on_result=on_result)
+            result = send_tg_message(bot_token, chat_id, text, on_result=on_result, single_attempt=True)
         except Exception:  # noqa: BLE001 - one recipient failure must not block the rest
             logger.warning(
                 "Telegram admin notify failed event=%s user_id=%s",
                 event_type,
                 getattr(user, "id", None),
-                exc_info=True,
             )
+            on_result(False, None, None)
             continue
         if result is False:
             logger.warning(
@@ -2141,10 +2168,11 @@ def _telegram_notify_backend(
                 event_type,
                 getattr(user, "id", None),
             )
-            if durable:
-                queue_telegram_retry(event_type, chat_id, text)
             if bind and username:
-                record_delivery(bind, username, event_type, False, None)
+                delivery.record(bind, username, event_type, False, None, user_id=user_id, payload=payload,
+                                node_id=context.get("node_id"), group=context.get("group"), rejected=True)
+            elif durable:
+                queue_telegram_retry(event_type, chat_id, text)
 
 
 register_notify_backend("telegram", _telegram_notify_backend)

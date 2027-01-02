@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from sqlalchemy import create_engine
@@ -82,6 +83,33 @@ def test_incidents_reuse_overview_cache(db, monkeypatch):
     assert (adapter.service_calls, adapter.awg2_calls) == calls_after_first
     assert [item.id for item in second.items] == [item.id for item in first.items]
     assert "service_down:1:wireguard" in {item.id for item in first.items}
+
+
+def test_service_episode_tracks_remote_unit_only_on_confirmed_observations(db, monkeypatch):
+    from app.services.monitoring_journal import ticket_details
+
+    nodes = [Node(id=i, name=f"node-{i}", host=f"h{i}", is_local=i == 1, status=NodeStatus.online) for i in (1, 2)]
+    db.add_all(nodes)
+    db.commit()
+    unit = SimpleNamespace(name="wg-quick@vpn", active=False, status="failed")
+    payload = dict(node=nodes[1], services=[unit], ovpn_clients=[], wireguard_peers=[], error=None)
+    monkeypatch.setattr(noc_incidents, "_collect_nodes_monitoring_data", lambda db: [payload])
+    monkeypatch.setattr(noc_incidents, "get_cached_monitoring_overview", lambda key, ttl, fn, **kw: (fn(), False))
+    key = "service_down:2:wg-quick@vpn"
+    ticket = build_noc_incidents(db).tickets[key]
+    assert parse_qs(urlsplit(ticket.href).query) == {"tab": ["services"], "node": ["2"], "service": [unit.name]}
+    unit.status = "unknown"
+    assert key not in build_noc_incidents(db).tickets
+    unit.active, unit.status = True, "active"
+    payload["error"] = "timeout"
+    build_noc_incidents(db)
+    payload["error"] = None
+    payload["services"] = []
+    build_noc_incidents(db)
+    assert ticket_details(db, ticket.id).resolved_at is None
+    payload["services"] = [unit]
+    build_noc_incidents(db)
+    assert ticket_details(db, ticket.id).resolved_at is not None
 
 
 def test_alert_rule_incident_links_to_settings_monitoring_section(db, monkeypatch):
@@ -174,6 +202,70 @@ def test_incident_assignment_review_recovery_and_version_conflict(db):
     second = reconcile(db, [item], set(), now, 1).tickets[item.id]
     assert second.id != first.id and not second.reviewed and not second.assignee
     assert len(ticket_details(db, first.id).history) == 4
+
+
+def test_concurrent_admin_comments_require_refresh_and_explicit_retry(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import event
+
+    from app.models import User, UserRole
+    from app.routers import monitoring
+    from app.services.monitoring_journal import Incident
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'journal.db'}")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    with sessions.begin() as db:
+        db.add_all(User(username=name, role=UserRole.admin, password_hash="disabled") for name in ("alpha", "beta"))
+        db.add(Incident(id=1, signal="test", kind="node_offline", title="test", opened_at=utcnow_naive()))
+
+    def get_db():
+        with sessions() as db:
+            yield db
+
+    def client(name):
+        app = FastAPI()
+        app.include_router(monitoring.router)
+        app.dependency_overrides[monitoring.get_db] = get_db
+        with sessions() as db:
+            admin = db.query(User).filter_by(username=name).one()
+        app.dependency_overrides[monitoring.require_admin] = lambda: admin
+        return TestClient(app)
+
+    # Both transactions pass the initial version check before either writes.
+    ready = Barrier(2, timeout=10)
+
+    def before_flush(session, *_):
+        ready.wait()
+
+    path = "/monitoring/incidents/1"
+    with client("alpha") as a, client("beta") as b, ThreadPoolExecutor(2) as pool:
+        clients = {"alpha": a, "beta": b}
+        drafts = {
+            name: dict(version=c.get(path).json()["version"], action="comment", text=f"draft:{name}")
+            for name, c in clients.items()
+        }
+        event.listen(sessions, "before_flush", before_flush)
+        pending = {name: pool.submit(c.patch, path, json=drafts[name]) for name, c in clients.items()}
+        codes = {name: future.result().status_code for name, future in pending.items()}
+        event.remove(sessions, "before_flush", before_flush)
+        assert sorted(codes.values()) == [200, 409]
+        loser, winner = sorted(codes, key=codes.get, reverse=True)
+        retry = clients[loser]
+        assert retry.patch(path, json=drafts[loser]).status_code == 409
+        current = retry.get(path).json()
+        assert [e["actor"] for e in current["history"]] == [winner]
+        result = retry.patch(path, json={**drafts[loser], "version": current["version"]})
+        assert result.status_code == 200
+        final = clients[winner].get(path).json()
+        assert final["version"] == drafts[winner]["version"] + 2
+        assert [e["actor"] for e in final["history"]] == [loser, winner]
+        assert all(e["message"].endswith(drafts[e["actor"]]["text"]) for e in final["history"])
+    engine.dispose()
 
 
 def test_signal_thresholds_do_not_mix_protocols_or_ports(db):

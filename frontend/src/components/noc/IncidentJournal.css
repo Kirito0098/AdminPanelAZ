@@ -67,9 +67,11 @@ body:has(.ij[open]){overflow:hidden}
 .ij .ij-error { color:hsl(var(--destructive)); padding:12px 20px }
 .ij li { grid-template-columns: minmax(100px,auto) 1fr }
 @media(max-width:600px){.ij li{grid-template-columns:1fr}.care-center article{padding:12px}.care-center button,.care-center a{min-height:36px}}
+.ij-notice{display:grid;justify-items:start;gap:8px;padding:12px;border:1px solid var(--edge);border-radius:10px;margin-bottom:12px}
+.ij-notice:focus{outline:2px solid var(--accent)}
 .ij-discard{display:flex;flex-wrap:wrap;gap:10px;padding:18px}
 .ij-discard p{width:100%}
-.ij-discard button{border:1px solid var(--edge);padding:10px 12px;border-radius:10px}
+.ij-discard button,.ij-notice button{border:1px solid var(--edge);padding:10px 12px;border-radius:10px;min-height:44px}
 .ij-discard button:last-child{color:hsl(var(--destructive-text))}
 .ij-actions label,.ij-actions select,.ij-list>button>div{min-width:0;max-width:100%}
 .ij-actions label{grid-template-columns:minmax(0,1fr)}

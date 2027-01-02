@@ -183,14 +183,24 @@ def _attempt_order(node_ids: list[int]) -> list[int]:
     return [n for n in node_ids if n not in cooling] + [n for n in node_ids if n in cooling]
 
 
-def _call_relay_chain(node_ids: list[int], call: Callable[[Any], dict]) -> dict:
+def _call_relay_chain(node_ids: list[int], call: Callable[[Any], dict], *, single_attempt=False) -> dict:
     global _last_node_name
     errors: list[str] = []
+    started = False
+
+    def tracked(adapter):
+        nonlocal started
+        started = True
+        return call(adapter)
+
     for node_id in _attempt_order(node_ids):
         try:
-            envelope, name = call_via_node(node_id, call)
+            envelope, name = call_via_node(node_id, tracked if single_attempt else call)
         except TelegramRelayError as exc:
             mark_relay_node_failed(node_id)
+            if single_attempt and started:
+                # The relay may already have handed this request to Telegram.
+                raise
             errors.append(str(exc))
             continue
         with _failed_lock:
@@ -221,11 +231,14 @@ def bot_api_post_sync(
     files: Any = None,
     timeout: httpx.Timeout | float | None = None,
     node_ids: list[int] | None = None,
+    single_attempt: bool = False,
 ) -> dict:
     request = _encode(token, method, json=json, data=data, files=files, timeout=timeout)
     if node_ids is None:
         node_ids = relay_node_ids()
     if node_ids:
+        if single_attempt:
+            return _call_relay_chain(node_ids, _bot_api_call(token, method, request), single_attempt=True)["body"]
         return _call_relay_chain(node_ids, _bot_api_call(token, method, request))["body"]
     return telegram_api._get_bot_api_sync_client().send(request).json()
 

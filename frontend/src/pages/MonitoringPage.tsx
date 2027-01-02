@@ -112,6 +112,16 @@ const ResourceHistoryCharts = lazy(() => import('@/components/monitoring/Resourc
 const PanelResourceHistoryCharts = lazy(() => import('@/components/monitoring/PanelResourceHistoryCharts'))
 
 const REFRESH_INTERVAL = 10
+const SERVICE_MAX_AGE_MS = REFRESH_INTERVAL * 2000
+
+function focusServiceTarget(element: HTMLDivElement | null) {
+  element?.focus()
+}
+
+function freshSnapshot(timestamp?: string) {
+  const at = parseTimestamp(timestamp)?.getTime()
+  return at != null && Math.abs(Date.now() - at) < SERVICE_MAX_AGE_MS
+}
 /** Один и тот же пустой список: новый на каждой перерисовке заставлял бы пересчитывать таблицу. */
 const NO_ROWS: never[] = []
 
@@ -299,9 +309,14 @@ export default function MonitoringPage() {
   const { success, error: notifyError } = useNotifications()
   const { confirm, dialogProps } = useConfirmDialog()
   const { startGlobal, doneGlobal } = useProgress()
-  const [scope, setScope] = useState<MonitoringScope>(
+  const params = new URLSearchParams(location.search)
+  const service = tab === 'services' ? params.get('service') : null
+  const targetNode = service !== null && nodes.find(n => String(n.id) === params.get('node') && n.node_kind !== 'proxy')
+  const wrongTarget = service !== null && (!service || !targetNode || targetNode.id !== activeNode?.id)
+  const [preferredScope, setScope] = useState<MonitoringScope>(
     () => storage.readChoice('scope', ['node', 'all'] as const) ?? 'node',
   )
+  const scope = service !== null ? 'node' : preferredScope
   const [scopeInitialized, setScopeInitialized] = useState(
     () => storage.readChoice('scope', ['node', 'all'] as const) != null,
   )
@@ -383,7 +398,7 @@ export default function MonitoringPage() {
   const lastIncidentsAtRef = useRef(0)
   const activeNodeIdRef = useRef(activeNode?.id)
   activeNodeIdRef.current = activeNode?.id
-  // Service incidents come from the server-side active node, so a node switch makes the list stale.
+  // Drop late responses when the tab changes its working node.
   const incidentsNodeIdRef = useRef<number | undefined>(undefined)
   const incidentsInFlightRef = useRef<Promise<void> | null>(null)
 
@@ -521,8 +536,8 @@ export default function MonitoringPage() {
   }, [nodesLoading, nodes.length, scopeInitialized])
 
   useEffect(() => {
-    if (scopeInitialized) storage.write('scope', scope)
-  }, [scope, scopeInitialized])
+    if (scopeInitialized) storage.write('scope', preferredScope)
+  }, [preferredScope, scopeInitialized])
 
   useEffect(() => {
     storage.write('onlineOnly', String(onlineOnly))
@@ -592,7 +607,7 @@ export default function MonitoringPage() {
     [notifyError, resourceHistoryKey, resourceHistoryRequests],
   )
 
-  const scopeReady = !nodeLoading && scopeInitialized
+  const scopeReady = !nodeLoading && scopeInitialized && !wrongTarget
 
   useEffect(() => {
     if (overviewStateRef.current && overviewStateRef.current.key !== overviewKey) {
@@ -695,6 +710,23 @@ export default function MonitoringPage() {
 
   const nodeOffline = activeNode?.status === 'offline'
   const nodeUnknown = activeNode?.status === 'unknown'
+  const [, checkAge] = useState(0)
+  useEffect(() => {
+    if (tab !== 'services' || !freshSnapshot(data?.timestamp)) return
+    const expires = parseTimestamp(data?.timestamp)!.getTime() + SERVICE_MAX_AGE_MS
+    const timer = window.setTimeout(() => checkAge(n => n + 1), Math.max(0, expires - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [data?.timestamp, tab])
+  const servicesFresh = !loadError && freshSnapshot(data?.timestamp) && (isFederated || activeNode?.status === 'online')
+  const servicesMatch = activeNode != null && data?.node_id === activeNode.id && data.scope !== 'all'
+  const serviceRows = service === null ? data?.services ?? NO_ROWS : data?.services?.filter(s => s.name === service) ?? NO_ROWS
+  const canRestart = tab === 'services' && !isFederated && !wrongTarget && servicesMatch && servicesFresh &&
+    activeNode?.status === 'online' && !haReplicaReadonly && !nodeLoading
+  const restartTarget = useRef<{ nodeId: number; timestamp: string; names: string[] } | null>(null)
+  restartTarget.current = canRestart && data && activeNode
+    ? { nodeId: activeNode.id, timestamp: data.timestamp, names: serviceRows.filter(s =>
+      s.active ? s.status === 'active' : s.status === 'inactive' || s.status === 'failed').map(s => s.name) }
+    : null
 
   const openvpnClients = data?.openvpn_clients ?? NO_ROWS
   const wireguardPeers = data?.wireguard_peers ?? NO_ROWS
@@ -704,10 +736,10 @@ export default function MonitoringPage() {
   const totalConnections = openvpnClients.length + wgActive + awg2Active
   const activeServices = isFederated
     ? (data?.nodes_summary?.reduce((sum, node) => sum + node.active_services, 0) ?? 0)
-    : (data?.services.filter((s) => s.active).length ?? 0)
+    : serviceRows.filter((s) => s.active).length
   const totalServices = isFederated
     ? (data?.nodes_summary?.reduce((sum, node) => sum + node.total_services, 0) ?? 0)
-    : (data?.services.length ?? 0)
+    : serviceRows.length
 
   const searchQuery = search.trim().toLowerCase()
 
@@ -931,9 +963,10 @@ export default function MonitoringPage() {
   }
 
   const handleRestartService = (serviceName: string) => {
+    if (!activeNode || !canRestart) return
     confirm({
       title: 'Перезапустить службу?',
-      description: `Служба «${serviceName}» будет перезапущена на активном узле. Критические VPN-службы могут разорвать сессии клиентов.`,
+      description: `Служба «${serviceName}» будет перезапущена на узле «${activeNode.name}» (№${activeNode.id}). Критические VPN-службы могут разорвать сессии клиентов.`,
       alert: {
         variant: 'warning',
         title: 'Возможен обрыв сессий',
@@ -942,11 +975,16 @@ export default function MonitoringPage() {
       confirmLabel: 'Перезапустить',
       destructive: true,
       onConfirm: async () => {
+        const target = restartTarget.current
+        if (target?.nodeId !== activeNode.id || !freshSnapshot(target.timestamp) || !target.names.includes(serviceName)) {
+          notifyError('Узел или данные службы изменились. Обновите мониторинг и проверьте цель.')
+          return
+        }
         setRestartingService(serviceName)
         try {
-          const resp = await restartService(serviceName)
+          const resp = await restartService(serviceName, target.nodeId)
           success(resp.message || `Служба ${serviceName} перезапущена`)
-          await load({ manual: false })
+          if (activeNodeIdRef.current === target.nodeId) await loadRef.current?.({ manual: true })
         } catch (err) {
           notifyError(err instanceof ApiError ? err.message : 'Ошибка перезапуска')
         } finally {
@@ -1013,7 +1051,6 @@ export default function MonitoringPage() {
   }
 
   // Ссылка могла прийти от администратора с другими правами и модулями.
-  const params = new URLSearchParams(location.search)
   if (!modulesLoading && user && params.has('tab') && params.get('tab') !== tab) {
     params.set('tab', tab)
     return (
@@ -1091,8 +1128,26 @@ export default function MonitoringPage() {
 
         {nocActive && (
           <TabsContent value={tab} className="flex flex-col gap-4">
+            {service !== null && (
+              <div role="status" className="space-y-2 break-all rounded-lg border p-3 text-sm"
+                key={`${params.get('node')}:${service}`} tabIndex={-1} ref={focusServiceTarget}>
+                <strong>{targetNode ? targetNode.name : `Узел №${params.get('node') ?? '—'}`} · {service || 'Служба не указана'}</strong>
+                {wrongTarget && !nodesLoading && (
+                  service && targetNode ? <>
+                    <p>Сейчас открыт другой узел. Переключить рабочий узел этой вкладки?</p>
+                    <Button onClick={() => void activate(targetNode.id).catch(err =>
+                      notifyError(err instanceof ApiError ? err.message : 'Не удалось открыть узел'))}>
+                      Открыть узел №{targetNode.id}
+                    </Button>
+                  </> : <p>Узел или служба недоступны. Проверьте ссылку и список узлов.</p>
+                )}
+                <button type="button" className="block text-primary hover:underline"
+                  onClick={() => navigate('/monitoring?tab=services')}>Снять фильтр службы</button>
+              </div>
+            )}
+            {!wrongTarget && <>
             <div className="watch-controls">
-              {hasMultipleNodes && (
+              {hasMultipleNodes && service === null && (
                 <ChipSegments
                   ariaLabel="Охват мониторинга"
                   value={scope}
@@ -1240,7 +1295,7 @@ export default function MonitoringPage() {
                       </div>
                     </details>
                     <span>Снимок · {formatDateTime(data.timestamp)}</span>
-                    {tab === 'services' && totalServices > 0 && (
+                    {tab === 'services' && servicesFresh && (isFederated || servicesMatch) && totalServices > 0 && (
                       <span>
                         Работают {activeServices} из {totalServices}
                       </span>
@@ -1788,16 +1843,20 @@ export default function MonitoringPage() {
                           {isFederated ? 'Службы по узлам' : 'Матрица служб'}
                         </CardTitle>
                         <CardDescription>
-                          {isFederated
+                          {!servicesFresh
+                            ? 'Нет свежих данных. Обновите снимок для проверки служб.'
+                            : isFederated
                             ? 'Выберите узел для подробной проверки'
-                            : totalServices
+                            : servicesMatch && totalServices
                               ? `Работают ${activeServices} из ${totalServices} служб`
                               : 'Статус служб неизвестен'}
                           {!isFederated && data?.server_ip && <> · IP {data.server_ip}</>}
                         </CardDescription>
                       </CardHeader>
                       <CardContent>
-                        {isFederated ? (
+                        {!servicesFresh || (!isFederated && !servicesMatch) ? (
+                          <p role="status">Актуальное состояние служб не подтверждено. Перезапуск недоступен.</p>
+                        ) : isFederated ? (
                           (data.nodes_summary?.length ?? 0) === 0 ? (
                             <EmptyState
                               icon={Server}
@@ -1813,14 +1872,14 @@ export default function MonitoringPage() {
                                   <small>{n.server_ip}</small>
                                   <div>
                                     <NodeStatusBadge status={n.status as NodeStatus} />{' '}
-                                    {n.error ||
+                                    {n.error || (n.status !== 'online' ? 'Нет свежих данных' :
                                       (n.total_services > 0
                                         ? `Работают ${n.active_services} из ${n.total_services}`
-                                        : 'Нет данных о службах')}
+                                        : 'Нет данных о службах'))}
                                   </div>
-                                  {n.total_services > 0 && !n.error && (
+                                  {n.total_services > 0 && !n.error && n.status === 'online' && (
                                     <p>
-                                      Остановлено
+                                      Не подтверждена работа
                                       <span data-ok={n.active_services === n.total_services}>
                                         {n.total_services - n.active_services}
                                       </span>
@@ -1830,22 +1889,19 @@ export default function MonitoringPage() {
                               ))}
                             </div>
                           )
-                        ) : totalServices === 0 ? (
+                        ) : !activeNode || totalServices === 0 ? (
                           <EmptyState
                             icon={Server}
-                            title={nodeOffline ? 'Агент не отвечает' : 'Нет данных о службах'}
-                            description={
-                              nodeOffline
-                                ? 'Проверьте доступность узла и состояние агента. Управление службами недоступно до восстановления связи.'
-                                : 'Список служб появится после успешного опроса узла'
-                            }
+                            title={service ? 'Служба отсутствует в снимке' : 'Нет данных о службах'}
+                            description="Проверьте настройки узла и повторите опрос."
                             className="py-8"
                           />
                         ) : (
                           <ServiceMatrix
                             allowLogs={actionLogsEnabled}
-                            services={data.services}
-                            allowRestart={!isFederated && !haReplicaReadonly}
+                            services={serviceRows}
+                            nodeId={activeNode.id}
+                            restartable={restartTarget.current?.names ?? []}
                             onRestart={handleRestartService}
                             restartingName={restartingService}
                           />
@@ -1856,6 +1912,7 @@ export default function MonitoringPage() {
                 </>
               )
             )}
+            </>}
           </TabsContent>
         )}
 

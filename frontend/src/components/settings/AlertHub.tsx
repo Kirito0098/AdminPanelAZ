@@ -7,6 +7,7 @@ import {
   getAdminNotifySettings,
   getAlertRules,
   getMonitorSettings,
+  previewDeliveryPolicy,
   updateAdminNotifySettings,
 } from '@/api/client'
 import {
@@ -16,15 +17,18 @@ import {
   type BellNotifyAdmin,
 } from '@/api/notifications'
 import { CATEGORY_LABEL } from '@/components/notifications/labels'
+import DeliveryHistory from '@/components/notifications/DeliveryHistory'
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { useFeatureModules } from '@/context/FeatureModulesContext'
+import { useNode } from '@/context/NodeContext'
 import { useHaReplicaReadonly } from '@/hooks/useHaReplicaReadonly'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { formatDateTime, parseTimestamp } from '@/lib/datetime'
 import type { AdminNotifySettings } from '@/types'
 import NocScheduleCard from './NocScheduleCard'
 import DeliverySchedule from './DeliverySchedule'
+import { integerMetric, metricMax, metricUnit } from './alertMetrics'
 import './monitoring.css'
 import './alertHub.css'
 
@@ -46,6 +50,8 @@ const matches = (item: NotificationItem, id: string) =>
         : true
 
 type Rule = {
+  id?: number
+  metric?: string
   name: string
   event: string
   operator: string
@@ -54,10 +60,25 @@ type Rule = {
   cooldown: number
   last?: string | null
 }
-type Plan = { rules: Rule[]; admins: BellNotifyAdmin[]; tg: AdminNotifySettings | null }
+type Plan = {
+  rules: Rule[]
+  admins: BellNotifyAdmin[]
+  tg: Pick<AdminNotifySettings, 'bot_token_set' | 'notify_enabled'> | null
+}
+
+const policyReasons: Record<string, string> = {
+  cooldown: 'Пауза между повторами',
+  work: 'На узле идут технические работы',
+  quiet: 'Сейчас тихие часы',
+  limit: 'Исчерпан часовой лимит',
+  group: 'Уведомления узла объединены',
+  merge: 'Повтор события за последние 5 минут',
+}
 
 function Probe({ close, monitoring }: { close: () => void; monitoring: boolean }) {
   const { isEnabled } = useFeatureModules()
+  const { nodes } = useNode()
+  const [source, setSource] = useState('host')
   const [plan, setPlan] = useState<Plan>()
   const [error, fail] = useState('')
   const [index, select] = useState(0)
@@ -73,6 +94,8 @@ function Probe({ close, monitoring }: { close: () => void; monitoring: boolean }
       .then(([admins, tg, settings, extra]) => {
         if (!current) return
         const rules: Rule[] = extra.map((r) => ({
+          id: r.id,
+          metric: r.metric,
           name: r.name,
           event: 'alert_rule',
           operator: r.operator,
@@ -110,10 +133,28 @@ function Probe({ close, monitoring }: { close: () => void; monitoring: boolean }
     }
   }, [monitoring, isEnabled])
   const rule = plan?.rules[index]
+  const [delivery, setDelivery] = useState<{ rule: Rule; source: string; refresh: number; reason: string; recipients: number }>()
+  const [refresh, setRefresh] = useState(0)
+  useEffect(() => {
+    if (!rule) return
+    let active = true
+    setDelivery(undefined)
+    previewDeliveryPolicy(rule.event, rule.id, source).then(({ reason, recipients }) => {
+      if (active) setDelivery({ rule, source, refresh, recipients, reason: reason
+        ? policyReasons[reason] ?? 'Остановлено правилами доставки' : '' })
+    }).catch(() => {
+      if (active) setDelivery({ rule, source, refresh, reason: 'Не удалось проверить правила доставки', recipients: 0 })
+    })
+    return () => { active = false }
+  }, [rule, source, refresh])
   const n = rule?.threshold ?? 0
   const op = rule?.operator || 'gte'
-  const value = reading === '' ? Math.max(0, n + (op === 'gt' ? 1 : op === 'lt' ? -1 : 0)) : +reading
-  const invalid = !Number.isFinite(value) || value < 0 || value > (rule?.event === 'alert_rule' ? 1e9 : 100)
+  const minimum = rule?.metric === 'cert_days' ? -365000 : 0
+  const value = reading === '' ? Math.max(minimum, n + (op === 'gt' ? 1 : op === 'lt' ? -1 : 0)) : +reading
+  const unit = rule?.metric ? metricUnit(rule.metric) : '%'
+  const maximum = rule?.metric ? metricMax(rule.metric) : 100
+  const invalid = !Number.isFinite(value) || value < minimum || value > maximum ||
+    (integerMetric(rule?.metric ?? '') && !Number.isInteger(value))
   const matched = (
     { gt: value > n, gte: value >= n, lt: value < n, lte: value <= n, eq: value === n } as Record<string, boolean>
   )[op]
@@ -124,21 +165,17 @@ function Probe({ close, monitoring }: { close: () => void; monitoring: boolean }
       ? 'Условие не выполнено'
       : last && Date.now() - last < rule.cooldown * 60000
         ? 'Пауза между повторами'
-        : ''
+        : delivery?.rule === rule && delivery.source === source && delivery.refresh === refresh
+          ? delivery.reason : 'Проверяем правила доставки…'
   const tg = plan?.tg
+  // Event toggles belong to the signed-in admin; preview counts all eligible recipients.
   const tgReason = !tg
     ? 'Модуль выключен'
     : !tg.bot_token_set
       ? 'Не задан токен бота'
       : !tg.notify_enabled
         ? 'Уведомления выключены'
-        : !tg.events.find((e) => e.key === rule?.event)?.enabled
-          ? 'Событие выключено'
-          : tg.recipient_user_ids_all
-            ? 'Все привязанные администраторы'
-            : tg.recipient_user_ids.length
-              ? 'Выбрано получателей · ' + tg.recipient_user_ids.length
-              : 'Нет получателей'
+        : delivery?.recipients ? `Получателей · ${delivery.recipients}` : 'Нет получателей'
   return (
     <Dialog open onOpenChange={(v) => !v && close()}>
       <DialogContent className="rnotify-dialog ah-dialog">
@@ -159,21 +196,36 @@ function Probe({ close, monitoring }: { close: () => void; monitoring: boolean }
                   value={index}
                   onChange={(e) => {
                     select(+e.target.value)
+                    setSource('host')
                     enter('')
                   }}
                 >
                   {plan.rules.map((r, i) => (
-                    <option key={i} value={i}>
+                    <option key={r.id ?? r.event} value={i}>
                       {r.name}
                     </option>
                   ))}
                 </select>
               </label>
+              {rule.event !== 'alert_rule' && (
+                <label>
+                  Источник
+                  <select value={source} onChange={(e) => setSource(e.target.value)}>
+                    <option value="host">Хост панели</option>
+                    {rule.event === 'high_cpu' && <option value="backend">Процесс панели</option>}
+                    {nodes.filter((node) => node.node_kind === 'vpn').map((node) => (
+                      <option key={node.id} value={node.id}>{node.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label>
-                Значение{rule.event !== 'alert_rule' && ', %'}
+                Значение{unit && `, ${unit}`}
                 <input
                   type="number"
-                  min={0}
+                  min={minimum}
+                  max={maximum}
+                  step={integerMetric(rule.metric ?? '') ? 1 : 'any'}
                   value={reading}
                   placeholder={String(value)}
                   aria-invalid={invalid}
@@ -185,7 +237,7 @@ function Probe({ close, monitoring }: { close: () => void; monitoring: boolean }
               ) : (
                 <>
                   <small>
-                    {value} {signs[op]} {n} · пауза {rule.cooldown} мин
+                    {value} {signs[op]} {n} {unit} · пауза {rule.cooldown} мин
                   </small>
                   <b>{reason || 'Условие выполнено'}</b>
                   <div className="ah-line">
@@ -204,8 +256,11 @@ function Probe({ close, monitoring }: { close: () => void; monitoring: boolean }
                     <b>{reason || tgReason}</b>
                   </div>
                   <small>
-                    Фактическая отправка зависит от длительности превышения и личных настроек администраторов.
+                    Состояние на момент проверки. Для CPU и памяти панели учитывается также длительность превышения.
                   </small>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setRefresh((v) => v + 1)}>
+                    Обновить проверку
+                  </Button>
                 </>
               )}
               <Link to="/settings/panel_notify" onClick={close}>
@@ -290,7 +345,7 @@ function Schedule() {
             </label>
             <div className="rnotify-options">
               {[60, 180, 300, 600].map((n) => (
-                <button key={n} aria-pressed={+seconds === n} onClick={() => setSeconds(String(n))}>
+                <button type="button" key={n} aria-pressed={+seconds === n} onClick={() => setSeconds(String(n))}>
                   {n / 60} мин
                 </button>
               ))}
@@ -453,11 +508,15 @@ export default function AlertHub({ children }: { children: ReactNode }) {
           <Schedule />
         </>
       ) : tab === 'history' ? (
+        <>
+        <section>
+          <DeliveryHistory />
+        </section>
         <section>
           <div className="ah-line">
             <h2>
               <Bell />
-              История уведомлений · {visible?.length ?? '—'}
+              Личная лента · {visible?.length ?? '—'}
             </h2>
             <Button variant="outline" disabled={busy} onClick={() => void load()}>
               <RefreshCw size={15} />
@@ -491,8 +550,8 @@ export default function AlertHub({ children }: { children: ReactNode }) {
                 <span data-result={item.level}>{levels[item.level] || item.level}</span>
               </summary>
               <p>{item.message}</p>
-              {item.details?.map(({ label, value }, index) => (
-                <div key={index} className="ah-detail">
+              {item.details?.map(({ label, value }) => (
+                <div key={`${label}:${value}`} className="ah-detail">
                   <small>{label}</small>
                   <b>{value}</b>
                 </div>
@@ -519,6 +578,7 @@ export default function AlertHub({ children }: { children: ReactNode }) {
             </Button>
           )}
         </section>
+        </>
       ) : (
         children
       )}

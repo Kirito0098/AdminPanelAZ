@@ -7,8 +7,9 @@ import type { MonitoringService } from '@/types'
 
 interface ServiceMatrixProps {
   services: MonitoringService[]
+  nodeId: number
   allowLogs?: boolean
-  allowRestart?: boolean
+  restartable: string[]
   onRestart?: (serviceName: string) => void
   restartingName?: string | null
 }
@@ -20,6 +21,7 @@ const SERVICE_STATUS_LABELS: Record<string, string> = {
   activating: 'запускается',
   deactivating: 'останавливается',
   reloading: 'перезагружается',
+  unknown: 'нет данных',
 }
 
 function serviceStatusLabel(status: string) {
@@ -28,8 +30,9 @@ function serviceStatusLabel(status: string) {
 
 export default function ServiceMatrix({
   services,
+  nodeId,
   allowLogs = false,
-  allowRestart = false,
+  restartable,
   onRestart,
   restartingName = null,
 }: ServiceMatrixProps) {
@@ -56,17 +59,20 @@ export default function ServiceMatrix({
             <Badge variant={s.active ? 'success' : 'destructive'} className="mt-1">
               {serviceStatusLabel(s.status)}
             </Badge>
-            {!s.active && allowLogs && (
+            {(s.name.startsWith('wg-quick@') || s.name === 'wireguard') && (
+              <p className="mt-1 text-xs text-muted-foreground">Журнал событий WireGuard недоступен в панели.</p>
+            )}
+            {allowLogs && (
               <Link
-                to={`/monitoring?tab=logs&log=actions&signal=${encodeURIComponent(s.name)}`}
+                to={`/monitoring?tab=logs&log=actions&node=${nodeId}&service=${encodeURIComponent(s.name)}`}
                 state={{ fromMonitoring: true }}
                 className="mt-1 block text-xs text-primary hover:underline"
               >
-                Открыть журнал
+                Перезапуски в журнале действий
               </Link>
             )}
           </div>
-          {allowRestart && onRestart && (
+          {restartable.includes(s.name) && onRestart && (
             <Button
               type="button"
               variant="outline"

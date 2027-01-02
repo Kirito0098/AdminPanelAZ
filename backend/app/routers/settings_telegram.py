@@ -1,7 +1,8 @@
 import logging
+from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.auth import bearer_session_id, require_admin
@@ -243,6 +244,8 @@ def test_admin_notify_event(
                 bot_token=bot_token,
                 actor_username=user.username,
             )
+        telegram_preview.record_delivery(db.get_bind(), user.username, event_key, ok, None,
+                                         test=True, user_id=user.id)
         if ok:
             sent += 1
     if sent == 0:
@@ -274,12 +277,15 @@ def test_noc_report_preview(
     for user in recipients:
         if not user.telegram_id:
             continue
-        if send_noc_report_preview(
+        ok = send_noc_report_preview(
             db,
             period=payload.period,
             telegram_id=user.telegram_id,
             bot_token=bot_token,
-        ):
+        )
+        telegram_preview.record_delivery(db.get_bind(), user.username, payload.period, ok, None,
+                                         test=True, user_id=user.id)
+        if ok:
             sent += 1
     if sent == 0:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Не удалось отправить сообщение в Telegram")
@@ -306,7 +312,10 @@ def test_noc_weekly_image_preview(db: Session = Depends(get_db), admin: User = D
     for user in recipients:
         if not user.telegram_id:
             continue
-        if send_weekly_image_preview(db, telegram_id=user.telegram_id, bot_token=bot_token):
+        ok = send_weekly_image_preview(db, telegram_id=user.telegram_id, bot_token=bot_token)
+        telegram_preview.record_delivery(db.get_bind(), getattr(user, "username", None), "image", ok, None,
+                                         test=True, user_id=user.id)
+        if ok:
             sent += 1
     if sent == 0:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Не удалось отправить изображение в Telegram")
@@ -469,8 +478,12 @@ def update_telegram_relay(
     return response
 
 @router.get("/settings/admin-notify/history")
-def telegram_delivery_log(db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    return telegram_preview.history(db)
+def telegram_delivery_log(
+    db: Session = Depends(get_db), _: User = Depends(require_admin),
+    before_id: int | None = Query(None, ge=1), limit: int = Query(100, ge=1, le=100),
+    result: Literal["", "accepted", "error", "unknown", "test", "suppressed"] = "",
+):
+    return telegram_preview.history(db, before_id=before_id, limit=limit, result=result)
 
 
 @router.post("/settings/admin-notify/preview")
@@ -489,4 +502,5 @@ def telegram_notify_test_self(
 
 @router.post("/settings/telegram/diagnostics")
 def telegram_diagnostics(request: Request, db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    return telegram_preview.diagnostics(db, _telegram_settings_response(db, request), _check_relay_node)
+    root = resolve_request_url_root(request, behind_nginx=get_settings().behind_nginx)
+    return telegram_preview.diagnostics(db, _telegram_settings_response(db, request), _check_relay_node, root=root)

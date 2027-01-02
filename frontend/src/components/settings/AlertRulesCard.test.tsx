@@ -130,6 +130,33 @@ describe('AlertRulesCard: доступность полей', () => {
 })
 
 describe('AlertRulesCard: порог', () => {
+  it('distinguishes zero from absent telemetry and rejects an out-of-range percentage', async () => {
+    api.getAlertMetrics.mockResolvedValueOnce([
+      ...metrics,
+      { id: 'disk_free', label: 'Disk', unit: '%', requires_node: true, vpn_only: true, node_values: { 1: 0 } },
+      { id: 'cpu_sustained', label: 'CPU', unit: '%', requires_node: true, vpn_only: true, node_values: {} },
+    ])
+    api.getNodes.mockResolvedValueOnce([{ ...nodes[0], node_kind: 'vpn' }, { ...nodes[1], node_kind: 'proxy' }])
+    render(<AlertRulesCard />)
+    const templates = await screen.findByRole('combobox') as HTMLSelectElement
+    expect(templates.options[2].disabled).toBe(true)
+    expect(templates.options[3].disabled).toBe(false)
+    fireEvent.change(templates, { target: { value: '2' } })
+    const dialog = await screen.findByRole('dialog')
+    const node = dialog.querySelectorAll('select')[1]
+    expect(Array.from(node.options, o => o.value)).toEqual(['', '1'])
+    fireEvent.change(node, { target: { value: '1' } })
+    const threshold = screen.getAllByRole('spinbutton')[0]
+    fireEvent.change(threshold, { target: { value: '101' } })
+    fireEvent.submit(threshold.closest('form')!)
+    expect(api.createAlertRule).not.toHaveBeenCalled()
+    fireEvent.change(threshold, { target: { value: '10' } })
+    fireEvent.submit(threshold.closest('form')!)
+    await waitFor(() => expect(api.createAlertRule).toHaveBeenCalledWith(
+      expect.objectContaining({ metric: 'disk_free', operator: 'lt', node_id: 1, threshold: 10 }),
+    ))
+  })
+
   it.each([
     ['пустой', ''],
     ['отрицательный', '-5'],

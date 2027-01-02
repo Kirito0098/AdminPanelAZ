@@ -3,8 +3,8 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/compone
 import { Button } from '@/components/ui/button'
 import { Send, CheckCircle2, AlertCircle, MinusCircle, History, RefreshCw } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { telegramDiagnostics, telegramHistory, telegramPreview, telegramTestSelf } from '@/api/client'
-import { formatDateTime } from '@/lib/datetime'
+import { telegramDiagnostics, telegramPreview, telegramTestSelf } from '@/api/client'
+import DeliveryHistory from '@/components/notifications/DeliveryHistory'
 
 type View =
   | { mode: 'history' }
@@ -34,64 +34,11 @@ function useLoad<T>(load: () => Promise<T>) {
   return { value, retry: () => setRun((x) => x + 1), error }
 }
 function DeliveryLog() {
-  const [filter, choose] = useState('all')
-  const { value: rows, error, retry } = useLoad(telegramHistory)
-  const select = (key: string) =>
-    (rows ?? []).filter((r) => key === 'all' || (key === 'error' ? !r.ok : r.test))
-  const filtered = select(filter)
   return (
     <>
       <DialogTitle>История доставки</DialogTitle>
-      <DialogDescription>
-        Последние 100 попыток отправки уведомлений панели и личных тестов. «Принято» означает, что Telegram
-        принял запрос. Прочтение неизвестно.
-      </DialogDescription>
-      <div className="tg-filters">
-        {[
-          ['all', 'Все'],
-          ['error', 'Ошибки'],
-          ['test', 'Тесты'],
-        ].map(([key, label]) => (
-          <Button
-            key={key}
-            size="sm"
-            variant="outline"
-            aria-pressed={filter === key}
-            onClick={() => choose(key)}
-          >
-            {label} · {select(key).length}
-          </Button>
-        ))}
-      </div>
-      <div className="tg-results">
-        {filtered.map((r, i) => (
-          <div key={i}>
-            <div>
-              <b>{r.title}</b>
-              <small>
-                {formatDateTime(r.at)} · {r.who}
-                {r.test ? ' · Тест' : ''}
-              </small>
-            </div>
-            <span data-state={r.ok ? 'ok' : 'error'}>{r.ok ? 'Принято' : 'Ошибка'}</span>
-            {!r.ok && (
-              <p>
-                {r.code === 403
-                  ? 'Проверьте, запустил ли получатель бота и не заблокировал ли его.'
-                  : r.code === 429
-                    ? 'Telegram ограничил частоту отправки. Повторите позже.'
-                    : r.code
-                      ? 'Код Telegram · ' + r.code
-                      : 'Проверьте подключение и доступность бота.'}
-              </p>
-            )}
-          </div>
-        ))}
-        {!filtered.length && <p>{error || (rows ? 'Нет записей по этому фильтру' : 'Загружаем…')}</p>}
-      </div>
-      <Button variant="outline" onClick={retry}>
-        Обновить
-      </Button>
+      <DialogDescription>Уведомления Telegram и личные тесты.</DialogDescription>
+      <DeliveryHistory telegram />
     </>
   )
 }
@@ -187,7 +134,11 @@ function Example({ draft, history }: { draft: Extract<View, { mode: 'preview' }>
   return (
     <>
       <DialogTitle>Пример сообщения</DialogTitle>
-      <DialogDescription>Просмотр без отправки. Тест получит только ваш аккаунт.</DialogDescription>
+      <DialogDescription>
+        {draft.event === 'image'
+          ? 'Пример на вымышленных данных. По кнопке «Тест только мне» вы получите отчёт с данными панели за последние 7 дней.'
+          : 'Просмотр без отправки. Тест получит только ваш аккаунт.'}
+      </DialogDescription>
       {!value ? (
         <>
           <p>{error || 'Готовим пример…'}</p>

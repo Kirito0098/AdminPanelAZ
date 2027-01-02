@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
 
 from sqlalchemy.orm import Session
 
@@ -12,7 +13,7 @@ from app.schemas import MonitoringNodeSummary, NocIncidentItem
 from app.services.monitoring_journal import Feed, client_signals, reconcile
 from app.services.alert_rules import format_rule_condition
 from app.services.monitoring_overview import _build_node_summary, _collect_nodes_monitoring_data
-from app.services.node_manager import _resolve_active_node, is_vpn_node, node_metadata_dict
+from app.services.node_manager import is_vpn_node, node_metadata_dict
 from app.services.node_remote_cache import (
     FEDERATED_OVERVIEW_CACHE_KEY,
     get_cached_monitoring_overview,
@@ -29,7 +30,7 @@ _ALERT_WINDOW_DAYS = 7
 _CIDR_WINDOW_HOURS = 48
 # Отдельный ключ: роутер мониторинга под FEDERATED_OVERVIEW_CACHE_KEY кэширует
 # MonitoringOverview (у scope=all поле services пустое), а инцидентам нужны сервисы
-# активного узла. TTL и сборщик — те же, что у обзора.
+# каждого VPN-узла. TTL и сборщик — те же, что у обзора.
 _NOC_INCIDENTS_OVERVIEW_CACHE_KEY = f"{FEDERATED_OVERVIEW_CACHE_KEY}:noc-incidents"
 
 
@@ -99,10 +100,11 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> Feed:
             lambda: _collect_nodes_monitoring_data(db),
             share_build=True,
         )
-        summary_by_id = {payload["node"].id: _build_node_summary(payload) for payload in payloads}
-    except Exception:
+        by_id = {payload["node"].id: payload for payload in payloads}
+        summary_by_id = {key: _build_node_summary(payload) for key, payload in by_id.items()}
+    except Exception:  # noqa: BLE001 - unrelated signals remain available without telemetry
         logger.exception("noc incidents: node monitoring collect failed")
-        payloads = []
+        by_id = {}
         summary_by_id = {}
 
     for node in nodes:
@@ -154,27 +156,27 @@ def build_noc_incidents(db: Session, *, limit: int = 20) -> Feed:
                     )
                 )
 
-    try:
-        active = _resolve_active_node(db)  # covers all nodes: the node a tab shows does not matter
-        active_payload = next((p for p in payloads if p["node"].id == active.id), None)
-        if active_payload is not None:
-            for service in active_payload["services"]:
-                if service.active:
-                    recovered.add(f"service_down:{active.id}:{service.name}")
-                    continue
-                name = service.name or "unknown"
+        if status != NodeStatus.online.value or not summary or error or not is_vpn_node(node):
+            continue
+        for service in by_id[node.id]["services"]:
+            name = service.name
+            if not name:
+                continue
+            key = f"service_down:{node.id}:{name}"
+            if service.active and service.status == "active":
+                recovered.add(key)
+            elif not service.active and service.status in {"inactive", "failed"}:
+                query = urlencode({"tab": "services", "node": node.id, "service": name})
                 items.append(
                     NocIncidentItem(
-                        id=f"service_down:{active.id}:{name}",
+                        id=key,
                         kind="service_down",
                         severity="warning",
                         title=f"Служба неактивна: {name}",
-                        detail=f"Узел: {active.name}",
-                        href="/monitoring?tab=services",
+                        detail=f"Узел: {node.name}",
+                        href=f"/monitoring?{query}",
                     )
                 )
-    except Exception:
-        logger.exception("noc incidents: active node services check failed")
 
     cidr_since = now - timedelta(hours=_CIDR_WINDOW_HOURS)
     cidr_rows = (

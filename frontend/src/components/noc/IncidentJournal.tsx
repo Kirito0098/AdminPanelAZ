@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, ChevronRight, History, Search, X } from 'lucide-react'
 import {
   ApiError, changeIncident, getIncident, getIncidentHistory,
@@ -24,38 +25,56 @@ function Status({ row }: { row: IncidentTicket }) {
   return <span className="ij-status" data-status={ticketStatus(row)}>{ticketStatus(row)}</span>
 }
 
-function Details({ id, refresh, note, setNote, writing, setWriting }: {
+function Details({ id, refresh, note, setNote, writing, setWriting, close }: {
   id: number
   refresh: () => void
   note: string
   setNote: (value: string) => void
   writing: boolean
   setWriting: (value: boolean) => void
+  close: () => void
 }) {
   const [row, setRow] = useState<IncidentDetails>()
   const [loading, setLoading] = useState(false)
   const busy = loading || writing
+  const [conflict, setConflict] = useState<'stale' | 'refreshed'>()
+  const blocked = busy || conflict === 'stale'
   const [error, setError] = useState('')
+  const notice = useRef<HTMLDivElement>(null)
   const [attempt, retry] = useState(0)
+  useLayoutEffect(() => {
+    if (busy) return
+    const target = notice.current
+    if (!target) return
+    const dialog = target.closest('dialog')
+    if (dialog) dialog.scrollTop = 0
+    target.focus({ preventScroll: true })
+  }, [busy, error, conflict])
   useEffect(() => {
     let current = true
     setLoading(true)
     setError('')
     void getIncident(id)
-      .then(data => { if (current) setRow(data) })
+      .then(data => {
+        if (!current) return
+        setRow(data)
+        setConflict(previous => previous === 'stale' ? 'refreshed' : undefined)
+      })
       .catch(() => { if (current) setError('Не удалось загрузить инцидент') })
       .finally(() => { if (current) setLoading(false) })
     return () => { current = false }
   }, [id, attempt])
   async function change(action: IncidentAction, text = '') {
-    if (!row || busy) return
+    if (!row || blocked) return
     setWriting(true)
+    setConflict(undefined)
     setError('')
     try {
       setRow(await changeIncident(row, action, text))
       if (action === 'comment') setNote('')
       refresh()
     } catch (e) {
+      if (e instanceof ApiError && e.status === 409) setConflict('stale')
       setError(e instanceof ApiError ? e.message : 'Изменение не сохранено')
     } finally {
       setWriting(false)
@@ -63,18 +82,27 @@ function Details({ id, refresh, note, setNote, writing, setWriting }: {
   }
 
   return <div className="ij-detail">
-    {error && <p role="alert">{error} <button type="button" onClick={() => retry(n => n + 1)}>Обновить</button></p>}
-    {!row && !error && <p role="status">Загрузка…</p>}
+    {error && <div ref={notice} tabIndex={-1} role="alert" className="ij-notice">
+      {error} {note.trim() && 'Черновик сохранён в карточке.'}
+      <button type="button" disabled={busy} onClick={() => retry(n => n + 1)}>Обновить</button>
+    </div>}
+    {conflict === 'refreshed' && <div ref={notice} tabIndex={-1} role="status" className="ij-notice">
+      Карточка обновлена. Проверьте историю и при необходимости повторите действие.
+    </div>}
+    {(!row || loading) && !error && <p role="status">Загрузка…</p>}
     {row && <>
       <div className="ij-line"><Status row={row} /></div>
       <h2>{row.title}</h2><p>{row.detail}</p>
+      {row.kind === 'service_down' && row.href?.startsWith('/monitoring?tab=services&node=') && (
+        <ServiceLink href={row.href} disabled={blocked || !!note.trim()} close={close} />
+      )}
       <dl>
         <div><dt>Начало</dt><dd>{formatDateTime(row.opened_at)}</dd></div>
         <div><dt>{row.resolved_at ? 'Решён' : 'Статус'}</dt>
           <dd>{row.resolved_at ? formatDateTime(row.resolved_at) : ticketStatus(row)}</dd></div>
         <div><dt>{row.resolved_at ? 'До решения' : 'Прошло'}</dt><dd>{elapsed(row)}</dd></div>
       </dl>
-      <fieldset disabled={busy} className="ij-actions">
+      <fieldset disabled={blocked} className="ij-actions">
         <label>Ответственный
           <select value={row.assignee ?? ''} disabled={!!row.resolved_at} onChange={e => void change('assign', e.target.value)}>
             <option value="">Не назначен</option>
@@ -94,10 +122,18 @@ function Details({ id, refresh, note, setNote, writing, setWriting }: {
       <form onSubmit={e => { e.preventDefault(); void change('comment', note) }}>
         <input placeholder="Добавить комментарий" aria-label="Комментарий" value={note} maxLength={1000}
           disabled={busy} onChange={e => setNote(e.target.value)} />
-        <button disabled={busy || !note.trim()}>Добавить</button>
+        <button disabled={blocked || !note.trim()}>Добавить</button>
       </form>
     </>}
   </div>
+}
+
+function ServiceLink({ href, disabled, close }: { href: string; disabled: boolean; close: () => void }) {
+  const navigate = useNavigate()
+  return <button type="button" className="ij-primary" disabled={disabled} onClick={() => {
+    close()
+    navigate(href, { state: { fromMonitoring: true } })
+  }}>Проверить службу</button>
 }
 
 interface JournalProps {
@@ -113,6 +149,8 @@ export default function IncidentJournal({ initial, close, refresh }: JournalProp
   const [writing, setWriting] = useState(false)
   const [leaving, setLeaving] = useState<'list' | 'close'>()
   const listTop = useRef(0)
+  const returnId = useRef<number | null>(null)
+  const resumeDraft = useRef(false)
   function leave(target: 'list' | 'close', discard = false) {
     if (writing) return
     if (!discard && note.trim()) {
@@ -121,8 +159,11 @@ export default function IncidentJournal({ initial, close, refresh }: JournalProp
     }
     setLeaving(undefined)
     setNote('')
-    if (target === 'list') pick(null)
-    else close()
+    if (target === 'list') {
+      returnId.current = id
+      setPage(undefined)
+      pick(null)
+    } else close()
   }
   const [filter, setFilter] = useState('all')
   const [query, search] = useState('')
@@ -130,14 +171,33 @@ export default function IncidentJournal({ initial, close, refresh }: JournalProp
   const [page, setPage] = useState<{items: IncidentTicket[]; total: number}>()
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current!
     el.showModal()
     return () => el.close()
   }, [])
   useLayoutEffect(() => {
-    if (ref.current) ref.current.scrollTop = id === null && page ? listTop.current : 0
-  }, [id, page])
+    const el = ref.current!
+    if (leaving) {
+      resumeDraft.current = true
+      el.scrollTop = 0
+      el.querySelector<HTMLButtonElement>('.ij-continue')?.focus()
+    } else if (id !== null) {
+      if (!resumeDraft.current) el.scrollTop = 0
+      el.querySelector<HTMLElement>(resumeDraft.current ? 'form input' : 'header button')?.focus()
+      resumeDraft.current = false
+    } else {
+      resumeDraft.current = false
+      if (returnId.current !== null && (page || failed)) {
+        const row = el.querySelector<HTMLButtonElement>(`[data-incident="${returnId.current}"]`)
+        const fallback = el.querySelector<HTMLElement>(failed ? '.ij-list button' : '.ij-tools input')
+        el.scrollTop = listTop.current
+        const target = row ?? fallback
+        target?.focus()
+        returnId.current = null
+      }
+    }
+  }, [id, leaving, page, failed])
   useEffect(() => {
     if (id !== null) return
     let current = true
@@ -155,10 +215,20 @@ export default function IncidentJournal({ initial, close, refresh }: JournalProp
     return () => { current = false; clearTimeout(timeout) }
   }, [id, query, filter, offset, attempt])
 
-  return createPortal(<dialog className="ij" ref={ref} aria-label="Журнал инцидентов" onCancel={event => {
+  function dismiss() {
+    if (leaving) setLeaving(undefined)
+    else leave('close')
+  }
+
+  return createPortal(<dialog className="ij" ref={ref} aria-label="Журнал инцидентов"
+    onCancel={event => { event.preventDefault(); dismiss() }}
+    onKeyDown={event => {
+      // Repeated native dialog cancel events need not be cancelable in Chrome.
+      if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented) return
+      if (event.target instanceof HTMLInputElement && event.target.type === 'search' && event.target.value) return
       event.preventDefault()
-      if (leaving) setLeaving(undefined)
-      else leave('close')
+      event.stopPropagation()
+      if (!event.repeat) dismiss()
     }}
     onClick={e => { if (e.target === ref.current && !leaving) leave('close') }}>
     <section>
@@ -169,11 +239,11 @@ export default function IncidentJournal({ initial, close, refresh }: JournalProp
       </header>
       {leaving && <div className="ij-discard" role="alert">
         <p>Комментарий ещё не отправлен. Удалить черновик?</p>
-        <button type="button" onClick={() => setLeaving(undefined)}>Продолжить ввод</button>
+        <button type="button" className="ij-continue" onClick={() => setLeaving(undefined)}>Продолжить ввод</button>
         <button type="button" onClick={() => leave(leaving, true)}>Удалить черновик</button>
       </div>}
       {id ? <div hidden={!!leaving}><Details id={id} refresh={refresh} note={note} setNote={setNote}
-        writing={writing} setWriting={setWriting}/></div> : <>
+        writing={writing} setWriting={setWriting} close={close}/></div> : <>
         <div className="ij-tools">
           <label><Search size={16}/><input type="search" aria-label="Поиск инцидентов"
             placeholder="Узел, клиент, номер или ответственный" value={query} maxLength={128}
@@ -189,7 +259,7 @@ export default function IncidentJournal({ initial, close, refresh }: JournalProp
         <div className="ij-list">
           {failed && <p role="alert">Не удалось загрузить журнал. <button onClick={() => retry(n => n + 1)}>Повторить</button></p>}
           {!failed && !page && <p role="status">Загрузка…</p>}
-          {page?.items.map(r => <button key={r.id} onClick={() => { listTop.current = ref.current?.scrollTop ?? 0; pick(r.id) }}>
+          {page?.items.map(r => <button key={r.id} data-incident={r.id} onClick={() => { listTop.current = ref.current?.scrollTop ?? 0; pick(r.id) }}>
             <div><small>№{r.id} · {formatDateTime(r.opened_at)}</small><b>{r.title}</b><small>{r.detail}</small></div>
             <div><Status row={r}/><small>{r.assignee || 'Не назначен'} · {elapsed(r)}</small></div>
             <ChevronRight size={16}/>

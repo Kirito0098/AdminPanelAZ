@@ -177,3 +177,74 @@ def test_noc_report_env_cron_is_caught_up(monkeypatch):
     run.tick(9, 6, 0)
 
     assert run.sent == [("daily", "09:05")]
+
+
+def test_missing_period_samples_do_not_reuse_latest_snapshot():
+    summary = {"nodes": [{"node_id": 1, "cpu_percent": 98, "memory_percent": 75}]}
+    noc_report._enrich_summary_with_period_resource_averages(summary, stats_by_node={})
+    assert summary["nodes"][0]["cpu_percent"] is summary["nodes"][0]["memory_percent"] is None
+
+
+def test_weekly_preview_and_scheduler_render_identical_private_photo(db, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from app.routers import settings_telegram
+
+    run = _Scheduler(monkeypatch, weekly=True)
+    run.settings.noc_report_weekly_image_enabled = True
+    run.settings.noc_report_weekly_image_tg_enabled = True
+    run.user.telegram_id = "1234"
+    enabled = SimpleNamespace(is_enabled=lambda _: True)
+    for module in (settings_telegram, noc_report):
+        monkeypatch.setattr(module, "get_feature_service", lambda: enabled)
+        monkeypatch.setattr(module, "_get_setting", lambda db, key, *args: "true" if key.endswith("enabled") else "token")
+    monkeypatch.setattr(settings_telegram, "_notify_recipients_for_tests", lambda *_: [run.user])
+    monkeypatch.setattr(noc_report, "get_settings", lambda: run.settings)
+    monkeypatch.setattr(noc_report, "resolve_notify_timezone", lambda **_: "UTC")
+    end = datetime(2026, 12, 7, 9, tzinfo=timezone.utc)
+    report = {
+        "period": {"start": end - timedelta(days=7), "end": end},
+        "summary": {"nodes": [{"name": "Узел" * 50, "status": "online"}]},
+        "cidr_failures": [{"status": "error", "error": "private"}],
+    }
+    monkeypatch.setattr(noc_report, "build_weekly_report_data", lambda *args, **kwargs: report)
+    photos = []
+
+    def capture(token, chat, path, *, caption, **kwargs):
+        assert chat == run.user.telegram_id
+        assert 0 < len(caption) < 1024 and "private" not in caption and token not in caption
+        photos.append((Path(path).read_bytes(), Path(path)))
+        return True
+
+    monkeypatch.setattr(noc_report, "send_tg_photo", capture)
+    settings_telegram.test_noc_weekly_image_preview(db, run.user)
+    report["cidr_failures"][0]["error"] = "different private detail"
+    run.tick(9, 0)
+    run.tick(9, 1)
+    assert len(photos) == 2
+    assert photos[0][0].startswith(b"\x89PNG") and photos[0][0] == photos[1][0]
+    assert not any(path.exists() for _, path in photos)
+
+
+def test_weekly_example_does_not_read_panel_metrics_even_without_fonts(db, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import noc_report_image, telegram_preview
+
+    admin = SimpleNamespace(username="admin", telegram_id="987654321")
+    monkeypatch.setattr(telegram_preview, "_require_enabled", lambda: None)
+    monkeypatch.setattr(telegram_preview, "_get_setting", lambda *_: "secret-token")
+    monkeypatch.setattr(noc_report, "build_noc_report_data", lambda *a, **kw: pytest.fail("live metrics"))
+    monkeypatch.setattr(noc_report, "send_weekly_image_preview", lambda *a, **kw: pytest.fail("unexpected send"))
+    example = telegram_preview.preview(db, admin, "image")
+    assert example["image"].startswith("iVBOR")
+
+    def missing_font(*args, **kwargs):
+        raise RuntimeError("no font")
+
+    monkeypatch.setattr(noc_report_image, "load_image_font", missing_font)
+    fallback = telegram_preview.preview(db, admin, "image")
+    assert fallback["image"] is None and "294" in fallback["text"]
+    for response in (example, fallback):
+        assert admin.telegram_id not in str(response) and "secret-token" not in str(response)

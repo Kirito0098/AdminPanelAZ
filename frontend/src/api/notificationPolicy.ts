@@ -28,6 +28,13 @@ export interface DeliveryReport {
   pending: { node_id: number; repeat: number; everyone: number; stage: number }[]
 }
 const base = '/notifications/policy'
+export function previewDeliveryPolicy(event: string, ruleId?: number, source = 'host') {
+  const query = new URLSearchParams({ event })
+  if (ruleId != null) query.set('rule_id', String(ruleId))
+  else if (source === 'backend') query.set('backend_cpu', 'true')
+  else if (source !== 'host') query.set('node_id', source)
+  return apiFetch<{ reason: string | null; recipients: number }>(`${base}/preview?${query}`, { cache: 'no-store' })
+}
 export const getDeliveryPolicy = () => apiFetch<DeliveryReport>(base)
 export const saveDeliveryPolicy = (policy: DeliveryPolicy, revision: number) =>
   apiFetch<DeliveryReport>(base, { method: 'PUT', body: JSON.stringify({ policy, revision }) })

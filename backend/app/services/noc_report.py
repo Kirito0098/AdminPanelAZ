@@ -291,6 +291,8 @@ def _enrich_summary_with_period_resource_averages(
     for node in summary.get("nodes") or []:
         node_id = int(node.get("node_id") or 0)
         stats = stats_by_node.get(node_id)
+        # A latest sample outside the requested window is not a period average.
+        node["cpu_percent"] = node["memory_percent"] = None
         if not stats:
             continue
         for avg_key, peak_key, node_avg_key, node_peak_key, avg_bucket, peak_bucket in (
@@ -685,6 +687,9 @@ def build_weekly_report_data(
         until=until,
         top_clients_limit=limit,
     )
+    features = get_feature_service()
+    report["summary"]["openvpn_enabled"] = features.is_enabled("openvpn")
+    report["summary"]["wireguard_enabled"] = features.is_enabled("wireguard") or features.is_enabled("amneziawg")
     return {
         "period": {"start": since, "end": until},
         "summary": report["summary"],
@@ -704,6 +709,49 @@ def generate_weekly_image_bytes(db: Session, *, since: datetime | None = None, u
     return generate_weekly_image(report_data)
 
 
+def weekly_image_example() -> tuple[str, bytes | None]:
+    """Local UI example only: no node, client, incident or delivery data from the installation."""
+    end = datetime(2026, 12, 14, 9, tzinfo=timezone.utc)
+    start = end - timedelta(days=7)
+    gb = 1024**3
+    summary = {
+        "nodes_online": 1, "nodes_total": 2, "awg2_enabled": True,
+        "period_traffic_bytes": 294 * gb, "total_traffic_bytes": 1750 * gb,
+        "traffic_delta_pct": "+5%",
+        "nodes": [
+            {"node_id": 1, "name": "Север", "status": "online", "period_traffic_bytes": 214 * gb, "traffic_bytes": 1350 * gb},
+            {"node_id": 2, "name": "Запад", "status": "offline", "period_traffic_bytes": 80 * gb, "traffic_bytes": 400 * gb},
+        ],
+    }
+    _enrich_summary_with_period_resource_averages(summary, stats_by_node={
+        1: {"cpu_percent": 32, "cpu_peak": 91, "memory_percent": 46, "memory_peak": 67, "disk_percent": 38, "disk_peak": 41},
+        2: {"cpu_percent": 18, "cpu_peak": 42, "memory_percent": 30, "memory_peak": 39, "disk_percent": 24, "disk_peak": 27},
+    })
+    _enrich_summary_with_connections(summary, stats_by_node={
+        1: {"openvpn": 8, "openvpn_peak": 14, "wireguard": 16, "wireguard_peak": 30, "amneziawg2": 4, "amneziawg2_peak": 7},
+        2: {"openvpn": 2, "openvpn_peak": 4, "wireguard": 5, "wireguard_peak": 9, "amneziawg2": 1, "amneziawg2_peak": 3},
+    }, fleet_peaks={"openvpn": 16, "wireguard": 36, "amneziawg2": 9})
+    data = {
+        "period": {"start": start, "end": end}, "summary": summary, "compare_label": "к прошлой неделе",
+        "traffic_limit": {"blocks_in_period": 2, "blocked_now": 1},
+        "incidents": [{"name": "Нагрузка CPU", "condition": "Север · CPU выше 90%", "last_triggered_at": end - timedelta(hours=5)}],
+        "cidr_failures": [],
+        "top_clients": [
+            {"common_name": name, "traffic_bytes": amount * gb}
+            for name, amount in (("Ноутбук", 92), ("Планшет", 64), ("Телефон", 38))
+        ],
+    }
+    try:
+        from app.services.noc_report_image import generate_weekly_image
+
+        return "Демонстрационные данные", generate_weekly_image(data)
+    except (ImportError, OSError, RuntimeError):
+        logger.warning("Weekly example PNG unavailable; using text instead")
+        return format_noc_report_message(
+            {**data, "period": "weekly", "period_start": start, "period_end": end}, client_timezone="UTC"
+        ), None
+
+
 def send_weekly_image_report(
     db: Session,
     *,
@@ -719,8 +767,8 @@ def send_weekly_image_report(
     image_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-            tmp.write(generate_weekly_image_bytes(db, since=since, until=until))
             image_path = Path(tmp.name)
+            tmp.write(generate_weekly_image_bytes(db, since=since, until=until))
 
         result: dict = {
             "status": "generated",
@@ -757,7 +805,7 @@ def send_weekly_image_report(
             return result
 
         when = format_notify_when(resolve_notify_timezone(users=target_users))
-        caption = f"📊 <b>NOC weekly</b>\n🕐 {when}"
+        caption = f"📊 <b>Недельный отчёт · 7 дней</b>\n🕐 {when}"
         filename = f"noc-weekly-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}.png"
         sent = 0
         for user in target_users:
@@ -864,15 +912,15 @@ def send_weekly_image_preview(
     image_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
-            tmp.write(generate_weekly_image_bytes(db))
             image_path = Path(tmp.name)
+            tmp.write(generate_weekly_image_bytes(db))
         recipient = (
             db.query(User)
             .filter(User.telegram_id == str(telegram_id).strip())
             .first()
         )
         when = format_notify_when(resolve_notify_timezone(user=recipient))
-        caption = f"📊 <b>NOC weekly (предпросмотр)</b>\n🕐 {when}"
+        caption = f"📊 <b>Недельный отчёт · 7 дней (предпросмотр)</b>\n🕐 {when}"
         filename = f"noc-weekly-preview-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}.png"
         return send_tg_photo(
             bot_token,

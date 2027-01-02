@@ -196,7 +196,7 @@ def evaluate(data: dict, event: str, node_id: int | None, target: str | None, no
     p = Policy(**data.get("policy", {}))
     jobs = data.setdefault("pending", {})
     key = str(node_id)
-    if event == "node_online":
+    if event == "node_online" and not reminder:
         jobs.pop(key, None)
     elif event == "node_offline" and node_id and p.enabled and p.escalate and not reminder:
         jobs.setdefault(key, dict(node_id=node_id, repeat=now + p.repeat * 60, everyone=now + p.everyone * 60, stage=0))
@@ -235,6 +235,55 @@ def evaluate(data: dict, event: str, node_id: int | None, target: str | None, no
     return not reason
 
 
+def preview(
+    db: Session, event: Literal["high_cpu", "high_ram", "alert_rule"], rule_id: int | None,
+    *, node_id: int | None = None, backend_cpu: bool = False,
+) -> dict:
+    """Evaluate an isolated copy: no quota reservation, delivery, reminders or history writes."""
+    from app.models import AlertRule
+    from app.services.admin_notify import resource_cooldown_active
+    from app.services.app_setting_store import _get_setting
+    from app.services.node_manager import is_vpn_node
+    from app.services.telegram_recipients import filter_notify_recipients
+
+    target = None
+    if backend_cpu and (event != "high_cpu" or node_id is not None):
+        raise HTTPException(422, "Для процесса панели доступен только CPU")
+    if event == "alert_rule":
+        rule = db.get(AlertRule, rule_id) if rule_id is not None else None
+        if rule is None:
+            raise HTTPException(404, "Правило удалено или недоступно")
+        node_id, target = rule.node_id, rule.name
+    else:
+        if node_id is not None:
+            node = db.get(Node, node_id)
+            if not node or not is_vpn_node(node):
+                raise HTTPException(404, "VPN-узел недоступен")
+        source = "node" if node_id is not None else "panel_host"
+        metric_source = "panel_backend_cpu" if backend_cpu else f"{source}_{event.removeprefix('high_')}"
+        if resource_cooldown_active(db, event, node_id, metric_source):
+            return {"reason": "cooldown", "recipients": 0}
+    data = read(db)
+    allowed = evaluate(data, event, node_id, target, stamp())
+    users = db.query(User).filter(User.role == UserRole.admin, User.is_active.is_(True), User.telegram_id.isnot(None))
+    recipients = filter_notify_recipients(
+        [user for user in users if (user.telegram_id or "").strip() and user.has_tg_notify_event(event)],
+        lambda key, default="": _get_setting(db, key, default),
+    )
+    return {"reason": None if allowed else data["history"][0]["reason"], "recipients": len(recipients)}
+
+
+def retry_allowed(db: Session, event: str, node_id: int | None, target: str | None) -> bool:
+    """The caller owns the transaction and verifies eligibility before reserving a retry."""
+    if event not in EVENTS:
+        return True
+    data = read(db, lock=True)
+    if not evaluate(data, event, node_id, target, stamp(), reminder=True):
+        return False
+    save(db, data)
+    return True
+
+
 def admit(db: Session, event: str, node_id: int | None, target: str | None, *, own: bool) -> bool:
     if event not in EVENTS:
         return True
@@ -244,6 +293,10 @@ def admit(db: Session, event: str, node_id: int | None, target: str | None, *, o
     data = read(db, lock=True)
     allowed = evaluate(data, event, node_id, target, stamp())
     save(db, data)
+    if not allowed:
+        from app.services.notification_delivery import suppressed
+
+        suppressed(db, event, node_id, data["history"][0]["reason"])
     if own:
         db.commit()
     return allowed

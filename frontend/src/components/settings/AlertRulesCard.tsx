@@ -20,7 +20,7 @@ import { useNotifications } from '@/context/NotificationContext'
 import { formatDateTime } from '@/lib/datetime'
 import type { AlertMetricInfo, AlertRule, Node } from '@/types'
 
-const MAX_THRESHOLD = 1_000_000_000
+import { integerMetric, measuredMetric, metricMax, metricUnit } from './alertMetrics'
 
 const OPERATORS = [
   { id: 'gt', label: '>', name: 'больше' },
@@ -34,12 +34,22 @@ const COOLDOWN_PRESETS = [15, 30, 60, 120] as const
 
 const templates = [
   ['node_offline_seconds','Узел недоступен','gte','180'],
+  ['cpu_sustained','Высокая нагрузка CPU за 5 минут','gt','90'],
+  ['disk_free','Мало места на диске','lt','10'],
+  ['ha_error','Ошибка синхронизации HA','gte','1'],
+  ['cert_days','Истекает сертификат','lte','14'],
+  ['proxy_offline','Прокси недоступен','gte','1'],
+  ['connections_drop','Спад подключений за 5 минут','gt','50'],
   ['traffic_collector_lag_seconds','Остановлен сбор трафика','gt','300'],
-  ['nodes_offline','Недоступные узлы','gte','1'],
-  ['ovpn_online_total','Много подключений OpenVPN','gt','50'],
-  ['wg_online_total','Много подключений WireGuard','gt','50'],
-  ['awg2_online_total','Много подключений AWG 2.0','gt','50'],
+  ['backup_age','Нет свежей резервной копии','gt','24'],
 ]
+
+function reading(info: AlertMetricInfo | undefined, nodeId: string, explain = false) {
+  if (!info || !measuredMetric(info.id) || (info.requires_node && !nodeId)) return ''
+  const value = info.requires_node ? info.node_values?.[nodeId] : info.value
+  if (value == null) return explain ? 'Нет замера. Правило не срабатывает и не закрывает тревогу.' : 'Нет замера'
+  return `Замер: ${value.toLocaleString('ru-RU', { maximumFractionDigits: 2 })} ${info.unit ?? metricUnit(info.id)}`
+}
 
 export default function AlertRulesCard({ readonly = false }: { readonly?: boolean }) {
   const { success, error: notifyError } = useNotifications()
@@ -86,6 +96,8 @@ export default function AlertRulesCard({ readonly = false }: { readonly?: boolea
     show(true)
   }
   const selectedMetric = useMemo(() => metrics.find((item) => item.id === metric), [metrics, metric])
+  const measurement = reading(selectedMetric, nodeId, true)
+  const eligibleNodes = nodes.filter(n => n.id != null && (!selectedMetric?.vpn_only || n.node_kind === 'vpn'))
 
   const enabledCount = useMemo(() => rules.filter((r) => r.enabled).length, [rules])
 
@@ -109,11 +121,10 @@ export default function AlertRulesCard({ readonly = false }: { readonly?: boolea
     } catch (err) {
       const message = err instanceof ApiError ? err.message : 'Не удалось загрузить правила уведомлений'
       setLoadError(message)
-      notifyError(message)
     } finally {
       setLoading(false)
     }
-  }, [notifyError])
+  }, [])
 
   useEffect(() => {
     void loadData()
@@ -128,9 +139,7 @@ export default function AlertRulesCard({ readonly = false }: { readonly?: boolea
 
   const handleMetricChange = (value: string) => {
     setMetric(value)
-    if (!metrics.find((item) => item.id === value)?.requires_node) {
-      setNodeId('')
-    }
+    setNodeId('')
   }
 
   const handleSave = async (e: FormEvent) => {
@@ -140,7 +149,7 @@ export default function AlertRulesCard({ readonly = false }: { readonly?: boolea
       notifyError('Укажите название правила')
       return
     }
-    if (selectedMetric?.requires_node && !nodeId) {
+    if (selectedMetric?.requires_node && !eligibleNodes.some(n => String(n.id) === nodeId)) {
       notifyError('Выберите узел для этой метрики')
       return
     }
@@ -149,8 +158,8 @@ export default function AlertRulesCard({ readonly = false }: { readonly?: boolea
       return
     }
     const thresholdValue = threshold.trim() === '' ? Number.NaN : Number(threshold)
-    if (!(thresholdValue >= 0 && thresholdValue <= MAX_THRESHOLD)) {
-      notifyError('Порог: число от 0 до 1 000 000 000')
+    if (!(thresholdValue >= 0 && thresholdValue <= metricMax(metric)) || (integerMetric(metric) && !Number.isInteger(thresholdValue))) {
+      notifyError(`Порог: ${integerMetric(metric) ? 'целое число' : 'число'} от 0 до ${metricMax(metric).toLocaleString('ru-RU')}`)
       return
     }
     setSaving(true)
@@ -218,22 +227,29 @@ export default function AlertRulesCard({ readonly = false }: { readonly?: boolea
   if (loadError) return <SettingsAlert variant="danger" title="Не удалось загрузить правила уведомлений">
     <p>{loadError}</p><Button variant="outline" onClick={() => void loadData()}>Повторить</Button>
   </SettingsAlert>
-  const available = templates.filter(([id]) => metrics.some(m => m.id===id))
   return <div className="rnotify">
     <ConfirmDialogHost dialogProps={dialogProps}/>
     <section>
       <div className="ah-line"><h2><BellRing/>Дополнительные правила · {enabledCount} из {rules.length}</h2>
-        {!!available.length && <select aria-label="Шаблоны правил" className="ah-templates" disabled={readonly || saving} value=""
-          onChange={e => create(available[+e.target.value])}>
+        <select aria-label="Шаблоны правил" className="ah-templates" disabled={readonly || saving} value=""
+          onChange={e => create(templates[+e.target.value])}>
           <option value="" disabled>Из шаблона</option>
-          {available.map(([id,label,op,value],i) => <option key={id} value={i}>{label} {operatorLabel(op)} {value}</option>)}
-        </select>}
+          {templates.map(([id,label,op,value],i) => {
+            const info = metrics.find(m => m.id === id)
+            const missing = !info ? 'Недоступно в API' : measuredMetric(id) && (info.requires_node
+              ? !Object.keys(info.node_values ?? {}).length : info.value == null) ? 'Нет замера' : ''
+            return <option key={id} value={i} disabled={!!missing}>
+              {label} {operatorLabel(op)} {value} {metricUnit(id)}{missing && ` · ${missing}`}
+            </option>
+          })}
+        </select>
         <Button disabled={readonly || saving || !metrics.length} onClick={() => create()}><Plus size={15}/>Новое правило</Button>
       </div>
       {!rules.length && <small>Пока нет своих правил</small>}
       {rules.map(rule => <div key={rule.id} className="rnotify-rule" data-enabled={rule.enabled}>
         <div><b>{rule.name}</b>
-          <small>{nodeLabel(rule.node_id) || 'Панель и сеть'} · {metricLabel(rule.metric)} {operatorLabel(rule.operator)} {rule.threshold}</small>
+          <small>{nodeLabel(rule.node_id) || 'Панель и сеть'} · {metricLabel(rule.metric)} {operatorLabel(rule.operator)} {rule.threshold} {metricUnit(rule.metric)}</small>
+          {measuredMetric(rule.metric) && <small>{reading(metrics.find(m => m.id === rule.metric), String(rule.node_id ?? ''))}</small>}
           {rule.last_triggered_at && <small>Сработало {formatDateTime(rule.last_triggered_at)}
             {rule.enabled && rule.active_since ? ' · Условие активно' : rule.resolved_at ? ' · Восстановлено '+formatDateTime(rule.resolved_at) : ''}</small>}
         </div>
@@ -254,20 +270,21 @@ export default function AlertRulesCard({ readonly = false }: { readonly?: boolea
             {metrics.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
           </select></label>
           {selectedMetric?.requires_node && <label>Узел<select value={nodeId} onChange={e => setNodeId(e.target.value)}>
-            <option value="">Выберите узел</option>{nodes.filter(n => n.id!=null).map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
+            <option value="">Выберите узел</option>{eligibleNodes.map(n => <option key={n.id} value={n.id}>{n.name}{selectedMetric.vpn_only && selectedMetric.node_values?.[String(n.id)] == null && ' · Нет замера'}</option>)}
           </select></label>}
+          {measurement && <small>{measurement}</small>}
           <div className="rnotify-options" role="group" aria-label="Условие">
             {OPERATORS.map(option => <button key={option.id} type="button" aria-label={option.name} aria-pressed={operator===option.id}
               onClick={() => setOperator(option.id)}>{option.label}</button>)}
           </div>
           <div className="rnotify-pair">
-            <label>Порог<input type="number" step="any" min={0} max={MAX_THRESHOLD} value={threshold} onChange={e => setThreshold(e.target.value)}/></label>
+            <label>Порог{metricUnit(metric) && `, ${metricUnit(metric)}`}<input type="number" step={integerMetric(metric) ? 1 : 'any'} min={0} max={metricMax(metric)} value={threshold} onChange={e => setThreshold(e.target.value)}/></label>
             <label>Пауза повтора, мин<input type="number" min={1} max={1440} value={cooldownMinutes || ''} onChange={e => setCooldownMinutes(+e.target.value)}/></label>
           </div>
           <div className="rnotify-options" role="group" aria-label="Пауза между повторами">
             {COOLDOWN_PRESETS.map(n => <button key={n} type="button" aria-pressed={cooldownMinutes===n} onClick={() => setCooldownMinutes(n)}>{n} мин</button>)}
           </div>
-          <small>{metricLabel(metric)} {operatorLabel(operator)} {threshold || '—'} · повтор через {cooldownMinutes || '—'} мин</small>
+          <small>{metricLabel(metric)} {operatorLabel(operator)} {threshold || '—'} {metricUnit(metric)} · повтор через {cooldownMinutes || '—'} мин</small>
           <DialogFooter>
             <Button type="button" variant="outline" disabled={saving} onClick={() => startEdit(null)}>Отменить</Button>
             <Button type="submit" disabled={readonly || saving || !selectedMetric || (!!editing && !changed)}>{editing?'Сохранить':'Добавить правило'}</Button>

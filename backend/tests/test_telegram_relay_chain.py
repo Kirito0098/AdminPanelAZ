@@ -203,6 +203,25 @@ def test_relay_timeout_adds_the_hop_budget_to_the_read_timeout():
     assert timeout.connect == transport.RELAY_CONNECT_TIMEOUT
 
 
+def test_single_attempt_can_switch_before_dispatch_but_not_after_lost_reply(monkeypatch):
+    seen = []
+
+    def via(node_id, call):
+        seen.append(node_id)
+        if len(seen) == 1:
+            raise transport.TelegramRelayError("not connected")
+        return call(None), "relay"
+
+    def send(_adapter):
+        raise transport.TelegramRelayError("lost response")
+
+    monkeypatch.setattr(transport, "call_via_node", via)
+    monkeypatch.setattr(transport, "_failed_until", {})
+    with pytest.raises(transport.TelegramRelayError):
+        transport._call_relay_chain([1, 2, 3], send, single_attempt=True)
+    assert seen == [1, 2]
+
+
 def test_bot_api_post_sync_goes_through_the_chain(monkeypatch):
     adapter = _Adapter({"status": 200, "body": {"ok": True, "result": {"message_id": 7}}}, name="edge")
     seen: dict[str, object] = {}
